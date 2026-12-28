@@ -79,7 +79,7 @@ function modelEvidence(query) {
   // shorthand for a sibling can keep a row, never the confidence claim.
   const label = new RegExp("^(?:" + identity.split(" ").join("[ ._-]*") + "[ ._-]*)?" +
     parts.join("[ ._-]*") + "(?=$| )");
-  return { series, model, confirms(text, title = false) {
+  return { series, model, query: q, confirms(text, title = false) {
     const normal = fold(text).trim();
     if (title && normal === q) return true;
     const match = label.exec(normal);
@@ -126,8 +126,9 @@ function unsupportedSeed(row, evidence, deniesCompatibility = null) {
   // Keep the listing, but never let another field turn a denied or
   // extended identifier in the title into evidence of a good match.
   const mentions = !acceptName && evidence.model.test(fold(row.title));
-  if (!mentions && (!/[a-z]{3}/i.test(row.title) ||
-      /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title))) return false;
+  const uncertainTitle = !mentions && (!/[a-z]{3}/i.test(row.title) ||
+      /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title));
+  if (acceptName && uncertainTitle) return false;
   let confirmed = mentions && evidence.confirms(row.title, true);
   if (mentions && !confirmed) return true;
   // A truncated option list cannot exclude a model. Withhold only when
@@ -150,11 +151,15 @@ function unsupportedSeed(row, evidence, deniesCompatibility = null) {
       if (keyName === "model" || keyName === "model_number") {
         if (evidence.confirms(value)) confirmed = true;
         else if (text.trim()) denied = true;
+      } else if (depth === 0 && keyName === "product_type") {
+        if (deniesCompatibility(text, evidence.query, keyName)) denied = true;
       } else if (keyName === "title" || keyName === "name" || keyName === "canonical_title" ||
           keyName === "description" || keyName === "snippet" || keyName === "summary" || compatibility) {
         // A seller can mention the code in prose in any language. A plain
         // identifier or affirmative label is the only unambiguous form.
-        if (deniesCompatibility(text) || (evidence.model.test(text) && !evidence.confirms(value, true))) denied = true;
+        const productName = depth === 0 && (keyName === "title" || keyName === "name" || keyName === "canonical_title");
+        if (deniesCompatibility(text, productName ? evidence.query : null, keyName) ||
+            (evidence.model.test(text) && !evidence.confirms(value, true))) denied = true;
       }
       return false;
     }
@@ -171,7 +176,7 @@ function unsupportedSeed(row, evidence, deniesCompatibility = null) {
     fields.some(field => possible(row[field], 0, field === "offers", field, field === "compatibility"));
   // Missing options prevent deciding by absence, but cannot erase
   // a conflict in the visible evidence.
-  return acceptName ? !kept : denied || (!incomplete && !kept && !confirmed);
+  return acceptName ? !kept : denied || (!uncertainTitle && !incomplete && !kept && !confirmed);
 }
 
 // Applied to the hosted response only, after the original primary has

@@ -423,6 +423,11 @@ test('contradictory seller evidence overrides exact title, model, or offer evide
     seed(title, { description, offers_incomplete: true }),
     seed(title, { model_number: 'R51' }),
     seed(title, { variants_incomplete: true, variants: [{ model: 'R50V' }] }),
+    seed('相机机身', { model: 'R50', compatibility: { supported: false } }),
+    seed('카메라 바디', { model: 'R50', description }),
+    seed('カメラ本体', { model: 'R50', description: 'Canon EOS R50 非対応' }),
+    seed('Camera body', { model: 'R50', compatibility: { supported: false } }),
+    seed('Camera body', { model: 'R50', description: 'Canon EOS R50 非対応' }),
   ];
   for (const query of [canon, title, 'Canon EOS R50 ミラーレスカメラ ボディのみ',
     'Canon EOS R50 미러리스 카메라 바디 단품']) {
@@ -442,6 +447,61 @@ test('contradictory seller evidence overrides exact title, model, or offer evide
     const { raw } = await run({ query, primary: page([...conflicts, positive]) });
     assert.equal(raw.has_good_match, true);
     assert.equal(raw.match_confidence, 1);
+  }
+});
+
+test('a model shared with a different product or part cannot justify the primary endorsement', async () => {
+  for (const query of ['Canon EOS R50 camera body', 'Canon EOS R50 mirrorless camera body only',
+    'Camera body Canon EOS R50']) {
+    const matched = seed('Canon EOS R50 camera body');
+    const conflicts = [
+      seed('Canon EOS R50 camera case'), seed('Canon EOS R50 Screen Protector'),
+      seed('Canon EOS R50 charger black'), seed('Camera straps', { model: 'R50' }),
+      seed('Canon EOS R50', { product_type: 'Camera cases' }),
+      seed('Canon EOS R50', { canonical_title: 'Canon EOS R50 accessory' }),
+      seed('Canon EOS R50', { name: 'Camera replacement cover' }),
+    ];
+    for (const row of conflicts) {
+      const primary = page([row]);
+      const cached = structuredClone(primary);
+      const { raw, out, calls, log } = await run({ query, primary });
+      assert.equal(raw.products, primary.products);
+      assert.equal(raw.results, primary.results);
+      assert.equal(raw.pagination, primary.pagination);
+      assert.equal(out.has_good_match, undefined, row.title);
+      assert.equal(out.match_confidence, undefined, row.title);
+      assert.equal(out.reply, undefined);
+      assert.match(out.note, /unconfirmed/i);
+      assert.equal(out.shopify_catalog_results.length, 1);
+      assert.equal(calls.length, 1);
+      assert.ok(!log.some(e => e.own_left_out > 0));
+      assert.deepEqual(primary, cached);
+    }
+    const { raw } = await run({ query, primary: page([...conflicts, matched]) });
+    assert.equal(raw.match_confidence, 1);
+    assert.equal(raw.reply, 'Old lead');
+  }
+});
+
+test('product and accessory checks work in both directions without rejecting requested or bundled parts', async () => {
+  const headphones = 'Zenon AB-1200XY4 Headphones';
+  const pads = 'Zenon AB-1200XY4 Replacement Ear Pads';
+  for (const [query, title] of [[pads, headphones], [headphones, pads],
+    ['replacement pads for Zenon AB-1200XY4', headphones], ['Zenon AB-1200XY4 pads', 'Zenon AB-1200XY4']]) {
+    const { raw } = await run({ query, primary: page([seed(title)]) });
+    assert.equal(raw.products.length, 1);
+    assert.equal(raw.match_confidence, undefined, query);
+  }
+  for (const [query, title] of [[pads, pads], [headphones, headphones + ' with case'],
+    ['Zenon AB-1200XY4 covers', 'Zenon AB-1200XY4 Cover'],
+    ['Canon EOS R50 camera body', 'Canon EOS R50 camera body with charger'],
+    ['Sony WH-1000XM5 替換耳墊', 'Sony WH-1000XM5 Replacement Ear Pads'],
+    [sony, 'Sony WH-1000XM5 Replacement Ear Pads'],
+    ['Sony WH-1000XM5 교체용 이어패드', 'Sony WH-1000XM5 Replacement Ear Pads'],
+    [canon, canon], [sony, sony]]) {
+    const { raw } = await run({ query, primary: page([seed(title)]) });
+    assert.equal(raw.match_confidence, 1, title);
+    assert.equal(raw.note, undefined);
   }
 });
 
