@@ -456,18 +456,322 @@ test('shoppingAgentDiscovery uses legacy createBudget when flag is off and share
   }
 });
 
-test('dead file replyComposer.js remains removed while imported product_query_service.py is retained', () => {
-  assert.equal(
-    fs.existsSync(path.join(REPO_ROOT, 'src/findProductsMulti/replyComposer.js')),
-    false,
-    'src/findProductsMulti/replyComposer.js must remain removed',
-  );
-  // services/product_query_service.py is imported by routes/agent_shop_gateway.py:29 and must not be removed alone.
-  const gatewayPy = fs.readFileSync(path.join(REPO_ROOT, 'routes/agent_shop_gateway.py'), 'utf8');
-  assert.match(gatewayPy, /from services\.product_query_service import get_products_hybrid/);
-  assert.equal(
-    fs.existsSync(path.join(REPO_ROOT, 'services/product_query_service.py')),
-    true,
-    'services/product_query_service.py must remain while routes/agent_shop_gateway.py imports it',
-  );
+test('globalCatalogServeDoor and shoppingAgentDiscovery share one KvStore budget, breaker state, and never fail search_catalog', async () => {
+  const serveMod = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const { HostCommerceError } = await import('../mcp-server/src/hostCommerceError.js');
+  const LISTED = 'agent_0123456789abcdef';
+  const OWN_ANSWER = Object.freeze({
+    status: 'success',
+    products: [{ product_id: 'own_1', title: 'Inner result', price: 20, currency: 'USD', url: 'https://own.example.org/products/own-1' }],
+    total: 1,
+  });
+  const mcpCatalogProduct = {
+    id: PRODUCT,
+    title: 'Shared Budget Sunscreen',
+    brand: 'Supergoop!',
+    variants: [{
+      id: GID,
+      source_id: GID + '?shcgid=foo&shclid=bar',
+      title: '1.7 fl oz',
+      url: PDP,
+      seller: { id: 'gid://shopify/Shop/1', domain: 'shop.example.org', url: 'https://shop.example.org', name: 'Example Beauty' },
+      options: [{ name: 'Size', label: '1.7 fl oz' }],
+      price: { amount: 3800, currency: 'USD' },
+      availability: { available: true },
+    }],
+  };
+
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const baseStore = await loadInMemoryKvStore(() => clock);
+    const discoveryStore = createCountingStore(baseStore);
+    const mcpStore = createCountingStore(baseStore);
+    const env = {
+      SHOPIFY_CATALOG_SHARED_BUDGET_ENABLED: '1',
+      SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED: '1',
+      SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED,
+      SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '2',
+      SHOPIFY_CATALOG_BREAKER_OPEN_MS: '15000',
+    };
+
+    const discoveryBudget = createShopifyCatalogSharedBudget({ env, store: discoveryStore, now: () => clock });
+    const mcpBudget = createShopifyCatalogSharedBudget({ env, store: mcpStore, now: () => clock });
+
+    let discoveryMode = '200';
+    const discovery = mountFixture({
+      env,
+      sharedBudget: discoveryBudget,
+      answer: () => {
+        if (discoveryMode === '429') return new Response('limited', { status: 429, headers: { 'Retry-After': '5' } });
+        return ok();
+      },
+    });
+
+    const infoLogs = [];
+    let mcpSearchCalls = 0;
+    let mcpBehavior = async () => [mcpCatalogProduct];
+    serveMod.resetServeAgentIdsForTest();
+    const serve = serveMod.createGlobalCatalogServe({
+      env,
+      now: () => clock,
+      log: { info: (fields) => infoLogs.push(fields), warn: () => {} },
+      sharedBudget: mcpBudget,
+      search: (args) => { mcpSearchCalls += 1; return mcpBehavior(args); },
+    });
+    const view = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+
+    // 1. Cross-door atomic RPS cap of 2: discovery consumes slot 1, MCP consumes slot 2, third call is shed cleanly.
+    assert.equal((await discovery.post()).status, 200);
+    const mcpOut1 = await view.callTool('search_catalog', { query: 'sunscreen', market: 'US' });
+    assert.equal(mcpOut1.products, OWN_ANSWER.products);
+    assert.equal(mcpOut1.shopify_catalog_results.length, 1);
+    assert.equal(mcpSearchCalls, 1);
+
+    const mcpShed = await view.callTool('search_catalog', { query: 'sunscreen', market: 'US' });
+    assert.equal(mcpShed, OWN_ANSWER, 'inner search_catalog answer must be returned untouched when shed');
+    assert.equal(mcpSearchCalls, 1, 'Shopify must not be called past shared rpsLimit');
+    assert.equal(infoLogs.at(-1).reason, 'rate_limited');
+    assert.deepEqual(discoveryStore.calls[0], { key: SHARED_RPS_KEY, limit: 2, opts: { ttlMs: 1000 } });
+    assert.deepEqual(mcpStore.calls[0], { key: SHARED_RPS_KEY, limit: 2, opts: { ttlMs: 1000 } });
+
+    // 2. Shared single budget object: 429 on globalCatalogServeDoor opens the breaker for shoppingAgentDiscovery too (clamped retryAfterMs),
+    // and 429 on shoppingAgentDiscovery opens the breaker for globalCatalogServeDoor.
+    clock += 1001;
+    const sharedOne = createShopifyCatalogSharedBudget({ env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' }, store: baseStore, now: () => clock });
+    const discoveryShared = mountFixture({
+      env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      sharedBudget: sharedOne,
+      answer: () => (discoveryMode === '429'
+        ? new Response('limited', { status: 429, headers: { 'Retry-After': '5' } })
+        : ok()),
+    });
+    const sharedLogs = [];
+    let sharedMcpCalls = 0;
+    const sharedServe = serveMod.createGlobalCatalogServe({
+      env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      now: () => clock,
+      log: { info: (fields) => sharedLogs.push(fields), warn: () => {} },
+      sharedBudget: sharedOne,
+      search: async () => {
+        sharedMcpCalls += 1;
+        const err = new HostCommerceError('SHOPIFY_CATALOG_RATE_LIMITED', 'limited');
+        err.retryAfterMs = 5000;
+        throw err;
+      },
+    });
+    const sharedView = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: sharedServe, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+
+    assert.equal(await sharedView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(sharedMcpCalls, 1);
+    assert.equal(sharedLogs.at(-1).reason, 'rate_limited');
+    assert.equal(sharedOne.isOpen(), true);
+    assert.equal(sharedOne.getState().openUntilMs, clock + 5000);
+
+    // Discovery is immediately shed while the shared breaker is open, and MCP logs breaker_open.
+    const discoveryCallsBefore = discoveryShared.calls.length;
+    assert.equal((await discoveryShared.post()).status, 429);
+    assert.equal(discoveryShared.calls.length, discoveryCallsBefore);
+    assert.equal(await sharedView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(sharedMcpCalls, 1);
+    assert.equal(sharedLogs.at(-1).reason, 'breaker_open');
+
+    // Reverse direction: 429 on discovery opens the shared breaker and causes MCP to skip with breaker_open.
+    clock += 5001;
+    discoveryMode = '429';
+    assert.equal((await discoveryShared.post()).status, 429);
+    assert.equal(sharedOne.isOpen(), true);
+    assert.equal(sharedOne.getState().openUntilMs, clock + 5000);
+    assert.equal(await sharedView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(sharedMcpCalls, 1);
+    assert.equal(sharedLogs.at(-1).reason, 'breaker_open');
+    discoveryMode = '200';
+
+    // 3. Three consecutive non-429 upstream failures open the 15s soft breaker across both doors.
+    clock += 5001;
+    let failCalls = 0;
+    const triServe = serveMod.createGlobalCatalogServe({
+      env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      now: () => clock,
+      log: { info: (fields) => sharedLogs.push(fields), warn: () => {} },
+      sharedBudget: sharedOne,
+      search: async () => {
+        failCalls += 1;
+        throw new HostCommerceError('SHOPIFY_CATALOG_UNAVAILABLE', 'down');
+      },
+    });
+    const triView = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: triServe, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal(await triView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    }
+    assert.equal(failCalls, 3);
+    assert.equal(sharedOne.isOpen(), true);
+    assert.equal(sharedOne.getState().openUntilMs, clock + 15_000);
+    const discoveryCallsAfter3 = discoveryShared.calls.length;
+    assert.equal((await discoveryShared.post()).status, 429);
+    assert.equal(discoveryShared.calls.length, discoveryCallsAfter3);
+    assert.equal(await triView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(failCalls, 3);
+    assert.equal(sharedLogs.at(-1).reason, 'breaker_open');
+
+    // 4. Local inFlight cap still holds when shared budget is enabled, and plain HTTP 429 errors open the breaker with retryAfterMs.
+    clock += 15_001;
+    const capBudget = createShopifyCatalogSharedBudget({ env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' }, store: baseStore, now: () => clock });
+    const capLogs = [];
+    let releaseHeld;
+    const heldPromise = new Promise((resolve) => { releaseHeld = resolve; });
+    const capServe = serveMod.createGlobalCatalogServe({
+      env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      now: () => clock,
+      maxInFlight: 1,
+      log: { info: (fields) => capLogs.push(fields), warn: () => {} },
+      sharedBudget: capBudget,
+      search: async () => { await heldPromise; return [mcpCatalogProduct]; },
+    });
+    const capView = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: capServe, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+    const firstHeld = capView.callTool('search_catalog', { query: 'sunscreen', market: 'US' });
+    const secondCapped = await capView.callTool('search_catalog', { query: 'sunscreen', market: 'US' });
+    assert.equal(secondCapped, OWN_ANSWER);
+    assert.equal(capLogs.at(-1).reason, 'in_flight_cap');
+    releaseHeld();
+    assert.equal((await firstHeld).shopify_catalog_results.length, 1);
+
+    const status429Logs = [];
+    const status429Serve = serveMod.createGlobalCatalogServe({
+      env: { ...env, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      now: () => clock,
+      log: { info: (fields) => status429Logs.push(fields), warn: () => {} },
+      sharedBudget: capBudget,
+      search: async () => {
+        const err = new Error('too many requests');
+        err.status = 429;
+        err.retryAfterMs = 7000;
+        throw err;
+      },
+    });
+    const status429View = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: status429Serve, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+    assert.equal(await status429View.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(status429Logs.at(-1).reason, 'rate_limited');
+    assert.equal(capBudget.getState().openUntilMs, clock + 7000);
+
+    // 5. Missing DB (getDb returns null) skips only the supplemental call and never fails search_catalog or trips the breaker.
+    const noDbLogs = [];
+    let noDbSearchCalls = 0;
+    const noDbServe = serveMod.createGlobalCatalogServe({
+      env: {
+        SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED: '1',
+        SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED,
+      },
+      now: () => clock,
+      log: { info: (fields) => noDbLogs.push(fields), warn: () => {} },
+      getDb: () => null,
+      search: async () => { noDbSearchCalls += 1; return [mcpCatalogProduct]; },
+    });
+    const noDbView = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: noDbServe, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+    assert.equal(await noDbView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(noDbSearchCalls, 0);
+    assert.equal(noDbLogs.at(-1).reason, 'quota_unavailable');
+
+    // 6. globalCatalogServeSurface forwards sharedBudget/getDb options to defaultGlobalCatalogServe when serve is omitted.
+    const prevFlag = process.env.SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED;
+    const prevAgents = process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
+    serveMod.resetDefaultGlobalCatalogServe();
+    try {
+      process.env.SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED = '1';
+      process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS = LISTED;
+      const surfaceLogs = [];
+      let surfaceCalls = 0;
+      const forwardedView = serveMod.globalCatalogServeSurface(
+        { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+        {
+          dialect: 'mcp',
+          log: { info: (fields) => surfaceLogs.push(fields), warn: () => {} },
+          getDb: () => null,
+          search: async () => { surfaceCalls += 1; return [mcpCatalogProduct]; },
+          invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }),
+        },
+      );
+      assert.equal(await forwardedView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+      assert.equal(surfaceCalls, 0);
+      assert.equal(surfaceLogs.at(-1).reason, 'quota_unavailable');
+    } finally {
+      serveMod.resetDefaultGlobalCatalogServe();
+      if (prevFlag === undefined) delete process.env.SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED;
+      else process.env.SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED = prevFlag;
+      if (prevAgents === undefined) delete process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS;
+      else process.env.SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS = prevAgents;
+    }
+
+    // 7. Default-off switch preserves legacy per-process 60s breaker and ignores injected sharedBudget.
+    const legacyLogs = [];
+    const unusedBudget = createShopifyCatalogSharedBudget({
+      env: { SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10' },
+      store: {
+        async incrementCounterBelow() {
+          throw new Error('shared budget must not be called when flag is off');
+        },
+      },
+      now: () => clock,
+    });
+    let legacyCalls = 0;
+    const legacyServe = serveMod.createGlobalCatalogServe({
+      env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: LISTED },
+      now: () => clock,
+      log: { info: (fields) => legacyLogs.push(fields), warn: () => {} },
+      sharedBudget: unusedBudget,
+      search: async () => {
+        legacyCalls += 1;
+        throw new HostCommerceError('SHOPIFY_CATALOG_RATE_LIMITED', 'limited');
+      },
+    });
+    const legacyView = serveMod.globalCatalogServeSurface(
+      { tools: [{ name: 'search_catalog' }], callTool: async () => OWN_ANSWER },
+      { dialect: 'mcp', serve: legacyServe, invokeContext: () => ({ auth_mode: 'api_key', agent_id: LISTED, auth_degraded: false }) },
+    );
+    assert.equal(await legacyView.callTool('search_catalog', { query: 'sunscreen', market: 'US' }), OWN_ANSWER);
+    assert.equal(legacyCalls, 1);
+    assert.equal(legacyServe.stateForTest().openUntilMs, clock + 60_000);
+    assert.equal(unusedBudget.isOpen(), false);
+    assert.equal(legacyLogs.at(-1).reason, 'rate_limited');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('dead file replyComposer.js and retired pre-split root Python cluster remain removed', () => {
+  const retiredFiles = [
+    'src/findProductsMulti/replyComposer.js',
+    'routes/agent_shop_gateway.py',
+    'services/product_query_service.py',
+    'services/similarity_service.py',
+    'services/similarity_config.py',
+    'tests/test_agent_shop_gateway_beauty_proxy.py',
+    'tests/test_similar_handler.py',
+  ];
+  for (const relPath of retiredFiles) {
+    assert.equal(
+      fs.existsSync(path.join(REPO_ROOT, relPath)),
+      false,
+      `${relPath} must remain removed`,
+    );
+  }
 });
