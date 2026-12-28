@@ -2,11 +2,12 @@
 //
 // The search lane's own envelope is written for this gateway: lane names, stage counts, route health, the build that
 // answered, a second copy of the ranked products. Until this view the door returned it whole. Measured in production
-// on 2026-12-22: 3 products, about 12 KB of rows inside about 150 KB of answer.
+// on 2026-12-22: 3 products, about 12 KB of rows inside about 150 KB of answer; 20 products were ~157 KB.
 //
 // ALLOWLIST, not denylist, as publicReadProjection.js is for the public tier: a field the lane adds later is absent
-// here until someone lists it. The product rows are the exception, and are returned as they are (same array): their
-// fields are the door's existing contract and other views already shape them.
+// here until someone lists it. Product rows remain unchanged by default so existing partners keep every field they
+// built against; callers enrolled in `PARTNER_SHORT_ANSWERS_AGENT_IDS` (`*`, `mcp_oauth`, or explicit `agent_id`s)
+// receive compact allowlisted product rows (`partnerProductRow.js`) bounded below `ANSWER_MAX_CHARS` (50,000 chars).
 //
 // This must be the OUTERMOST view of the door. The views inside it (federatedDiscovery, recallServeDoor,
 // commerceToolSurface) and the completion log line (toolCallOutcome describeUpstreamEnvelope) decide from the full
@@ -15,8 +16,18 @@
 import discovery from "../../src/services/catalogDiscovery.js";
 import zeroResult from "../../src/findProductsMulti/zeroResultFallthrough.js";
 import { emptySearchReason, isDegradedSearch } from "./emptySearchReason.js";
+import { partnerCatalogItem, partnerProductRow, withOptionNames } from "./partnerProductRow.js";
 
 const SEARCH_TOOL = "search_catalog";
+
+export const SHORT_ANSWERS_FLAG = "PARTNER_SHORT_ANSWERS_AGENT_IDS";
+export const ANSWER_MAX_CHARS = 50_000;
+export const CATALOG_OPTIONS = Object.freeze([5, 3, 2, 1]);
+export const INGREDIENTS_NOTE =
+  "The ingredients text comes from a shop's page and can be incomplete, old or for another option. Never tell a buyer that " +
+  "something is not in a product because it is not named there. For an allergy, the label or the store's page decides.";
+export const INGREDIENTS_LEFT_OUT =
+  "The ingredients texts were left out to keep this answer short. Ask for fewer products (page_size) to get them.";
 
 export const PARTNER_SEARCH_FIELDS = Object.freeze([
   // outcome
@@ -52,6 +63,23 @@ const SEED_SKIP_REASONS = Object.freeze({ timeout: "query_timeout", overloaded: 
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
+export function shouldUseShortRows(session, env = process.env) {
+  const raw = String(env?.[SHORT_ANSWERS_FLAG] ?? "").trim();
+  if (!raw) return false;
+  const tokens = raw.split(",").map((id) => id.trim()).filter(Boolean);
+  if (tokens.includes("*")) return true;
+  if (session?.identity_source === "mcp_oauth" && tokens.includes("mcp_oauth")) return true;
+  const agentId = typeof session?.agent_id === "string" ? session.agent_id.trim() : "";
+  return Boolean(agentId && tokens.includes(agentId));
+}
+
+function marketOf(args, value) {
+  const named = typeof args?.market === "string" ? args.market.trim().toUpperCase() : "";
+  if (named) return /^[A-Z]{2}$/.test(named) ? named : null;
+  const market = value?.market_assumed?.code ?? value?.market;
+  return typeof market === "string" ? market : undefined;
+}
+
 function pick(source, fields) {
   const out = {};
   for (const field of fields) {
@@ -71,14 +99,7 @@ function isUnpricedMarket(value) {
     zeroResult.classifyEmptyResponse(value) === EMPTY_REASONS.MARKET_UNPRICED;
 }
 
-// The public tier's closed set (emptySearchReason.js), from what this door can see. Two of its inputs differ:
-//   * The lane marks an ordinary empty beauty page `status: "failed"`, `failure_class: "beauty_mainline_empty"`. Taken
-//     as a failure, every honest miss would tell a partner to retry.
-//   * The lane also answers `status: "success"` after a timeout or an exception, and says so only in fields that are
-//     dropped here. classifyEmptyResponse, the lane's own reader of them, decides.
-// No reason (undefined) for a page that asks the buyer a question, or that answers a request naming nothing to search
-// for: `clarification` or `reply` is the answer, and any of the three would claim something about the catalog. A
-// failure is still said.
+// The public tier's closed set (emptySearchReason.js), from what this door can see.
 function partnerEmptyReason(value) {
   const metadata = isObj(value.metadata) ? value.metadata : {};
   const cause = zeroResult.classifyEmptyResponse(value);
@@ -109,12 +130,66 @@ function partnerMetadata(metadata, unpricedMarket) {
   return out;
 }
 
+const fitsCharBudget = (answer) => JSON.stringify(answer, null, 2).length <= ANSWER_MAX_CHARS;
+
+function withinCharBudget(answer) {
+  let current = answer;
+  if (Array.isArray(current.shopify_catalog_results) && current.shopify_catalog_results.length) {
+    for (const max of CATALOG_OPTIONS) {
+      current = {
+        ...current,
+        shopify_catalog_results: answer.shopify_catalog_results.map((item) => partnerCatalogItem(item, max)),
+      };
+      if (fitsCharBudget(current)) return current;
+    }
+    current = {
+      ...current,
+      shopify_catalog_results: current.shopify_catalog_results.map((item) =>
+        isObj(item) ? (({ image_url, ...rest }) => rest)(item) : item,
+      ),
+    };
+    if (fitsCharBudget(current)) return current;
+  }
+
+  if (fitsCharBudget(current)) return current;
+
+  if (Array.isArray(current.products) && current.products.some((row) => row?.ingredients)) {
+    current = {
+      ...current,
+      products: current.products.map((row) => (isObj(row) ? (({ ingredients, ...rest }) => rest)(row) : row)),
+      products_note: INGREDIENTS_LEFT_OUT,
+    };
+    if (fitsCharBudget(current)) return current;
+  }
+
+  if (Array.isArray(current.products) && current.products.some((row) => Array.isArray(row?.variants))) {
+    current = {
+      ...current,
+      products: current.products.map((row) => (isObj(row) && Array.isArray(row.variants) ? withOptionNames(row) : row)),
+    };
+  }
+  return current;
+}
+
 /** The partner's copy of a native search answer. Never writes `value`, which may be shared. */
-export function partnerSearchAnswer(value) {
+export function partnerSearchAnswer(value, { args = null, session = null, shortRows = false } = {}) {
   if (!isObj(value)) return value;
+  const market = shortRows ? marketOf(args, value) : undefined;
+  const projectedProducts =
+    shortRows && Array.isArray(value.products)
+      ? value.products.map((row) => partnerProductRow(row, market ?? undefined))
+      : null;
+  const hasIngredients = Boolean(projectedProducts && projectedProducts.some((row) => row?.ingredients));
+
   const out = {};
   for (const field of PARTNER_SEARCH_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(value, field)) out[field] = value[field];
+    if (!Object.prototype.hasOwnProperty.call(value, field)) continue;
+    if (field === "products" && projectedProducts) {
+      if (hasIngredients) out.products_note = INGREDIENTS_NOTE;
+      out.products = projectedProducts;
+    } else {
+      out[field] = value[field];
+    }
   }
   // The lane answers its rows twice, as `products` and as `results`. `results` alone (pivota.search_results.v1) stays.
   if (Array.isArray(out.products)) delete out.results;
@@ -127,19 +202,22 @@ export function partnerSearchAnswer(value) {
   // Present, if only empty, whenever the lane sent one: a caller that reads through it must not start throwing.
   if (isObj(value.metadata)) out.metadata = partnerMetadata(value.metadata, isUnpricedMarket(value));
   // A backend answer that nests its envelope keeps its rows, under the same rule.
-  if (isObj(value.data)) out.data = partnerSearchAnswer(value.data);
-  return out;
+  if (isObj(value.data)) out.data = partnerSearchAnswer(value.data, { args, session, shortRows });
+  return shortRows ? withinCharBudget(out) : out;
 }
 
 /** `surface` with every `search_catalog` answer reduced to the partner's fields. Other tools and errors pass through. */
-export function partnerSearchAnswerSurface(surface) {
+export function partnerSearchAnswerSurface(surface, { env = process.env } = {}) {
   return {
     get tools() {
       return surface.tools;
     },
     async callTool(toolName, ...rest) {
       const value = await surface.callTool(toolName, ...rest);
-      return toolName === SEARCH_TOOL ? partnerSearchAnswer(value) : value;
+      if (toolName !== SEARCH_TOOL) return value;
+      const [args, session] = rest;
+      const shortRows = shouldUseShortRows(session, env);
+      return partnerSearchAnswer(value, { args, session, shortRows });
     },
   };
 }
