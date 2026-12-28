@@ -73,7 +73,16 @@ test('withheld or unavailable primary offers cannot lead by repeating a complete
     { live_read: { status: 'sold_out' } },
     { live_read: { status: 'timeout' } },
     { live_read: { status: 'verified', in_stock: false } },
+    { live_read: { status: 'verified', available: false } },
+    { live_read: { status: 'verified', quantityAvailable: 0 } },
+    { live_read: { status: 'verified', quantity_available: 0 } },
+    { live_read: { status: 'verified', availableForSale: false } },
+    { live_read: { status: 'verified', currentlyNotInStock: true } },
+    { live_read: { status: 'verified', stock_status: 'sold_out' } },
     { live_read: { status: 'verified', availability: { available: false } } },
+    { live_read: { status: 'verified', inventory: { status: 'verified' } } },
+    { live_read: { status: 'verified', commerceFactsV1: { availability: { status: 'sold_out' } } } },
+    { live_read: { status: 'verified', commerce_facts_v1: { inventory: { stockQuantity: 0 } } } },
   ]) {
     for (const conflict of [fields, { variants: [fields] }, { offers: [fields] }]) {
       const items = [primary(conflict), primary({ commerce_verification: { required: false, price_trusted: true, availability_trusted: true } })];
@@ -82,4 +91,34 @@ test('withheld or unavailable primary offers cannot lead by repeating a complete
       assert.match(rank.transactionNote(query, items, rows, verified(rows)), /Compare products row 2/);
     }
   }
+});
+
+test('a verified read must have well-formed stock evidence, including on frozen rows', () => {
+  const cycle = {};
+  cycle.inventory = cycle;
+  for (const read of [null, false, 1, 'verified', [], {}, { status: null },
+    { status: 'verified', live_read: { in_stock: false } },
+    { status: 'verified', inventory: { live_read: { status: 'verified', quantityAvailable: 0 } } },
+    { status: 'verified', currently_not_in_stock: null },
+    { status: 'verified', inventory: cycle },
+    { status: 'verified', availability: [] },
+    { status: 'verified', quantityAvailable: '1' },
+    { status: 'verified', availableForSale: null },
+    { status: 'verified', variant_in_stock: false },
+    { status: 'verified', get quantityAvailable() { throw new Error('unreadable'); } },
+  ]) {
+    assert.equal(rank.crossSourceNote(query, [primary({ live_read: Object.freeze(read) })], []), '');
+  }
+});
+
+test('verified positive stock remains eligible without enumerating or changing the read', () => {
+  const read = Object.freeze({ status: 'verified', available: true, quantityAvailable: 1,
+    currentlyNotInStock: false, commerce_facts_v1: { inventory: { status: 'available' } } });
+  const live_read = new Proxy(read, { ownKeys() { throw new Error('must not enumerate live read'); } });
+  assert.equal(proof.stockConflict(live_read), true); // No status exception on ordinary inventory.
+  const first = primary({ live_read });
+  for (const row of [first, primary({ variants: [first] }), primary({ offers: [first] })]) {
+    assert.match(rank.crossSourceNote(query, [row, primary()], []), /products row 1 first/);
+  }
+  assert.equal(live_read.status, 'verified');
 });

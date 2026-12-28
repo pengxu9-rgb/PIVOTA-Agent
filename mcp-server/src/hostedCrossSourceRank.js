@@ -17,15 +17,18 @@ function name(value) {
 
 function held(row) {
   if (!row || live.searchCardHeld(row)) return true;
-  const trust = row.commerce_verification, read = row.live_read;
+  const trust = row.commerce_verification;
   if (trust?.required || trust?.price_trusted === false || trust?.availability_trusted === false ||
-      row.current_own_offer_status === "unavailable" || (read?.status != null && read.status !== "verified") ||
+      row.current_own_offer_status === "unavailable" ||
       row.suppressed_at || row.suppression_reason || row.excluded_by_admission_id || row.serving_eligible === false) return true;
-  // A failed or unfamiliar read cannot support a lead. A verified read
-  // can still report negative stock for the exact option.
-  if (read && stockConflict({ in_stock: read.in_stock, available: read.available,
-    availability: read.availability, inventory: read.inventory })) return true;
-  return stockConflict(row);
+  try {
+    const read = row.live_read;
+    if ((read !== undefined || Object.hasOwn(row, "live_read")) && stockConflict(read, { liveRead: true })) return true;
+    return stockConflict(row);
+  } catch {
+    // Unreadable inventory cannot support a lead.
+    return true;
+  }
 }
 
 // A variant label may disprove a complete title. It never supplies missing
@@ -75,7 +78,12 @@ export function observeRankOptions(row, visible, query, product, complete = fals
       const axis = typeof o?.name === "string" ? o.name.normalize("NFKC").trim() : "";
       const label = name(o?.label ?? o?.value);
       if (!label) return true;
-      const model = /\bmodel\b|모델|기종/iu.test(axis);
+      // A field identifier and its display label describe the same axis.
+      // Split snake case, camel case and acronym boundaries on the axis
+      // alone. Never rewrite the product, query or selected value.
+      const words = axis.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+      const model = /\bmodel\b|모델|기종/iu.test(words);
       const measure = !model && axis && (/^\d+(?:\.\d+)?(?:mm|cm|m|ml|l|g|kg|oz)$/.test(label) ||
         (/^(?:year|quantity)$/i.test(axis) && /^\d+$/.test(label)));
       if (measure) measurements.add(label);
