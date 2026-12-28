@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* eslint-disable no-console */
-const DEFAULT_BASE_URL = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE_URL = 'https://gateway.pivota.cc';
 const DEFAULT_ENDPOINT = '/agent/shop/v1/invoke';
 const DEFAULT_TIMEOUT_MS = 20000;
 const DEFAULT_LOCALE = 'en-US';

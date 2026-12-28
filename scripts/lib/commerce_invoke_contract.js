@@ -1,7 +1,7 @@
 const AUTHORITATIVE_COMMERCE = 'authoritative_commerce';
 const PUBLIC_OBSERVABILITY = 'public_observability';
 
-const DEFAULT_INVOKE_BASE_URL = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_INVOKE_BASE_URL = 'https://gateway.pivota.cc';
 const DEFAULT_PUBLIC_BASE_URL = 'https://agent.pivota.cc';
 const DEFAULT_INVOKE_ENDPOINT = '/agent/shop/v1/invoke';
 const DEFAULT_PUBLIC_ENDPOINT = '/api/gateway';

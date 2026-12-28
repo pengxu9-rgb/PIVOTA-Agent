@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DATASET = path.join(ROOT, 'tests', 'golden', 'aurora_travel_efgh_4.jsonl');
 const DEFAULT_RUNS_DIR = path.join(ROOT, 'reports', 'travel-expert-multiturn', 'runs');
-const DEFAULT_BASE_URL = process.env.BASE_URL || 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE_URL = process.env.BASE_URL || 'https://gateway.pivota.cc';
 
 function parseArgs(argv) {
   const out = {};

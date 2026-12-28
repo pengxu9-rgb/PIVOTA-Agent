@@ -38,14 +38,111 @@ const {
 } = require('./ucpLiveOfferRead');
 const { isRestatedProductId } = require('./merchantVariantSource');
 const { compareOffersForPresentation, compareOfferTotalsThenId, offerTotalChanged, prioritizeOffers } = require('../offers/offersPriority');
+const { priceTierOf, STALE_AFTER_MS } = require('./listPriceTiers');
+const { MAX_PRICE_WINDOW_MS } = require('./priceCache');
 
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
+const PDP_OLD_PRICE_FLAG = 'PDP_OLD_PRICE_WITHHOLD';
+const CLOCK_SKEW_MS = 5 * 1000;
 // A read that got no answer (timeout, error, no endpoint) may be tried again sooner: a cold store's first
 // discovery commonly times out.
 const DEFAULT_RETRY_MS = 2 * 60 * 1000;
 // Bounds: products tried, and variant answers (a product carries up to 30 variants).
 const DEFAULT_MAX_READS = 5000;
 const DEFAULT_MAX_ANSWERS = 30000;
+
+// Money, savings and stock fields withheld when PDP_OLD_PRICE_WITHHOLD=on and no fresh live overlay answered.
+const PDP_PRICE_AND_STOCK_FIELDS = new Set([
+  'price', 'price_amount', 'priceAmount', 'current_price', 'currentPrice', 'sale_price', 'salePrice', 'list_price', 'listPrice',
+  'original_price', 'originalPrice', 'compare_at_price', 'compareAtPrice', 'offer_price', 'offerPrice', 'min_price', 'minPrice',
+  'max_price', 'maxPrice', 'price_min', 'price_max', 'price_range', 'priceRange', 'pricing', 'regional_price',
+  'currency', 'currency_code', 'price_currency', 'priceCurrency', 'price_as_of', 'price_checked_at', 'price_source',
+  'in_stock', 'inStock', 'available', 'availability', 'availability_status', 'available_quantity', 'inventory_quantity', 'inventoryQuantity',
+  'inventory', 'best_deal', 'all_deals', 'payment_offer_summary', 'payment_offer_evidence', 'payment_offer_badges', 'savings_presentation',
+  'commerce_facts_v1', 'commerce_facts', 'agent_safe_commerce_facts', 'promotions',
+]);
+
+function pdpOldPriceMode(env = process.env) {
+  // PARTNER SANDBOX: copied catalog prices are fresh there (src/config/sandbox.js), so none is old.
+  // eslint-disable-next-line global-require
+  if (require('../config/sandbox').copiedPricesAreFresh(env)) return 'off';
+  const value = String((env && env[PDP_OLD_PRICE_FLAG]) ?? '').trim().toLowerCase();
+  return value === 'shadow' || value === 'on' ? value : 'off';
+}
+
+function staleSnapshotVerification() {
+  return {
+    required: true,
+    status: 'live_quote_required',
+    reasons: ['stale_snapshot'],
+    price_trusted: false,
+    availability_trusted: false,
+  };
+}
+
+function isoMsOrNull(raw, nowMs) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms) || ms > nowMs + CLOCK_SKEW_MS) return null;
+  return ms;
+}
+
+function nodePriceAmount(node) {
+  if (!isObj(node)) return null;
+  const fromPrice = priceAmountOf(node.price);
+  if (fromPrice !== null) return fromPrice;
+  for (const raw of [node.price_amount, node.priceAmount]) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/** 'unpriced' | 'answered' | 'fresh' | 'old' | 'undated': standing of one PDP card, variant, or offer. Pure. */
+function pdpPriceStanding(node, { nowMs = Date.now(), fallbackCard = null } = {}) {
+  const amount = nodePriceAmount(node);
+  if (amount === null || amount <= 0) return 'unpriced';
+  const source = str(node.price_source);
+  if (source === 'merchant_live') {
+    const lr = isObj(node.live_read) ? node.live_read : null;
+    const ms = isoMsOrNull(lr && lr.status === 'verified' ? lr.checked_at : null, nowMs);
+    if (ms === null) return 'undated';
+    return nowMs - ms <= MAX_PRICE_WINDOW_MS ? 'answered' : 'old';
+  }
+  if (source === 'merchant_cache') {
+    const ms = isoMsOrNull(node.price_as_of, nowMs);
+    if (ms === null) return 'undated';
+    return nowMs - ms <= MAX_PRICE_WINDOW_MS ? 'answered' : 'old';
+  }
+  const hasOwnDate = node.price_as_of !== undefined || node.price_checked_at !== undefined
+    || (isObj(node.seed_data) && isObj(node.seed_data.snapshot) && node.seed_data.snapshot.extracted_at !== undefined);
+  const tier = hasOwnDate || !fallbackCard
+    ? priceTierOf({ ...node, price: amount }, { nowMs })
+    : priceTierOf({ ...fallbackCard, price: amount }, { nowMs });
+  if (tier.undated) return 'undated';
+  return tier.stale ? 'old' : 'fresh';
+}
+
+function isOldOrUndated(standing) {
+  return standing === 'old' || standing === 'undated';
+}
+
+function withholdNodeMoney(node, presentationFields = [], { isOffer = false } = {}) {
+  if (!isObj(node)) return node;
+  const out = { ...node };
+  for (const key of PDP_PRICE_AND_STOCK_FIELDS) delete out[key];
+  for (const key of presentationFields) delete out[key];
+  if (isOffer) {
+    out.price = null;
+    out.availability = { in_stock: null, inventory_quantity: null };
+    out.freshness_ts = null;
+  }
+  out.commerce_verification = staleSnapshotVerification();
+  return out;
+}
 
 function str(v) {
   return v === undefined || v === null ? '' : String(v).trim();
@@ -266,8 +363,19 @@ function patchListFrom(list, patchedById, o) {
   if (!Array.isArray(list)) return list;
   let changed = false;
   const out = list.map((v) => {
-    const p = isObj(v) ? patchedById.get(numericVariantId(v.variant_id)) : null;
-    if (!p || v.current_own_offer_status === 'unavailable') return v;
+    if (!isObj(v) || v.current_own_offer_status === 'unavailable') return v;
+    const rawId = str(v.variant_id);
+    if (rawId && o.withheldVariantKeys && o.withheldVariantKeys.has(rawId)) {
+      changed = true;
+      return withholdNodeMoney(v, o.presentationFields);
+    }
+    const p = patchedById.get(numericVariantId(v.variant_id));
+    if (!p) return v;
+    if (isObj(p.commerce_verification) && p.commerce_verification.status === 'live_quote_required') {
+      changed = true;
+      return withholdNodeMoney(v, o.presentationFields);
+    }
+    if (!isObj(p.live_read)) return v;
     changed = true;
     let next = { ...v, availability: p.availability, live_read: p.live_read };
     if (p.live_read.status === STATUS.VERIFIED) {
@@ -280,7 +388,7 @@ function patchListFrom(list, patchedById, o) {
   return changed ? out : list;
 }
 
-function patchModules(modules, patchedById, defaultPrice, o) {
+function patchModules(modules, patchedById, defaultPrice, o, defaultWithheld = false) {
   if (!Array.isArray(modules)) return modules;
   let changed = false;
   const out = modules.map((m) => {
@@ -305,6 +413,16 @@ function patchModules(modules, patchedById, defaultPrice, o) {
           ...(confirmed ? {} : { promotions: [] }),
         },
       };
+    }
+    if (m.type === 'price_promo' && defaultWithheld) {
+      changed = true;
+      const nextData = { ...m.data };
+      for (const key of ['price', 'compare_at', 'compare_at_price', 'promotions', 'savings_presentation', 'best_deal', 'all_deals']) {
+        delete nextData[key];
+      }
+      for (const key of o.presentationFields) delete nextData[key];
+      nextData.commerce_verification = staleSnapshotVerification();
+      return { ...m, data: nextData };
     }
     return m;
   });
@@ -413,9 +531,9 @@ function withRowStock(next, offer, inStock) {
  */
 function patchOffer(offer, o) {
   if (offer.current_own_offer_status === 'unavailable') return offer;
-  if (priceCurrencyOf(offer.price, offer.currency) !== o.currency) return offer;
+  if (o.currency && priceCurrencyOf(offer.price, offer.currency) !== o.currency) return offer;
   const offerHost = productHost(offer);
-  if (offerHost && bareHost(offerHost) !== bareHost(o.host)) return offer;
+  if (offerHost && o.host && bareHost(offerHost) !== bareHost(o.host)) return offer;
   const named = offer.selected_variant_id || offer.variant_id || offer.default_variant_id;
   let selectedId = null;
   if (named) {
@@ -427,10 +545,26 @@ function patchOffer(offer, o) {
   }
   const productLevelRow = !named && Array.isArray(offer.variants) && offer.variants.filter(isObj).length > 1;
   if (selectedId && o.withheldIds.has(selectedId)) return offer;
-  const variants = Array.isArray(offer.variants) ? offer.variants.map((v) => patchVariant(v, offer, o)) : offer.variants;
+  const variants = Array.isArray(offer.variants) ? offer.variants.map((v) => {
+    const patched = patchVariant(v, offer, o);
+    if (patched !== v || !o.withholdOld || !isObj(v) || v.current_own_offer_status === 'unavailable') return patched;
+    const vid = numericVariantId(v.variant_id);
+    if (vid && o.withheldIds.has(vid)) return patched;
+    const st = pdpPriceStanding(v, { nowMs: o.nowMs, fallbackCard: o.card });
+    return isOldOrUndated(st) ? withholdNodeMoney(v, o.presentationFields) : patched;
+  }) : offer.variants;
   const variantsChanged = Array.isArray(offer.variants) && variants.some((v, i) => v !== offer.variants[i]);
   const hit = selectedId ? o.answers.get(selectedId) : null;
-  if (!variantsChanged && !hit) return offer;
+  if (!variantsChanged && !hit) {
+    if (o.oldPriceMode && o.oldPriceMode !== 'off') {
+      const st = pdpPriceStanding(offer, { nowMs: o.nowMs, fallbackCard: o.card });
+      if (isOldOrUndated(st)) {
+        if (o.onOfferLosePrice) o.onOfferLosePrice();
+        if (o.withholdOld) return withholdNodeMoney(offer, o.presentationFields, { isOffer: true });
+      }
+    }
+    return offer;
+  }
   let next = { ...offer, ...(variantsChanged ? { variants } : {}) };
   if (hit) {
     const inStock = hit.gone ? false : hit.available;
@@ -450,6 +584,17 @@ function patchOffer(offer, o) {
     // A row with several variants and none selected carries the PRODUCT's stock and price: its stock follows
     // its variants (any in stock), and it is never re-priced from one variant's answer.
     const inStock = rowStockFromVariants(offer.variants, variants, o);
+    if (o.oldPriceMode && o.oldPriceMode !== 'off' && isOldOrUndated(pdpPriceStanding(offer, { nowMs: o.nowMs, fallbackCard: o.card }))) {
+      if (o.onOfferLosePrice) o.onOfferLosePrice();
+      if (o.withholdOld) {
+        next = withholdNodeMoney(next, o.presentationFields, { isOffer: true });
+        if (inStock !== null) {
+          withRowStock(next, offer, inStock);
+          next.live_read = { status: 'variants_only', checked_at: o.checkedAt };
+        }
+        return next;
+      }
+    }
     if (inStock !== null) {
       withRowStock(next, offer, inStock);
       for (const key of FACT_KEYS) {
@@ -457,6 +602,9 @@ function patchOffer(offer, o) {
       }
       next.live_read = { status: 'variants_only', checked_at: o.checkedAt };
     }
+  } else if (o.oldPriceMode && o.oldPriceMode !== 'off' && isOldOrUndated(pdpPriceStanding(offer, { nowMs: o.nowMs, fallbackCard: o.card }))) {
+    if (o.onOfferLosePrice) o.onOfferLosePrice();
+    if (o.withholdOld) return withholdNodeMoney(next, o.presentationFields, { isOffer: true });
   }
   return next;
 }
@@ -479,27 +627,32 @@ function inPresentationOrder(offers) {
 function patchOffersModule(data, isCardOffer, card, o) {
   const before = data.offers;
   const patched = before.map((offer) => (isObj(offer) && isCardOffer(card, offer) ? patchOffer(offer, o) : offer));
-  if (patched.every((x, j) => x === before[j])) return { data, moved: false };
+  if (patched.every((x, j) => x === before[j])) return { data, moved: false, removed: false };
   const totalChanged = patched.some((x, j) => x !== before[j] && offerTotalChanged(x, before[j]));
   const stockChanged = patched.some((x, j) => x !== before[j] && offerInStock(x) !== offerInStock(before[j]));
+  const prevBest = str(data.best_price_offer_id);
+  const prevBestWithheld = Boolean(prevBest && patched.some((x, j) => x !== before[j] && isObj(x) && str(x.offer_id) === prevBest
+    && isObj(x.commerce_verification) && x.commerce_verification.status === 'live_quote_required'));
   let offers = patched;
-  if ((totalChanged || stockChanged) && offers.length > 1 && inPresentationOrder(before)) offers = prioritizeOffers(patched);
+  if ((totalChanged || stockChanged || prevBestWithheld) && offers.length > 1 && inPresentationOrder(before)) offers = prioritizeOffers(patched);
   const next = { ...data, offers };
   let moved = false;
-  if (totalChanged && data.best_price_offer_id) {
-    const inCurrency = offers.filter((x) => isObj(x) && priceCurrencyOf(x.price, x.currency) === o.currency);
-    const candidates = inCurrency.length ? inCurrency : offers.filter(isObj);
+  let removed = false;
+  if ((totalChanged || prevBestWithheld) && prevBest) {
+    const pricedInCurrency = offers.filter((x) => isObj(x) && (!o.currency || priceCurrencyOf(x.price, x.currency) === o.currency)
+      && (nodePriceAmount(x) ?? 0) > 0);
+    const pricedAny = pricedInCurrency.length ? pricedInCurrency : offers.filter((x) => isObj(x) && (nodePriceAmount(x) ?? 0) > 0);
     let best = null;
-    for (const x of candidates) if (!best || compareOfferTotalsThenId(x, best) < 0) best = x;
-    // Priced, not "finite total": an offer whose shipping is unknown still ranks on its price (compareOfferTotals).
-    if (best && Number.isFinite(Number(best?.price?.amount ?? best?.price?.current?.amount))
-      && Number(best?.price?.amount ?? best?.price?.current?.amount) > 0
-      && str(best.offer_id) && str(best.offer_id) !== str(data.best_price_offer_id)) {
+    for (const x of pricedAny) if (!best || compareOfferTotalsThenId(x, best) < 0) best = x;
+    if (best && str(best.offer_id) && str(best.offer_id) !== prevBest) {
       next.best_price_offer_id = str(best.offer_id);
       moved = true;
+    } else if (!best && prevBestWithheld) {
+      delete next.best_price_offer_id;
+      removed = true;
     }
   }
-  return { data: next, moved };
+  return { data: next, moved, removed };
 }
 
 function offerInStock(offer) {
@@ -512,58 +665,176 @@ function offerInStock(offer) {
 /**
  * @param {object} payload  the get_pdp_v2 response as built
  * @param {{ market?: string, cache, isCardOffer?: (card, offer) => boolean, presentationFields?: string[],
- *   now?: () => number }} ctx
+ *   now?: () => number, oldPriceMode?: 'off'|'shadow'|'on', log?: (event: string, fields: object) => void }} ctx
  * @returns {{ payload: object, stats: object } | null}  null: nothing to change
  */
-function applyPdpLiveOverlay(payload, { market, cache, isCardOffer, presentationFields = [], now = () => Date.now() } = {}) {
+function applyPdpLiveOverlay(payload, {
+  market,
+  cache,
+  isCardOffer,
+  presentationFields = [],
+  now = () => Date.now(),
+  oldPriceMode = pdpOldPriceMode(),
+  log = null,
+} = {}) {
+  const mode = oldPriceMode === 'shadow' || oldPriceMode === 'on' ? oldPriceMode : 'off';
+  const nowMs = now();
   const country = str(market).toUpperCase();
-  if (!/^[A-Z]{2}$/.test(country) || !cache || !isObj(payload)) return null;
+  if (!isObj(payload)) return null;
   const found = canonicalCard(payload);
   if (!found) return null;
   const { index, pdp, card } = found;
   if (commerceBlocked(pdp, card)) return null;
+
   const host = productHost(card);
   const ids = productVariantIds(card);
   const currency = pageCurrency(card);
   const handle = cardHandle(card, host);
-  if (!host || !ids.length || !currency || !handle) return null;
+  const canQueryCache = Boolean(/^[A-Z]{2}$/.test(country) && cache && host && ids.length && currency && handle);
   // Only answers in the page's currency, for THIS product page: the merchant's answer names the page it
   // came from (its handle), and an answer for another product is never this card's (review of #2448
   // round 2; the search and offer reads refuse the same way).
-  const answers = new Map([...cache.answersFor(host, country, ids)]
-    .filter(([, a]) => a.currency === currency && Array.isArray(a.handles) && a.handles.includes(handle)));
-  if (!answers.size) return null;
+  const answers = canQueryCache
+    ? new Map([...cache.answersFor(host, country, ids)]
+      .filter(([, a]) => a.currency === currency && Array.isArray(a.handles) && a.handles.includes(handle)))
+    : new Map();
 
-  const checkedAt = new Date(Math.min(...[...answers.values()].map((a) => a.at))).toISOString();
+  if (mode === 'off' && !answers.size) return null;
+
+  const checkedAt = answers.size ? new Date(Math.min(...[...answers.values()].map((a) => a.at))).toISOString() : null;
   const stored = Array.isArray(card.variants) ? card.variants : [];
   // Ids whose money the card withholds: their copies on the offer row lost the marker, not the verdict.
   const withheldIds = new Set(stored
     .filter((v) => isObj(v) && v.current_own_offer_status === 'unavailable')
     .map((v) => numericVariantId(v.variant_id))
     .filter(Boolean));
-  const o = { answers, currency, checkedAt, host, withheldIds, presentationFields: Array.isArray(presentationFields) ? presentationFields : [] };
-  const variants = stored.map((v) => patchVariant(v, card, o));
+  let offersLosePrice = 0;
+  const withholdOld = mode === 'on';
+  const withheldVariantKeys = new Set();
+  const o = {
+    answers,
+    currency,
+    checkedAt,
+    host,
+    withheldIds,
+    withheldVariantKeys,
+    presentationFields: Array.isArray(presentationFields) ? presentationFields : [],
+    oldPriceMode: mode,
+    withholdOld,
+    nowMs,
+    card,
+    onOfferLosePrice: () => { offersLosePrice += 1; },
+  };
+  const livePatched = stored.map((v) => patchVariant(v, card, o));
   const patchedById = new Map();
-  variants.forEach((v, i) => {
-    if (v !== stored[i]) patchedById.set(numericVariantId(v.variant_id), v);
+  const variants = stored.map((v, i) => {
+    const lp = livePatched[i];
+    if (lp !== v) {
+      patchedById.set(numericVariantId(v.variant_id), lp);
+      return lp;
+    }
+    if (withholdOld && isObj(v) && v.current_own_offer_status !== 'unavailable') {
+      const st = pdpPriceStanding(v, { nowMs, fallbackCard: card });
+      if (isOldOrUndated(st)) {
+        const stripped = withholdNodeMoney(v, o.presentationFields);
+        const rawId = str(v.variant_id);
+        if (rawId) withheldVariantKeys.add(rawId);
+        const id = numericVariantId(v.variant_id);
+        if (id) patchedById.set(id, stripped);
+        return stripped;
+      }
+    }
+    return v;
   });
-  if (!patchedById.size) return null;
 
   const stats = { verified: 0, gone: 0, price_changed: 0, stock_changed: 0 };
+  const oldCounts = mode !== 'off'
+    ? { mode, card_standing: 'unpriced', card_withheld: false, variants: stored.length, answered: 0, fresh: 0, old: 0, undated: 0, unpriced: 0, lose_price: 0, offers_lose_price: 0 }
+    : null;
+  let liveChanged = false;
+  let withholdChanged = false;
   variants.forEach((v, i) => {
-    if (v === stored[i]) return;
-    if (v.live_read.status === STATUS.VERIFIED) stats.verified += 1;
-    else stats.gone += 1;
     const before = stored[i];
-    if (stockOf(before.availability) !== stockOf(v.availability)) stats.stock_changed += 1;
-    if (v.live_read.status === STATUS.VERIFIED && priceAmountOf(before.price) !== priceAmountOf(v.price)) stats.price_changed += 1;
+    const lp = livePatched[i];
+    if (lp !== before) {
+      liveChanged = true;
+      if (lp.live_read.status === STATUS.VERIFIED) stats.verified += 1;
+      else stats.gone += 1;
+      if (stockOf(before.availability) !== stockOf(lp.availability)) stats.stock_changed += 1;
+      if (lp.live_read.status === STATUS.VERIFIED && priceAmountOf(before.price) !== priceAmountOf(lp.price)) stats.price_changed += 1;
+      if (oldCounts) oldCounts.answered += 1;
+      return;
+    }
+    if (v !== before) withholdChanged = true;
+    if (oldCounts && isObj(before) && before.current_own_offer_status !== 'unavailable') {
+      const st = pdpPriceStanding(before, { nowMs, fallbackCard: card });
+      oldCounts[st] += 1;
+      if (isOldOrUndated(st)) oldCounts.lose_price += 1;
+    }
   });
 
-  let nextCard = { ...card, variants };
+  if (mode === 'off' && !liveChanged) return null;
+
   // The card shows its DEFAULT variant's money. Only a card that names no default falls back to its first
   // variant (pdpBuilder's rule); a default the merchant was not asked about leaves the card's price as is.
   const defaultRaw = str(card.default_variant_id) || (stored[0] ? str(stored[0].variant_id) : '');
-  const defaultPatched = patchedById.get(numericVariantId(defaultRaw)) || null;
+  const defaultLive = defaultRaw ? livePatched.find((v, i) => v !== stored[i] && numericVariantId(stored[i].variant_id) === numericVariantId(defaultRaw)) : null;
+  const defaultPatched = defaultLive || null;
+  const cardStanding = oldCounts
+    ? (defaultPatched && defaultPatched.live_read.status === STATUS.VERIFIED ? 'answered' : pdpPriceStanding(card, { nowMs }))
+    : null;
+  const defaultWithheld = Boolean(oldCounts && (!defaultPatched || defaultPatched.live_read.status !== STATUS.VERIFIED)
+    && (!defaultPatched || defaultPatched.live_read.status !== STATUS.VARIANT_GONE)
+    && isOldOrUndated(cardStanding));
+  if (oldCounts) {
+    oldCounts.card_standing = cardStanding;
+    oldCounts.card_withheld = defaultWithheld;
+  }
+
+  // Count card-offer withholdings (shadow) or apply them (on).
+  let bestPriceMoved = null;
+  let bestPriceRemoved = false;
+  let offersChanged = false;
+  const modules = payload.modules.map((m, i) => {
+    if (i === index) return m; // replaced below, once the card is final
+    if (!isObj(m) || !isObj(m.data)) return m;
+    if (m.type === 'variant_selector') {
+      const patchedMod = patchModules([m], patchedById, null, o, false)[0];
+      if (patchedMod !== m && (liveChanged || withholdChanged)) return patchedMod;
+      return m;
+    }
+    if (m.type === 'offers' && Array.isArray(m.data.offers) && typeof isCardOffer === 'function') {
+      const { data, moved, removed } = patchOffersModule(m.data, isCardOffer, card, o);
+      if (data === m.data) return m;
+      offersChanged = true;
+      if (moved) bestPriceMoved = data.best_price_offer_id;
+      if (removed) bestPriceRemoved = true;
+      return { ...m, data };
+    }
+    return m;
+  });
+  if (oldCounts) oldCounts.offers_lose_price = offersLosePrice;
+
+  const anyMutated = liveChanged || withholdChanged || (withholdOld && defaultWithheld) || offersChanged;
+  if (oldCounts) {
+    const outStats = {
+      ...stats,
+      host: host || null,
+      market: country || null,
+      ...(checkedAt ? { age_ms: nowMs - Date.parse(checkedAt) } : {}),
+      old_price: oldCounts,
+    };
+    if (typeof log === 'function') log('pdp_old_price', { mode, host: host || null, market: country || null, ...oldCounts });
+    if (mode === 'shadow' && !liveChanged) {
+      return { payload, stats: outStats };
+    }
+    if (!anyMutated) {
+      return { payload, stats: outStats };
+    }
+    stats.old_price = oldCounts;
+  }
+
+  let nextCard = { ...card, ...(liveChanged || withholdChanged ? { variants } : {}) };
   let defaultPrice = null;
   if (defaultPatched && defaultPatched.live_read.status === STATUS.VERIFIED) {
     const amount = priceAmountOf(defaultPatched.price);
@@ -575,39 +846,30 @@ function applyPdpLiveOverlay(payload, { market, cache, isCardOffer, presentation
     if ('currency' in card) nextCard.currency = currency;
     nextCard.price_source = 'merchant_live';
     if (priceAmountOf(card.price) !== amount) nextCard = withoutFields(nextCard, o.presentationFields);
+  } else if (withholdOld && defaultWithheld) {
+    nextCard = withholdNodeMoney(nextCard, o.presentationFields);
   }
-  const anyInStock = variants.some((v) => isObj(v) && v.live_read && stockOf(v.availability) === true);
-  const allAnswered = stored.length > 0 && stored.every((v, i) => variants[i] !== v);
+  const anyInStock = livePatched.some((v, i) => v !== stored[i] && isObj(v) && v.live_read && stockOf(v.availability) === true);
+  const allAnswered = stored.length > 0 && stored.every((v, i) => livePatched[i] !== v);
   if (anyInStock || allAnswered) {
     nextCard.availability = liveAvailability(card.availability, anyInStock);
     if (typeof card.in_stock === 'boolean') nextCard.in_stock = anyInStock;
   }
-  // The card's own claim is its DEFAULT variant's: `verified` only when that variant was re-read (the own-money
-  // freshness rule), `variant_gone` when the merchant says it is gone, else only some variants were.
-  const cardStatus = !defaultPatched ? 'variants_only' : defaultPatched.live_read.status;
-  nextCard.live_read = {
-    status: cardStatus,
-    market: country,
-    source: 'merchant_ucp_lookup_catalog',
-    checked_at: checkedAt,
-    checked: ids.length,
-    verified: stats.verified,
-    gone: stats.gone,
-  };
+  if (liveChanged) {
+    // The card's own claim is its DEFAULT variant's: `verified` only when that variant was re-read (the own-money
+    // freshness rule), `variant_gone` when the merchant says it is gone, else only some variants were.
+    const cardStatus = !defaultPatched ? 'variants_only' : defaultPatched.live_read.status;
+    nextCard.live_read = {
+      status: cardStatus,
+      market: country,
+      source: 'merchant_ucp_lookup_catalog',
+      checked_at: checkedAt,
+      checked: ids.length,
+      verified: stats.verified,
+      gone: stats.gone,
+    };
+  }
 
-  let bestPriceMoved = null;
-  const modules = payload.modules.map((m, i) => {
-    if (i === index) return m; // replaced below, once the card is final
-    if (!isObj(m) || !isObj(m.data)) return m;
-    if (m.type === 'variant_selector') return patchModules([m], patchedById, null, o)[0];
-    if (m.type === 'offers' && Array.isArray(m.data.offers) && typeof isCardOffer === 'function') {
-      const { data, moved } = patchOffersModule(m.data, isCardOffer, card, o);
-      if (data === m.data) return m;
-      if (moved) bestPriceMoved = data.best_price_offer_id;
-      return { ...m, data };
-    }
-    return m;
-  });
   if (bestPriceMoved) {
     stats.best_price_moved = true;
     if (nextCard.best_price_offer_id) nextCard.best_price_offer_id = bestPriceMoved;
@@ -617,10 +879,27 @@ function applyPdpLiveOverlay(payload, { market, cache, isCardOffer, presentation
       if (!m.data.offer_pointers.best_price_offer_id) return;
       modules[i] = { ...m, data: { ...m.data, offer_pointers: { ...m.data.offer_pointers, best_price_offer_id: bestPriceMoved } } };
     });
+  } else if (bestPriceRemoved) {
+    delete nextCard.best_price_offer_id;
+    modules.forEach((m, i) => {
+      if (i === index || !isObj(m) || m.type !== 'product_intel' || !isObj(m.data) || !isObj(m.data.offer_pointers)) return;
+      if (!m.data.offer_pointers.best_price_offer_id) return;
+      const pointers = { ...m.data.offer_pointers };
+      delete pointers.best_price_offer_id;
+      modules[i] = { ...m, data: { ...m.data, offer_pointers: pointers } };
+    });
   }
-  const nextPdp = { ...pdp, product: nextCard, modules: patchModules(pdp.modules, patchedById, defaultPrice, o) };
+  const nextPdp = { ...pdp, product: nextCard, modules: patchModules(pdp.modules, patchedById, defaultPrice, o, withholdOld && defaultWithheld) };
   modules[index] = { ...payload.modules[index], data: { ...payload.modules[index].data, pdp_payload: nextPdp } };
-  return { payload: { ...payload, modules }, stats: { ...stats, host, market: country, age_ms: now() - Date.parse(checkedAt) } };
+  return {
+    payload: { ...payload, modules },
+    stats: {
+      ...stats,
+      host: host || null,
+      market: country || null,
+      ...(checkedAt ? { age_ms: nowMs - Date.parse(checkedAt) } : {}),
+    },
+  };
 }
 
 /** The card's product page handle (/products/<handle>, Markets and collection paths included) on its store. */
@@ -646,4 +925,15 @@ function stockOf(availability) {
 
 // canonicalCard, cardHandle, pageCurrency and offerInStock are the overlay's own readers, shared with the browser's
 // first-view refresh (pdpLiveRefresh.js) so the page it binds a token to is read by the same rules.
-module.exports = { applyPdpLiveOverlay, createPdpLiveCache, canonicalCard, cardHandle, pageCurrency, offerInStock, DEFAULT_TTL_MS };
+module.exports = {
+  applyPdpLiveOverlay,
+  createPdpLiveCache,
+  canonicalCard,
+  cardHandle,
+  pageCurrency,
+  offerInStock,
+  pdpOldPriceMode,
+  pdpPriceStanding,
+  PDP_OLD_PRICE_FLAG,
+  DEFAULT_TTL_MS,
+};

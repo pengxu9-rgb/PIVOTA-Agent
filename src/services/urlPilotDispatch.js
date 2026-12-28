@@ -23,10 +23,19 @@ function beginPost() {
   return () => { state.pending = false; };
 }
 
-async function acquire(quota, logger) {
+function classifyOperationKind(toolName) {
+  if (toolName === 'read_storefront_product' || toolName === 'prepare_purchase') return 'read_only';
+  if (toolName === 'start_purchase') return 'write';
+  return 'unknown';
+}
+
+async function acquire(quota, logger, options) {
   let reservation;
   if (quota) {
-    try { reservation = await require('../guardrails/urlPilotReservations').reserve(quota); }
+    const request = options && Object.hasOwn(options, 'toolName')
+      ? { ...quota, operationKind: classifyOperationKind(options.toolName) }
+      : quota;
+    try { reservation = await require('../guardrails/urlPilotReservations').reserve(request); }
     catch { /* unavailable */ }
   }
   if (reservation?.allowed !== true || typeof reservation.release !== 'function') {
@@ -53,4 +62,4 @@ async function acquire(quota, logger) {
   };
 }
 
-module.exports = { acquire, beginPost, isolatedPilot, ownerLookup };
+module.exports = { acquire, beginPost, classifyOperationKind, isolatedPilot, ownerLookup };
