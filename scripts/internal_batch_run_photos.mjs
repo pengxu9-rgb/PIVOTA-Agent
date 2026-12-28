@@ -26,7 +26,7 @@ import {
   toMode,
 } from './internal_batch_helpers.mjs';
 
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
 const DEFAULT_OUT_DIR = 'reports';
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 30000;

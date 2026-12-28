@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 RAIL_MODE="${RAIL_MODE:-authoritative_commerce}"
-DEFAULT_INVOKE_BASE_URL="https://pivota-agent-production.up.railway.app"
+DEFAULT_INVOKE_BASE_URL="https://gateway.pivota.cc"
 BASE_URL="${BASE_URL:-${DEFAULT_INVOKE_BASE_URL}}"
 ENDPOINT="${ENDPOINT:-${COMMERCE_CORE_PROD_CANARY_ENDPOINT:-/agent/shop/v1/invoke}}"
 CANARY_BASE_URL="${COMMERCE_CORE_PROD_CANARY_BASE_URL:-${BASE_URL}}"

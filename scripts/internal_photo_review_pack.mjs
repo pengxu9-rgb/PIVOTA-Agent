@@ -20,7 +20,7 @@ import {
 const require = createRequire(import.meta.url);
 const { bboxNormToMask, decodeRleBinary, countOnes } = require('../src/auroraBff/evalAdapters/common/metrics');
 
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
 const DEFAULT_REPORT_DIR = 'reports';
 const DEFAULT_LIMIT = 200;
 const DEFAULT_CONCURRENCY = 4;

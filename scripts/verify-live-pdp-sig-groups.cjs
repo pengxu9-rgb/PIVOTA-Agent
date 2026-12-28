@@ -3,7 +3,7 @@
 
 const fs = require('node:fs/promises');
 
-const DEFAULT_INVOKE_URL = 'https://pivota-agent-production.up.railway.app/agent/shop/v1/invoke';
+const DEFAULT_INVOKE_URL = 'https://gateway.pivota.cc/agent/shop/v1/invoke';
 
 function readArg(name, fallback = '') {
   const prefix = `--${name}=`;
