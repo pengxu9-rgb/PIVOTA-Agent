@@ -2,6 +2,7 @@
 // option, suppress a result, mint a price, change a page or initiate a read.
 import discovery from "../../src/services/catalogDiscovery.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
+import { titleCandidate } from "./hostedTitleCandidate.js";
 import { provenId, readableOptions, rankEvidenceIntact, stockConflict } from "./catalogOptionProof.js";
 
 // Keep order, multiplicity, decimal points and model suffixes. A prefix,
@@ -16,6 +17,14 @@ function name(value) {
 
 function held(row) {
   if (!row || live.searchCardHeld(row)) return true;
+  const trust = row.commerce_verification, read = row.live_read;
+  if (trust?.required || trust?.price_trusted === false || trust?.availability_trusted === false ||
+      row.current_own_offer_status === "unavailable" || (read?.status != null && read.status !== "verified") ||
+      row.suppressed_at || row.suppression_reason || row.excluded_by_admission_id || row.serving_eligible === false) return true;
+  // A failed or unfamiliar read cannot support a lead. A verified read
+  // can still report negative stock for the exact option.
+  if (read && stockConflict({ in_stock: read.in_stock, available: read.available,
+    availability: read.availability, inventory: read.inventory })) return true;
   return stockConflict(row);
 }
 
@@ -89,17 +98,23 @@ export function observeRankOptions(row, visible, query, product, complete = fals
   if (name(product.title) && labelMatches) row[observed] = true;
   const level = relevanceForRead(text, row, shown, matched);
   const tie = !level && readEvidence(text, row.title);
-  if (level || tie) {
+  if (level || tie || labelMatches) {
     const mark = Object.freeze({ index, level, tie, stocked: listedInStock(shown),
       title: row.title, brand: row.brand, host: row.merchant_domain,
+      observedAt: row.observed_at, available: shown.catalog_available,
+      parentAvailable: row.catalog_available, parentAmount: row.catalog_list_price?.amount_minor,
+      parentCurrency: row.catalog_list_price?.currency,
+      amount: shown.catalog_list_price?.amount_minor, currency: shown.catalog_list_price?.currency,
       id: shown.shopify_variant_id, url: shown.product_url, label: shown.title });
+    if (labelMatches) row[inspection] = mark;
     if (level) row[transaction] = mark;
-    else readTies.set(row, mark);
+    else if (tie) readTies.set(row, mark);
   }
   return row;
 }
 
 const transaction = Symbol("hosted store read priority");
+const inspection = Symbol("hosted title comparison");
 
 // A mixed-script request may share a literal identifier and measurement
 // with a seller's title. Use that overlap for duplicate read slots only.
@@ -211,9 +226,14 @@ function relevanceForRead(text, row, shown, matched) {
 
 function candidate(row, mark = row?.[transaction]) {
   const option = row?.catalog_variants?.[mark?.index];
-  if (!mark || !option || row.requested_option_confirmed === false ||
+  if (!mark || !option || !Array.isArray(row.catalog_variants) || row.catalog_variants.length > 20 ||
+      row.source !== "shopify_global_catalog" || row.requested_option_confirmed === false ||
       row.variant_coverage === "unknown" || row.observed_shopify_variant_id ||
       row.title !== mark.title || row.brand !== mark.brand || row.merchant_domain !== mark.host ||
+      row.observed_at !== mark.observedAt || option.catalog_available !== mark.available ||
+      row.catalog_available !== mark.parentAvailable || row.catalog_list_price?.amount_minor !== mark.parentAmount ||
+      row.catalog_list_price?.currency !== mark.parentCurrency ||
+      option.catalog_list_price?.amount_minor !== mark.amount || option.catalog_list_price?.currency !== mark.currency ||
       row.product_url !== mark.url || option.product_url !== mark.url || option.title !== mark.label ||
       option.shopify_variant_id !== mark.id || held(row) || held(option)) return null;
   if (row.matched_shopify_variant_id) {
@@ -230,20 +250,33 @@ export function transactionPriority(row) {
   return candidate(row)?.level ?? 0;
 }
 
+// The merchant observation takes precedence. Within an exact-name tie
+// prefer an option whose listed price the store also confirmed. Never
+// infer a discount or rank by a price on a different seller or sibling.
+function checkedScore(row, option) {
+  const check = option.store_check;
+  if (check?.in_stock !== true || check.currency !== "USD" || !Number.isSafeInteger(check.amount_minor) ||
+      check.amount_minor <= 0 || !(Date.parse(check.checked_at) >= Date.parse(row.observed_at))) return 0;
+  const price = option.catalog_list_price;
+  return price?.currency === "USD" && price.amount_minor === check.amount_minor ? 4 : 3;
+}
+
 // A supplier snapshot, or a primary row with a field called store_check,
 // cannot confer merchant verification. The caller owns this request's set.
 export function transactionNote(query, products, shopify, verified) {
   if (!Array.isArray(products) || !Array.isArray(shopify) || products.length > 50 || shopify.length > 10) return "";
-  const exact = [], inspect = [], changed = [];
+  const confirmed = [], otherExact = [], inspect = [], changed = [];
   for (const [index, row] of shopify.entries()) {
     const match = candidate(row);
     if (!match || !verified.has(match.option)) continue;
     const { store_check: check, catalog_list_price: price } = match.option;
-    if (check?.in_stock !== true || check.currency !== "USD" || !Number.isSafeInteger(check.amount_minor) ||
-        check.amount_minor <= 0 || !(Date.parse(check.checked_at) >= Date.parse(row.observed_at))) continue;
-    (match.level === 2 ? exact : inspect).push(index + 1);
+    const score = checkedScore(row, match.option);
+    if (!score) continue;
+    if (match.level !== 2) inspect.push(index + 1);
+    else (score === 4 ? confirmed : otherExact).push(index + 1);
     if (price?.currency === "USD" && price.amount_minor !== check.amount_minor) changed.push(index + 1);
   }
+  const exact = confirmed.concat(otherExact);
   if (!exact.length && !inspect.length) return "";
   const primary = best(name(query), products, false);
   const positions = a => a.map(i => "shopify_catalog_results row " + i).join(", ");
@@ -281,29 +314,15 @@ function primaryScore(query, row) {
 }
 
 function shopifyScore(query, base, row) {
-  const variants = row.catalog_variants;
-  if (!row[observed] || row.source !== "shopify_global_catalog" || !Array.isArray(variants) || !variants.length ||
-      variants.length > 20 || row.variant_coverage === "unknown" || row.observed_shopify_variant_id) return 0;
-  const bound = provenId(row);
-  let option;
-  if (bound) {
-    option = variants.find(v => v.shopify_variant_id === row.matched_shopify_variant_id);
-    if (base !== query && base + " " + name(option.title) !== query) return 0;
-  } else {
-    // A lone observed option isn't a buyer selection. Only compare its
-    // parent by the complete title, after checking that this listing is
-    // still the one from the adapter's intact observation.
-    const seen = readableOptions(row);
-    if (row.matched_shopify_variant_id || variants.length !== 1 || seen.length !== 1 || base !== query) return 0;
-    option = variants[0];
-    if (!seen[0].number || seen[0].tracked !== option.shopify_variant_id || seen[0].url !== option.product_url) return 0;
-  }
-  if (held(option) || !agrees(query, option.title)) return 0;
-  const check = option.store_check;
-  if (check != null) {
-    return check.in_stock === true && check.currency === "USD" && Number.isSafeInteger(check.amount_minor) &&
-      check.amount_minor > 0 && Date.parse(check.checked_at) >= Date.parse(row.observed_at) ? 3 : 0;
-  }
+  // A copied row can carry the original symbols even after its seller,
+  // title or price changes. Check the same observation on both paths.
+  if (!row[observed]) return 0;
+  const match = candidate(row);
+  if (match?.level !== 2) return 0;
+  const { option } = match;
+  if (base !== query && (!provenId(row) || base + " " + name(option.title) !== query)) return 0;
+  if (!agrees(query, option.title)) return 0;
+  if (option.store_check != null) return checkedScore(row, option);
   return listedInStock(option) ? 2 : 1;
 }
 
@@ -328,7 +347,18 @@ export function crossSourceNote(query, products, shopify) {
   if (!text || !discovery.productSearchText(query) || !discovery.productSearchText(text) ||
       (!text.includes(" ") && !/[\p{sc=Han}\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text))) return "";
   const a = best(text, products, false), b = best(text, shopify, true);
-  if (!a.score && !b.score) return "";
+  if (!a.score && !b.score) {
+    // Weaker evidence only guides inspection after both exact comparisons
+    // abstain. It never earns a merchant read or transaction preference.
+    const later = titleCandidate(query, shopify, row => {
+      const mark = row?.[inspection];
+      const match = mark && candidate(row, mark);
+      return !!match && listedInStock(match.option) &&
+        (match.option.store_check == null || checkedScore(row, match.option) === 4);
+    });
+    return later ? "Inspect shopify_catalog_results row " + later + " first (counting from 1). " +
+      "Title wording only. Check product type, exact option, price and stock against the original request." : "";
+  }
   const candidates = [];
   if (a.score >= b.score) candidates.push("products row " + a.position);
   if (b.score >= a.score) candidates.push("shopify_catalog_results row " + b.position);

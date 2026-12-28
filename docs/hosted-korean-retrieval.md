@@ -30,6 +30,14 @@ Before the adapter discards provider fields, the comparison checks the product a
 
 No ranking position selects an option, guarantees a match or authorizes checkout. This comparison is deliberately narrow. A longer seller title or a synonym can still be more relevant. The assistant must compare both lists against the buyer's original intent. Both lists, their ordering, URLs, attribution and purchase steps remain intact. No federation or access to a separate ranked endpoint is granted.
 
+### Choosing a result to inspect first
+
+On eligible pages the comparison checks the final listing against its original seller, title, linked option, catalog price, stock and observation time. A copied listing that changed after retrieval loses its priority. Primary offers also lose priority on failed stock checks, suppression or a requirement for further commerce verification.
+
+Among equally relevant exact options with a fresh positive store check, put a confirmed listing price ahead of a changed or missing listing price. A lower new price still needs confirmation. Keep changed prices visible and keep the warning. This preference never overrides a better title or selects the cheapest seller.
+
+In comparison mode only, when both exact comparisons abstain and the first Shopify title lacks requested wording, a later intact in-stock listing may warrant inspection. Require the full phrase in order, allowing limited punctuation between words or a marked brand matching the supplier brand. Preserve codes and quantities. The note is only about wording. It cannot give that result more merchant reads, transaction priority or verified status. The provider arrays remain in their original order.
+
 ## Isolation and verification
 
 Both settings are optional, default off and refused by sandbox startup. Guidance needs the existing single active accuracy tester. Response guidance requires the explicit US first page and the existing authorization and privacy checks. Filtered or ambiguous pages skip the new response advice. Both switches also activate a privacy check for Korean personal and credential field labels on the hosted Shopify path before supplier dispatch. It checks the full bounded input before query truncation. No log or instruction contains such fields. Removing a switch stops its new guidance. Hosts can retain descriptions until tool discovery refreshes.
