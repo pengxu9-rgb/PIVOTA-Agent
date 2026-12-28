@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-BASE_URL="${BASE_URL:-https://pivota-agent-production.up.railway.app}"
+BASE_URL="${BASE_URL:-https://gateway.pivota.cc}"
 ENDPOINT="${ENDPOINT:-/agent/shop/v1/invoke}"
 CASES_PATH="${CASES_PATH:-${SCRIPT_DIR}/fixtures/celestial_commerce_core_aurora_rollout_smoke_20.json}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/reports/celestial-commerce-core-aurora-rollout-smoke-20}"

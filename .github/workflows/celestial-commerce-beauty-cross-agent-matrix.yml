@@ -10,7 +10,7 @@ on:
       aurora_base_url:
         description: "Aurora chat base URL for public truth-alignment probes"
         required: false
-        default: "https://pivota-agent-production.up.railway.app"
+        default: "https://gateway.pivota.cc"
       invoke_timeout_ms:
         description: "Per-request timeout for invoke surfaces"
         required: false

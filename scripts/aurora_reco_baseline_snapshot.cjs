@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://pivota-agent-production.up.railway.app').replace(/\/+$/, '');
+const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://gateway.pivota.cc').replace(/\/+$/, '');
 const REPORT_DIR = String(process.env.AURORA_REPORT_DIR || path.join(process.cwd(), 'reports'));
 
 const METRIC_KEYS = [

@@ -8,6 +8,99 @@ const { ASSUMED_MARKET } = require('../services/requestMarket');
 const { currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 // Recommendation price tiers (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off: nothing changes).
 const listPriceTiers = require('../services/listPriceTiers');
+const { MAX_PRICE_WINDOW_MS } = require('../services/priceCache');
+
+const RECO_OLD_PRICE_FLAG = 'RECO_OLD_PRICE_WITHHOLD';
+const RECO_LIVE_PRICE_FLAG = 'RECO_LIVE_PRICE_MODE';
+const VERIFY_PRICE_SOURCE = Symbol.for('pivota.recommend.verifyPriceSource');
+const CLOCK_SKEW_MS = 5 * 1000;
+
+function recoOldPriceMode(env = process.env) {
+  // PARTNER SANDBOX: copied catalog prices are fresh there (src/config/sandbox.js), so none is old.
+  // eslint-disable-next-line global-require
+  if (require('../config/sandbox').copiedPricesAreFresh(env)) return 'off';
+  const value = String((env && env[RECO_OLD_PRICE_FLAG]) ?? '').trim().toLowerCase();
+  return value === 'shadow' || value === 'on' ? value : 'off';
+}
+
+function recoLivePriceMode(env = process.env) {
+  // PARTNER SANDBOX: copied catalog prices are fresh there (src/config/sandbox.js).
+  // eslint-disable-next-line global-require
+  if (require('../config/sandbox').copiedPricesAreFresh(env)) return 'off';
+  const value = String((env && env[RECO_LIVE_PRICE_FLAG]) ?? '').trim().toLowerCase();
+  return value === 'honest' || value === 'withhold' ? value : 'off';
+}
+
+function isoMsOrNull(raw, nowMs) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms) || ms > nowMs + CLOCK_SKEW_MS) return null;
+  return ms;
+}
+
+function staleSnapshotVerification() {
+  return {
+    required: true,
+    status: 'live_quote_required',
+    reasons: ['stale_snapshot'],
+    price_trusted: false,
+    availability_trusted: false,
+  };
+}
+
+/** Classify a valid verifyPrice answer against the 10-minute merchant window and 7-day stored window. */
+function classifyVerifyPriceStanding(live, { nowMs, startedAt }) {
+  const asOfStr = typeof live.price_as_of === 'string' ? live.price_as_of : null;
+  const asOfMs = isoMsOrNull(asOfStr, nowMs);
+  const withinMerchantWindow = asOfMs !== null && nowMs - asOfMs <= MAX_PRICE_WINDOW_MS;
+  const src = live[VERIFY_PRICE_SOURCE];
+
+  if (live.merchant_live === true) {
+    if (asOfStr !== null && !withinMerchantWindow) {
+      return { standing: asOfMs === null ? 'stored_undated' : 'stored_old', explicitNonLive: true, freshMerchant: false, asOfStr };
+    }
+    const isLiveThisCall = asOfMs === null || asOfMs >= startedAt - listPriceTiers.LIVE_SLACK_MS;
+    return { standing: isLiveThisCall ? 'live' : 'cache', explicitNonLive: false, freshMerchant: true, asOfStr };
+  }
+  if (src === 'merchant_cache') {
+    if (withinMerchantWindow) {
+      return { standing: 'cache', explicitNonLive: false, freshMerchant: true, asOfStr };
+    }
+    return { standing: asOfMs === null ? 'stored_undated' : 'stored_old', explicitNonLive: true, freshMerchant: false, asOfStr };
+  }
+  if (live.merchant_live === false || src === 'stored') {
+    const standing = asOfMs === null
+      ? 'stored_undated'
+      : (nowMs - asOfMs > listPriceTiers.STALE_AFTER_MS ? 'stored_old' : 'stored_fresh');
+    return { standing, explicitNonLive: true, freshMerchant: false, asOfStr };
+  }
+  // Omitted merchant_live and no verifyPriceAnswerOfPdpProduct provenance (e.g., synthetic unit-test stubs):
+  // keep default off-mode behavior intact, while shadow/on withhold modes fail closed because live is unproven.
+  const standing = asOfMs === null
+    ? 'stored_undated'
+    : (nowMs - asOfMs > listPriceTiers.STALE_AFTER_MS ? 'stored_old' : 'stored_fresh');
+  return { standing, explicitNonLive: false, freshMerchant: false, asOfStr };
+}
+
+function withholdRecoSignalPrice(s) {
+  const product = s.value.product;
+  const hadPrice = product.price !== null && product.price !== undefined;
+  const hadCurrency = product.currency !== null && product.currency !== undefined;
+  if (hadPrice || hadCurrency) {
+    product.price = null;
+    product.currency = null;
+  }
+  product.price_verified = false;
+  delete product.price_as_of;
+  delete product.price_source;
+  s.value.commerce_verification = staleSnapshotVerification();
+  s.value.why = stripBudgetClaims(s.value.why);
+  s.value.notes = stripBudgetClaims(s.value.notes);
+  s.value.watchouts = stripBudgetClaims(s.value.watchouts);
+  return hadPrice || hadCurrency;
+}
 
 // recommend_products — a NEED in natural language → a reasoned shortlist, as agent-facing Signals.
 //
@@ -1065,6 +1158,13 @@ function makeRecommendProducts(deps = {}) {
     // records the outcome so a partner agent knows what it is holding.
     let verification = null;
     let priceStamps = null;
+    const oldPriceMode = recoOldPriceMode();
+    const livePriceMode = recoLivePriceMode();
+    const honestStored = livePriceMode === 'honest' || livePriceMode === 'withhold';
+    const withholdNonLive = oldPriceMode === 'on' || livePriceMode === 'withhold';
+    const logOldPrice = oldPriceMode !== 'off' || livePriceMode === 'withhold';
+    const recoStandings = new Map();
+    const freshMerchantSignals = new Set();
     if (typeof verifyPrice === 'function' && groundedSignals.length > 0) {
       // The window is sized to what can actually RETURN: without a ceiling the first `limit` grounded
       // items ARE the shortlist, so nothing beyond them is checked (each check is a loopback invoke —
@@ -1134,6 +1234,7 @@ function makeRecommendProducts(deps = {}) {
         if (livePrice === null || livePrice <= 0 || !liveCurrency || !KNOWN_CURRENCIES.has(liveCurrency)) {
           product.price_verified = false;
           verification.unavailable += 1;
+          recoStandings.set(s, 'unavailable');
           return;
         }
         // A LIVE CHECK THAT CHANGES THE CURRENCY IS WITHHELD, NOT RELABELLED. The snapshot and the live
@@ -1149,7 +1250,36 @@ function makeRecommendProducts(deps = {}) {
           currencySwitchedSignals.add(s);
           return;
         }
+        const checkTimeMs = now();
+        const { standing, explicitNonLive, freshMerchant, asOfStr } = classifyVerifyPriceStanding(live, { nowMs: checkTimeMs, startedAt });
+        // Always treat explicit `merchant_live: false` as non-live; gate PDP-provenance `stored` and
+        // expired-stamp checks behind RECO_LIVE_PRICE_MODE=honest|withhold or RECO_OLD_PRICE_WITHHOLD=on
+        // so default off responses stay byte-identical to the golden snapshots until activated.
+        const treatAsNonLive = live.merchant_live === false || (honestStored && explicitNonLive);
+        recoStandings.set(s, standing);
+        if (freshMerchant) freshMerchantSignals.add(s);
+        priceStamps.set(s, { live: freshMerchant && live.merchant_live === true, as_of: asOfStr });
+        if (withholdNonLive && !freshMerchant) {
+          // Wait until after unresolvable/currency_switched filtering to withhold price & stock.
+          product.price_verified = false;
+          if (explicitNonLive) verification.stored = (verification.stored || 0) + 1;
+          else verification.unavailable += 1;
+          return;
+        }
         const changed = product.price !== livePrice || snapshotCurrency !== liveCurrency;
+        if (treatAsNonLive) {
+          if (changed) {
+            s.value.watchouts = dedupe([
+              `price updated from stored catalog check: ${product.price ?? 'unknown'} ${product.currency || ''} -> ${livePrice} ${liveCurrency}`.replace(/\s+/g, ' '),
+              ...s.value.watchouts,
+            ]).slice(0, 6);
+            product.price = livePrice;
+            product.currency = liveCurrency;
+          }
+          product.price_verified = false;
+          verification.stored = (verification.stored || 0) + 1;
+          return;
+        }
         if (changed) {
           // Said out loud on the item: a partner that cached the snapshot price learns it moved.
           s.value.watchouts = dedupe([
@@ -1163,7 +1293,6 @@ function makeRecommendProducts(deps = {}) {
           verification.confirmed += 1;
         }
         product.price_verified = true;
-        priceStamps.set(s, { live: live.merchant_live === true, as_of: typeof live.price_as_of === 'string' ? live.price_as_of : null });
         if (isPlainObject(live) && live.in_stock === false) {
           s.value.watchouts = dedupe(['live availability check: out of stock', ...s.value.watchouts]).slice(0, 6);
         }
@@ -1187,6 +1316,27 @@ function makeRecommendProducts(deps = {}) {
           'recommend_products withheld items whose live check changed the price currency',
         );
         groundedSignals = groundedSignals.filter((s) => !currencySwitchedSignals.has(s));
+      }
+    }
+
+    // RECO_OLD_PRICE_WITHHOLD=on (or RECO_LIVE_PRICE_MODE=withhold): withhold unverified/stored price & stock
+    // BEFORE ceiling enforcement so a price_max constraint never accepts an unanswered stored price as conforming.
+    const withheldByOldPrice = new Set();
+    if (withholdNonLive) {
+      for (const s of groundedSignals) {
+        if (freshMerchantSignals.has(s)) continue;
+        const standing = recoStandings.get(s) || 'unchecked';
+        const priceNow = finiteNumber(s.value.product?.price);
+        if (priceNow !== null && priceNow > 0) {
+          withholdRecoSignalPrice(s);
+          withheldByOldPrice.add(s);
+        } else if (verification && s.value.product.price_verified === undefined) {
+          s.value.product.price_verified = false;
+        }
+        if (!recoStandings.has(s)) recoStandings.set(s, standing);
+      }
+      if (verification && withheldByOldPrice.size > 0) {
+        verification.withheld = withheldByOldPrice.size;
       }
     }
 
@@ -1257,6 +1407,43 @@ function makeRecommendProducts(deps = {}) {
           verification.unchecked += 1;
         }
       }
+    }
+    if (logOldPrice) {
+      const logMode = withholdNonLive ? 'on' : oldPriceMode;
+      const counts = {
+        rows: signals.length,
+        live: 0,
+        cache: 0,
+        stored_fresh: 0,
+        stored_old: 0,
+        stored_undated: 0,
+        unavailable: 0,
+        unchecked: 0,
+        unpriced: 0,
+        lose_price: 0,
+      };
+      for (const s of signals) {
+        const standing = recoStandings.get(s) || 'unchecked';
+        const priceNow = finiteNumber(s.value.product?.price);
+        if (withheldByOldPrice.has(s)) {
+          if (Object.prototype.hasOwnProperty.call(counts, standing)) counts[standing] += 1;
+          else counts.unchecked += 1;
+          counts.lose_price += 1;
+          continue;
+        }
+        if (priceNow === null || priceNow <= 0) {
+          counts.unpriced += 1;
+          continue;
+        }
+        if (standing === 'live' || standing === 'cache') {
+          counts[standing] += 1;
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(counts, standing)) counts[standing] += 1;
+        else counts.unchecked += 1;
+        counts.lose_price += 1;
+      }
+      logger?.info?.({ event: 'recommend_old_price', mode: logMode, ...counts }, 'recommend_old_price');
     }
     // OUTCOME-GRAPH JOIN KEYS. Everything the card rail needs to measure — did the agent complete,
     // at what actual total, and if not then why — has to join back to the specific recommendation it
@@ -1388,10 +1575,12 @@ function makeRecommendProducts(deps = {}) {
         ...(suppressed.unidentified > 0 ? { unidentified_suppressed: suppressed.unidentified } : {}),
         ...(identityMismatchSuppressed > 0 ? { identity_mismatch_suppressed: identityMismatchSuppressed } : {}),
         // Live-price check tallies (only when a verifier is wired and grounded items existed):
-        // checked = confirmed + updated + unavailable + unresolvable (+ currency_switched, present only
-        // when non-zero: items WITHHELD because the live check moved their price to another currency);
-        // `updated` items carry the corrected price and a watchout naming the move; `unavailable` items
-        // keep the snapshot with price_verified: false; `unresolvable` items were DROPPED — the loopback proved their id
+        // checked = confirmed + updated + unavailable + unresolvable (+ currency_switched / stored,
+        // present only when non-zero; withheld counts items whose unverified price/stock were stripped
+        // under RECO_OLD_PRICE_WITHHOLD=on). `updated` items carry the corrected price and a watchout
+        // naming the move; `stored` items returned a non-live catalog PDP price (price_verified: false);
+        // `unavailable` items keep the snapshot with price_verified: false (or lose price/stock when
+        // RECO_OLD_PRICE_WITHHOLD=on); `unresolvable` items were DROPPED — the loopback proved their id
         // answers PRODUCT_NOT_FOUND on the read chain get_product serves, so they never reach the
         // shortlist (the count is the only trace, deliberately: an agent must not be handed a dead id
         // even in a diagnostic field).
@@ -1493,12 +1682,19 @@ function verifyPriceAnswerOfPdpProduct(product, skuId = null) {
   if (skuId && str(p.default_variant_id) !== skuId) return null;
   const out = { price: p.price, currency: p.currency, in_stock: p.in_stock };
   const merchant = p.price_source === 'merchant_live';
+  const merchantCache = p.price_source === 'merchant_cache';
   const lr = isPlainObject(p.live_read) ? p.live_read : null;
   const asOf = merchant
     ? (lr && lr.status === 'verified' && typeof lr.checked_at === 'string' ? lr.checked_at : null)
     : (typeof p.price_as_of === 'string' ? p.price_as_of : null);
   if (asOf) out.price_as_of = asOf;
   if (merchant) out.merchant_live = true;
+  // Non-enumerable provenance so recommendProducts distinguishes a stored PDP answer from a synthetic
+  // stub without adding enumerable keys (`'merchant_live' in stored === false` and deepEqual stay intact).
+  Object.defineProperty(out, VERIFY_PRICE_SOURCE, {
+    value: merchant ? 'merchant_live' : (merchantCache ? 'merchant_cache' : 'stored'),
+    enumerable: false,
+  });
   return out;
 }
 
@@ -1514,4 +1710,4 @@ function withheldPriceOfVerifyResponse(body) {
 // `signal.value` in place rather than rebuilding it. That is not an implementation detail — the
 // join-key mint above is ordered after them precisely because of it, and without a direct
 // assertion the ordering is unfalsifiable (verified: moving the mint earlier left every test green).
-module.exports = { makeRecommendProducts, recommendationItemToSignal, normalizeConstraints, agentLaneUid, extractPriceMax, markPriceViolation, markPriceUnverifiable, classifyVerifyPriceResponse, withheldPriceOfVerifyResponse, verifyPriceAnswerOfPdpProduct, offVerticalMarker };
+module.exports = { makeRecommendProducts, recommendationItemToSignal, normalizeConstraints, agentLaneUid, extractPriceMax, markPriceViolation, markPriceUnverifiable, classifyVerifyPriceResponse, withheldPriceOfVerifyResponse, verifyPriceAnswerOfPdpProduct, offVerticalMarker, recoOldPriceMode, recoLivePriceMode, RECO_OLD_PRICE_FLAG, RECO_LIVE_PRICE_FLAG, VERIFY_PRICE_SOURCE };
