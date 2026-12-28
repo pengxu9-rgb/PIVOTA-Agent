@@ -96,6 +96,18 @@ test('a model prefix cannot earn an exact lead or purchase hint from the parent 
   }
 });
 
+test('a model axis retains its meaning in supplier field names and display labels', () => {
+  const query = 'case for Phone 15 Pro';
+  for (const axis of ['Phone Model', 'phone_model', 'phoneModel', 'MODEL_NAME', 'model_number',
+    'modelName', 'SKUModel', 'deviceMODEL', 'Phone-Model', 'ｐｈｏｎｅ＿ｍｏｄｅｌ', '모델']) {
+    assert.deepEqual(observe(query, axis, 'Pro'), ['', 0, ''], axis);
+    const [lead, priority, transaction] = observe(query, axis, 'Phone 15 Pro');
+    assert.match(lead, /row 1 first/, axis);
+    assert.equal(priority, 2, axis);
+    assert.match(transaction, /exact search name/, axis);
+  }
+});
+
 test('complete model endings and other option types retain their ordinary rank', () => {
   for (const [query, axis, label] of [
     ['케이스 아이폰 15 프로', null, '아이폰 15 프로'],
