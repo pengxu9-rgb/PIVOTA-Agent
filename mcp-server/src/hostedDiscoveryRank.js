@@ -82,9 +82,17 @@ function qualifierFits(clause, terms, split, primary = false) {
   return terms[split] === "for" && terms.length === split + 2 && /^[a-z]{3,}ing$/.test(terms[split + 1]);
 }
 
+// A capacity on a different variant cannot establish that the displayed
+// option is a vessel. Reject measurements of compatible items or parts.
+function hasCapacity(option) {
+  return option?.options?.some(field =>
+    /^(?:size|volume|capacity)$/i.test(field.name.trim()) &&
+    /^[1-9]\d{0,3}(?:\.\d{1,2})?\s*(?:ml|(?:fl\.?\s*)?oz)$/i.test(field.label.trim()));
+}
+
 // Only consume a complete, recognized suffix of the product being sold.
 // Retain the original title for attribute, conflict and option checks.
-function itemPhrase({ noun, clause, required }, title) {
+function itemPhrase({ noun, clause, required }, title, option) {
   const split = title.findIndex(w => w === "with" || w === "for");
   const head = split < 0 ? title : title.slice(0, split);
   const at = head.findLastIndex(w => subject.same(w, noun));
@@ -112,6 +120,10 @@ function itemPhrase({ noun, clause, required }, title) {
     }
     return title;
   }
+  // A mug sold with a lid needs independent volume evidence. The only
+  // optional continuation is a drinkware category and a short item code.
+  if (subject.same(noun, "mug") && hasCapacity(option) &&
+      /^with (?:straw |sip |travel )?lid(?: (?:(?:home|office|travel) ){0,3}drinkware(?: [a-z]{1,4}\d{1,5})?)?$/.test(suffix)) return item;
   // Require "with" and a metal specification. "Watch bracelet" on
   // its own names a part and must never qualify as a watch.
   if (subject.same(noun, "watch") &&
@@ -119,7 +131,7 @@ function itemPhrase({ noun, clause, required }, title) {
   return title;
 }
 
-function titleSupports(requested, title, primary = false) {
+function titleSupports(requested, title, primary = false, option) {
   const { required, noun, axes, clause } = requested;
   const label = title.join(" ");
   if (axes.some(({ terms, asked }) => title.some(w => terms.test(w)) && !containsAll(asked, title))) return false;
@@ -139,7 +151,7 @@ function titleSupports(requested, title, primary = false) {
   // A title may repeat the entire query as a modifier of a different
   // item. Require the requested noun to finish the item phrase. A trailing
   // option such as a color can follow it, but an unexplained noun cannot.
-  const phrase = itemPhrase(requested, title);
+  const phrase = itemPhrase(requested, title, option);
   const split = phrase.findIndex(w => w === "for" || w === "with");
   if (!qualifierFits(clause, phrase, split, primary)) return false;
   const sold = split < 0 ? phrase : phrase.slice(0, split);
@@ -166,8 +178,15 @@ function supportsOption(requested, title, row, option, raw) {
   if (option.title && !label.length) return false;
   // The adapter can repeat the entire product title on its sole option.
   // An independent option label still needs its own qualifier check.
-  const qualifier = option.title === row.title ? itemPhrase(requested, label) : label;
-  for (const value of [qualifier, ...(raw.options || []).map(field => words(field.label))]) {
+  const qualifier = option.title === row.title ? itemPhrase(requested, label, raw) : label;
+  // A bundle may also sell its lid or bracelet separately. Do not
+  // promote a parts option on the strength of the parent title.
+  const choices = (raw.options || []).map(field => words(field.label));
+  if (title.includes("with") && (subject.same(requested.noun, "mug") || subject.same(requested.noun, "watch"))) {
+    const parts = option.title === row.title ? choices : [label, ...choices];
+    if (parts.some(tokens => tokens.some(term => /^(?:only|lids?|straws?|bracelets?|straps?|clasps?|links?)$/.test(term)))) return false;
+  }
+  for (const value of [qualifier, ...choices]) {
     if (excluded.test(value.join(" ")) ||
         !qualifierFits(requested.clause, value, value.findIndex(w => w === "for" || w === "with"))) return false;
   }
@@ -191,8 +210,8 @@ export function discoveryMatches(query) {
       if (row.title !== product.title || row.requested_option_confirmed === false ||
           row.catalog_available === false || row.variant_coverage === "unknown") return;
       const title = words(row.title);
-      if (!titleSupports(requested, title)) return;
       if (visible.some((raw, i) => discoveryEvidence(product, raw) &&
+          titleSupports(requested, title, false, raw) &&
           supportsOption(requested, title, row, row.catalog_variants[i], raw))) matches.add(row);
     },
     compare(primary, rows) {

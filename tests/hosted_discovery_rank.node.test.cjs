@@ -344,6 +344,7 @@ test('unrequested products and conflicting qualifiers cannot borrow a recognized
   for (const [query, title, option = 'Default Title'] of [
     ['minimalist watch', 'Minimalist watch with stainless steel bracelet links'],
     ['minimalist watch', 'Minimalist watch with steel bracelet', 'For dolls'],
+    ['minimalist watch', 'Minimalist watch with steel bracelet', 'Bracelet only'],
     ['ceramic coffee mug', 'Ceramic coffee mug 12 oz speckled saucer'],
     ['coffee mug', 'Coffee mug 12 oz for dolls'],
     ['sheet mask for dull skin', 'Sheet mask exosome for dull skin applicator'],
@@ -359,4 +360,48 @@ test('unrequested products and conflicting qualifiers cannot borrow a recognized
     assert.doesNotMatch(response.shopify_catalog_note, lead, title);
     assert.deepEqual(titles(response), ['Other', title]);
   }
+});
+
+test('a bundled mug lid needs capacity evidence on the same eligible option', async () => {
+  const query = 'ceramic coffee mug';
+  const row = product(2, 'Glazed ceramic coffee mug with straw lid | office drinkware VG24');
+  const other = product(1, 'Tea strainer');
+  const volume = { name: 'Size', label: '17.6 oz' };
+  const check = async (p, ok) => {
+    const result = await search(query, [other, p]);
+    assert.equal(lead.test(result.shopify_catalog_note), ok, p.title);
+    assert.equal(titles(result)[0], ok ? p.title : other.title);
+    assert.equal(result.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+  };
+  await check(row, false);
+  row.variants[0].options = [volume];
+  await check(row, true);
+  for (const [title, ok] of [
+    ['Ceramic coffee mug with lid', true],
+    ['Ceramic coffee mug with straw lid – home & office drinkware VB4', true],
+    ['Ceramic coffee mug straw lid', false],
+    ['Lid for ceramic coffee mug', false],
+    ['Ceramic coffee mug with lid gasket', false],
+    ['Replacement ceramic coffee mug with straw lid', false],
+    ['Ceramic coffee mug with lid for dolls', false],
+    ['Ceramic coffee mug with lid cleaning tool', false],
+  ]) await check({ ...row, title }, ok);
+  for (const option of [
+    {name:'Color', label:'350 ml'}, {name:'Size', label:'17 oz lid'},
+    {name:'Size', label:'fits 12 oz mugs'}, {name:'Volume', label:'0ml'},
+  ]) {
+    row.variants[0].options = [option];
+    await check(row, false);
+  }
+  const lid = product(4, 'Ceramic coffee mug with lid', ['Lid only']);
+  lid.variants[0].options = [volume];
+  await check(lid, false);
+  lid.variants[0].title = lid.title;
+  lid.variants[0].options = [volume, {name:'Style', label:'Straw only'}];
+  await check(lid, false);
+  const split = product(3, 'Ceramic coffee mug with lid', ['Small', 'Large']);
+  split.variants[0].options = [volume];
+  split.variants[0].availability.available = false;
+  split.variants[1].options = [{name:'Size', label:'Large'}];
+  await check(split, false);
 });
