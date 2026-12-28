@@ -18584,6 +18584,9 @@ async function queryBeautyExternalSeedRowsFast({
       const gateOffer = storedFields && Boolean(seedScope.brand);
       // Field 17 can only exclude candidates. A positive match still has
       // to pass the original full maker comparison against the source.
+      // Inside EXISTS the unqualified seed_data references in the offer
+      // predicate bind to the single materialized document. Other columns
+      // (price, availability, etc.) still bind to the outer seed row.
       const makerGate = gateOffer
         ? `(beauty_recall_fields_v1[17] IS NULL OR ${normalizedBrandIdentitySql('beauty_recall_fields_v1[17]')} = ANY($${params.push(brandIdentityBindKeys(seedScope.brand))}::text[]))`
         : '';
@@ -18612,7 +18615,11 @@ async function queryBeautyExternalSeedRowsFast({
           AND ${mkt.sql}
           AND tool = $2
           AND (${gateOffer
-            ? `CASE WHEN ${makerGate} AND (${textMatch}) THEN (TRUE ${scopedOfferWhere}) ELSE FALSE END`
+            ? `CASE WHEN ${makerGate} AND (${textMatch}) THEN EXISTS (
+                SELECT 1 FROM (
+                  SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS seed_data OFFSET 0
+                ) AS offer_doc WHERE TRUE ${scopedOfferWhere}
+              ) ELSE FALSE END`
             : textMatch})
 
         ORDER BY

@@ -116,7 +116,9 @@ describe.each(['true','false'])('beauty seed primary SQL contract, parallel=%s',
       expect(params.at(-1)).toEqual(params.at(-3));
       expect(sql).toContain('CASE WHEN (beauty_recall_fields_v1[17] IS NULL OR');
       expect(sql).toContain('AND (EXISTS (');
-      const offer = sql.slice(sql.indexOf('THEN (TRUE AND'),sql.indexOf('ELSE FALSE END'));
+      const offer = sql.slice(sql.indexOf('THEN EXISTS ('),sql.indexOf('ELSE FALSE END'));
+      expect(offer).toContain("jsonb_path_query_first(external_product_seeds.seed_data, '$') AS seed_data OFFSET 0");
+      expect(offer).toContain('AS offer_doc WHERE TRUE AND');
       expect(offer).toContain('price_amount::text');
       expect(offer).toContain('availability');
       expect(offer).toContain('brand_name');
