@@ -15,9 +15,11 @@ const color = label => ({ name: 'Color', label });
 const colors = (...labels) => ({ options: [{ name: 'Color', values: labels.map(label => ({ label })) }] });
 const blue = { title: 'Blue', options: [color('Blue')] };
 
-async function inspect(variantFields, productFields, enabled = true) {
+async function inspect(variantFields, productFields, enabled = true, transaction = false) {
   const env = {
     SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: enabled ? '1' : '0',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ: transaction ? '1' : '0',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION: transaction ? '1' : '0',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent,
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
     MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]',
@@ -39,7 +41,22 @@ async function inspect(variantFields, productFields, enabled = true) {
       json: async () => ({ result: { structuredContent: { ucp: { status: 'success' }, products: [product] } } }),
     }),
   });
-  const serve = createGlobalCatalogServe({ env, search: args => shopify.search(args) });
+  const serve = createGlobalCatalogServe({
+    env, search: args => shopify.search(args),
+    getHostedReader: () => ({
+      topK: 3, liveBudgetMs: 600,
+      read(cards) {
+        const checked = new Date().toISOString();
+        return cards.map(c => ({
+          ...c, price: 18, price_source: 'merchant_live', price_as_of: checked,
+          live_read: {
+            status: 'verified', market: 'US', currency: 'USD', checked_at: checked,
+            variant_id: c.source_variant_id, variant_in_stock: true,
+          },
+        }));
+      },
+    }),
+  });
   const primary = { tools: [], callTool: () => ({ success: true, status: 'success', products: [] }) };
   const view = globalCatalogServeSurface(primary, { serve, invokeContext: () => auth });
   const response = await view.callTool('search_catalog', { query, market: 'US', page: 1 });
@@ -74,4 +91,33 @@ for (const [description, variant, product] of [
   test('withhold guidance for ' + description, async () => {
     assert.doesNotMatch(await inspect(variant, product), suggestion);
   });
+}
+
+// The seller confirms price and stock for the ID. That cannot prove the requested color
+// or remove an explicit suppression on the source card.
+for (const transaction of [false, true]) {
+  const mode = transaction ? 'store comparison' : 'ordinary ranking';
+  const hint = /Inspect shopify_catalog_results row 1|Store-checked in-stock options|Matching words only in/;
+  test(mode + ' keeps a supported control', async () => {
+    const note = await inspect({}, {}, true, transaction);
+    assert.match(note, transaction ? /Store-checked in-stock options/ : /Inspect shopify_catalog_results row 1 first/);
+  });
+  for (const [reason, variant, product] of [
+    ['unknown sibling count', {}, { variant_count: undefined }],
+    ['hidden red variant', { color: 'Red' }, {}],
+    ['suppressed product', {}, { commerce_suppressed: true }],
+    ['non-buyable variant', { buyable: false }, {}],
+    ['unprojected option list', { listed_options: { options: ['Red'] } }, {}],
+    ['undeclared axis', { options: [color('Blue'), { name: 'Size', label: 'Blue' }] }, colors('Blue')],
+    ['visible red option', { options: [{ name: 'Color', label: 'Red' }] }, {}],
+    ['duplicate axes after normalization', { options: [color('Blue'), { name: 'color', label: 'Blue' }] }, {}],
+    ['supplier hold', { non_merch_terminal_hold_v1: true }, {}],
+    ['unavailable product', {}, { source_unavailable_v1: true }],
+    ['conflicting model', { model: 'Red' }, {}],
+    ['zero stock', { availability: { available: true, available_quantity: 0 } }, {}],
+  ]) {
+    test(mode + ' abstains for ' + reason, async () => {
+      assert.doesNotMatch(await inspect(variant, product, true, transaction), hint);
+    });
+  }
 }

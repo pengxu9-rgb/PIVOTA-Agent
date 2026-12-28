@@ -71,10 +71,11 @@ export function stockConflict(row) {
   for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
     row.commerceFactsV1?.availability]) {
     if (state == null) continue;
-    if ([state.in_stock, state.inStock, state.available, state.available_for_sale, state.catalog_available,
-      state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
+    if (Array.isArray(state) ||
+        [state.transaction_ready, state.in_stock, state.inStock, state.available, state.available_for_sale,
+          state.catalog_available, state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
     if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
-      state.stock_quantity, state === row.inventory ? state.quantity : null]
+      state.stock_quantity, state.quantity]
       .some(n => n != null && !(Number.isFinite(n) && n > 0))) return true;
     if ([state.stock_status, state.availability_status, state.availabilityStatus, state.status,
       typeof state !== "object" ? state : null, state === row.inventory ? state.availability : null]
@@ -86,22 +87,25 @@ export function stockConflict(row) {
 const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
 
 function lostEvidence(row) {
-  return stockConflict(row) || row.transaction_ready === false || row.buyable === false ||
+  return stockConflict(row) || row.buyable === false ||
     row.commerce_suppressed === true || row.non_merch_terminal_hold_v1 ||
     row.transaction_readiness_blocker_v1 || row.source_unavailable_v1 || row.catalog_track != null ||
     row.selected_options != null || row.variant_attributes != null || row.listed_options != null ||
-    row.visible_option_labels != null || row.attributes?.pivota?.visible_option_labels != null ||
+    row.model != null || row.store_check != null || row.visible_option_labels != null ||
+    row.attributes?.pivota?.visible_option_labels != null ||
     [row.color, row.colour, row.size, row.material, row.shade, row.variant_title].some(v => v != null);
 }
 
 // Require both directions of coverage. Every declared value must occur
 // in the response and every returned option must belong to its axis.
+const axisKey = name => name.normalize("NFKC").trim().toLowerCase();
+
 function intactAxes(raw) {
   const axes = raw.options === undefined ? [] : raw.options;
   if (!Array.isArray(axes) || axes.length > 8 || raw.variants.length > 20) return false;
   const declared = new Map();
   for (const axis of axes) {
-    if (!validText(axis?.name) || declared.has(axis.name) || !Array.isArray(axis.values) ||
+    if (!validText(axis?.name) || declared.has(axisKey(axis.name)) || !Array.isArray(axis.values) ||
         !axis.values.length || axis.values.length > raw.variants.length) return false;
     const labels = new Set();
     for (const field of axis.values) {
@@ -109,7 +113,7 @@ function intactAxes(raw) {
       if (!validText(label) || labels.has(label) || (field.value != null && field.value !== label)) return false;
       labels.add(label);
     }
-    declared.set(axis.name, labels);
+    declared.set(axisKey(axis.name), labels);
   }
   const seen = new Map();
   for (const variant of raw.variants) {
@@ -117,14 +121,15 @@ function intactAxes(raw) {
     if (!Array.isArray(options) || options.length > 8 || (axes.length && options.length !== axes.length)) return false;
     const names = new Set();
     for (const o of options) {
-      if (!validText(o?.name) || names.has(o.name) || !validText(o.label) ||
-          (o.value != null && o.value !== o.label) || (axes.length && !declared.get(o.name)?.has(o.label))) return false;
-      names.add(o.name);
-      if (!seen.has(o.name)) seen.set(o.name, new Set());
-      seen.get(o.name).add(o.label);
+      if (!validText(o?.name) || !validText(o.label) || (o.value != null && o.value !== o.label)) return false;
+      const key = axisKey(o.name);
+      if (names.has(key) || (axes.length && !declared.get(key)?.has(o.label))) return false;
+      names.add(key);
+      if (!seen.has(key)) seen.set(key, new Set());
+      seen.get(key).add(o.label);
     }
   }
-  return axes.every(o => seen.get(o.name)?.size === o.values.length);
+  return axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
 }
 
 export function rankEvidenceIntact(product, variant) {
@@ -146,7 +151,8 @@ export function observeProduct(product, raw, { source, market, currency, firstPa
     !lostEvidence(raw) && intactAxes(raw) ? product.variants.filter((option, i) => {
       const v = raw.variants[i];
       return !lostEvidence(v) && v.title === option.title &&
-        (v.options?.length ?? 0) === (option.options?.length ?? 0);
+        (v.options?.length ?? 0) === (option.options?.length ?? 0) &&
+        (v.options ?? []).every((o, j) => o.name === option.options[j]?.name && o.label === option.options[j]?.label);
     }) : null;
   observations.set(product, { source, market, currency, state, rankable, data: JSON.stringify(product),
     siblings: product.variants.slice() });
