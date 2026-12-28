@@ -152,7 +152,7 @@ function unsupportedSeed(row, evidence, deniesCompatibility = null) {
         if (evidence.confirms(value)) confirmed = true;
         else if (text.trim()) denied = true;
       } else if (depth === 0 && keyName === "product_type") {
-        if (deniesCompatibility(text, evidence.query, keyName)) denied = true;
+        if (deniesCompatibility(text, evidence.query, keyName, fold(row.title).trim() === evidence.query)) denied = true;
       } else if (keyName === "title" || keyName === "name" || keyName === "canonical_title" ||
           keyName === "description" || keyName === "snippet" || keyName === "summary" || compatibility) {
         // A seller can mention the code in prose in any language. A plain

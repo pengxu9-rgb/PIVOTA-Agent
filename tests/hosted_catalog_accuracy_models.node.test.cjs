@@ -505,6 +505,26 @@ test('product and accessory checks work in both directions without rejecting req
   }
 });
 
+test('an exact product remains supported under a broad category or with bundled extras', async () => {
+  const body = 'Canon EOS R50 camera body';
+  const pads = 'Sony WH-1000XM5 Replacement Ear Pads';
+  for (const [query, row, supported] of [
+    [body, seed(body, { product_type: 'Cameras and accessories' }), true],
+    [pads, seed(pads, { product_type: 'Headphone accessories' }), true],
+    [body, seed(body + ' with USB charger'), true],
+    [body, seed(body + ' with neck strap'), true],
+    [body, seed(body + ' case with neck strap'), false],
+    [body, seed(body + ' with USB charger', { compatibility: { supported: false } }), false],
+    [body, seed(body, { product_type: 'Camera cases and accessories' }), false],
+    [body, seed('Canon EOS R50', { product_type: 'Camera accessories' }), false],
+    [body, seed(body + ' with USB charger', { model_number: 'R50V' }), false],
+  ]) {
+    const { raw } = await run({ query, primary: page([row]) });
+    assert.equal(raw.products.length, 1);
+    assert.equal(raw.match_confidence, supported ? 1 : undefined, row.product_type || row.title);
+  }
+});
+
 test('retain model evidence, uncertain reads, and all existing hosted scope controls', async () => {
   const brand = seed('Camera body', { brand: 'Canon' });
   const primary = page([brand]);

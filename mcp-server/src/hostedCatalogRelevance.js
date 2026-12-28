@@ -63,7 +63,7 @@ function hasCode(text, code) {
   });
 }
 
-export function deniesCompatibility(name, query, field) {
+export function deniesCompatibility(name, query, field, exactTitle = false) {
   if (/\b(?:not|no|non|without|except|excluding|incompatible)\b/u.test(name)) return true;
   // A seller can print the device's model on a part, or offer the device
   // when the buyer wants the part. Only a product name can establish both
@@ -72,7 +72,14 @@ export function deniesCompatibility(name, query, field) {
   // from a translated label cannot contradict the requested item.
   if (!query || name.length > 512 || query.length > 512 ||
       /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(query + name)) return false;
-  const requested = terms(query), printed = terms(name);
+  // The entire requested item must precede a bundle. A case with a
+  // strap is still a case, even though the model number is the same.
+  if (field === "title" && name.startsWith(query + " with ")) return false;
+  const requested = terms(query);
+  // A broad category alone cannot contradict an exact product title.
+  // Specific parts in that same category are still inspected.
+  const printed = field === "product_type" && exactTitle
+    ? terms(name).filter(w => !subject.same(w, "accessory")) : terms(name);
   return otherAccessory(requested, printed) ||
     (field === "title" && subject.accessoryOnly(printed, requested));
 }
