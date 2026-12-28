@@ -65,21 +65,39 @@ export function commonParent(urls) {
 // Ranking is advisory only. Check facts that the public catalog projection
 // omits before they disappear. Keep no raw response, buyer text or extra
 // wire fields. One sold-out sibling must not veto a different proven choice.
-export function stockConflict(row) {
+export function stockConflict(row, { liveRead = false } = {}) {
+  // Only the root status of a verified live read describes the lookup.
+  // Every nested status still describes inventory.
+  if (liveRead && (!row || typeof row !== "object" || !Object.hasOwn(row, "status") ||
+      row.status !== "verified")) return true;
   // Explicit negatives on any visible projection override a positive
   // snapshot elsewhere. Never turn an unfamiliar stock status into a lead.
-  for (const state of [row, row.inventory, row.availability, row.commerce_facts_v1?.availability,
-    row.commerceFactsV1?.availability]) {
+  // Follow only this item's stock records. A fixed total bounds cycles and
+  // oversized graphs, and an unread tail cannot supply ranking evidence.
+  const records = [row];
+  for (const state of records) {
     if (state == null) continue;
-    if (Array.isArray(state) ||
+    if (Array.isArray(state) || (liveRead && state.live_read != null) ||
         [state.transaction_ready, state.in_stock, state.inStock, state.available, state.available_for_sale,
           state.catalog_available, state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
+    if ((Object.hasOwn(state, "availableForSale") && state.availableForSale !== true) ||
+        (Object.hasOwn(state, "currentlyNotInStock") && state.currentlyNotInStock !== false) ||
+        (Object.hasOwn(state, "currently_not_in_stock") && state.currently_not_in_stock !== false)) return true;
+    for (const key of ["quantityAvailable", "quantity_available", "stockQuantity"]) {
+      if (Object.hasOwn(state, key) && !(Number.isSafeInteger(state[key]) && state[key] > 0)) return true;
+    }
     if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
       state.stock_quantity, state.quantity]
       .some(n => n != null && !(Number.isFinite(n) && n > 0))) return true;
-    if ([state.stock_status, state.availability_status, state.availabilityStatus, state.status,
+    if ([state.stock_status, state.stockStatus, state.availability_status, state.availabilityStatus,
+      liveRead && state === row ? null : state.status,
       typeof state !== "object" ? state : null, state === row.inventory ? state.availability : null]
       .some(s => s != null && (typeof s !== "string" || !/^(?:in[_ -]?stock|available|active)$/i.test(s)))) return true;
+    for (const key of ["inventory", "availability", "commerce_facts_v1", "commerceFactsV1"]) {
+      if (state[key] == null) continue;
+      if (records.length >= 32) return true;
+      records.push(state[key]);
+    }
   }
   return false;
 }

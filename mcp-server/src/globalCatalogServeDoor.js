@@ -85,7 +85,7 @@ import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { canonicalReapMerchantDomain } from "./ucpExpectedSeller.js";
 import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
   describeHostedQuery, languageOffer, koreanPrivateFields, privateRetrievalFields } from "./hostedSearchAccuracy.js";
-import { crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
+import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -96,7 +96,7 @@ import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { primaryAllowsSupplement, ranOutOfTime, scopedVetoOutcome } from "./catalogPrimaryDecision.js";
 import { ToolValidationError } from "./toolValidationError.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
-import { relevanceShadow } from "./hostedCatalogRelevance.js";
+import { deniesCompatibility, relevanceShadow } from "./hostedCatalogRelevance.js";
 
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
 
@@ -1091,7 +1091,7 @@ export function createGlobalCatalogServe({
       if (merged.listed && guided()) {
         const incomplete = Boolean(r.products?.[incompleteCatalog]);
         const offer = !incomplete && clean;
-        const translation = () => ordinary && languageOffer(p.query, options, languages());
+        const translation = rows => ordinary && languageOffer(p.query, options, languages(), rows);
         if (merged.appended) {
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer && !translation());
@@ -1107,7 +1107,8 @@ export function createGlobalCatalogServe({
               if (now() < deadline) checked = await checkHostedOptions(merged.value[CATALOG_RESULTS_FIELD],
                 { now, deadline, reader: getHostedReader(), allowed: () => storeEnabled() && authorized() &&
                   (!transaction || (rankEnabled() && transactionEnabled())),
-                  ...(transaction && transactionEnabled() && rankEnabled() ? { priority: transactionPriority, verified } : {}) });
+                  ...(transaction && transactionEnabled() && rankEnabled()
+                    ? { priority: transactionPriority, readTie: canDiversifyRead, verified } : {}) });
             } catch { /* keep the informational answer */ }
             if (!authorized()) return value;
             if (checked && storeEnabled() && now() <= deadline) {
@@ -1115,7 +1116,7 @@ export function createGlobalCatalogServe({
               merged.value[CATALOG_NOTE_FIELD] += " " + STORE_NOTE;
             }
           }
-          const advice = translation();
+          const advice = translation(merged.value[CATALOG_RESULTS_FIELD]);
           if (advice) merged.value[CATALOG_NOTE_FIELD] += " " + advice;
         } else if (offer && !value.products.length && !r.products.length && !value.results?.length &&
             !value.affiliate_catalog_results?.length && !value.reply && !value.data) {
@@ -1128,7 +1129,7 @@ export function createGlobalCatalogServe({
         // A local row which won deduplication is the buyer's only copy.
         const pages = merged.duplicates ? ownPageKeys(items) : null;
         merged.value = guardHostedModels(merged.value, p.query,
-          row => pages && [...ownPageKeys([row])].some(key => pages.has(key)));
+          row => pages && [...ownPageKeys([row])].some(key => pages.has(key)), deniesCompatibility);
       }
       const ownLeftOut = merged.listed ? value.products.length - merged.value.products.length : 0;
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
@@ -1218,8 +1219,13 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           if (t.name !== SERVED_TOOL) return t;
           const description = (t.description || "") + ACCURACY_GUIDANCE;
           if (description.length + SEARCH_GUIDANCE.length > 1024) return t;
-          const guided = { ...t, description };
-          return describeHostedQuery(guided, serveOf().languages?.() || {});
+          const selected = serveOf().languages?.() || {};
+          // Some clients keep the tool description but drop field-level
+          // instructions. Repeat the first-call guidance only if it fits.
+          const korean = " For Korean with known US delivery, set market=US. Search once in English. Put the full model last for parts.";
+          const include = selected.korean && description.length + korean.length + SEARCH_GUIDANCE.length <= 1024;
+          const guided = { ...t, description: include ? description + korean : description };
+          return describeHostedQuery(guided, selected);
         });
       }
       if (door !== "mcp" || !serveOf().canGuide(identity)) return tools;
