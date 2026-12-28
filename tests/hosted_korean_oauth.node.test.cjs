@@ -165,6 +165,8 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
   assert.match(note, /Korean/i);
   assert.doesNotMatch(note, /Chinese|Japanese/i);
   assert.match(note, /English/i);
+  assert.match(note, /No displayed Shopify title uses Hangul/);
+  assert.match(note, /Compare both lists by meaning/);
   assert.match(note, /ask|permission|approv|consent/i);
   assert.match(note, /Show the proposed English phrase for approval/);
   assert.match(note, /incomplete/i);

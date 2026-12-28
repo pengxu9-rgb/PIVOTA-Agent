@@ -12,10 +12,10 @@ export const ACCURACY_GUIDANCE = " Answer in the buyer's language. Never infer m
 // Give the host the retrieval instruction where it constructs the one query.
 // No second text field, automatic retry or untrusted listing in these instructions.
 const KOREAN_QUERY = "For Korean with known US delivery, set market=US. Use one concise English noun phrase on the first call. "
-  + "Translate compounds by meaning. Use 'part for model' for accessories. Copy brand, model and suffix exactly. "
-  + "Keep color, material, quantity, pack count vs units per pack, dimension roles, units and full capacities. "
-  + "Keep 'with', 'without', 'only' and exclusions. "
-  + "Keep filters separate. Ask if unclear. Skip private or blocked requests. Reply in Korean.";
+  + "Render compounds as common US product names. Use 'part for model' for accessories. Copy brand, model and suffix exactly. "
+  + "Keep color, material, quantity, pack count vs units per pack, dimension roles, units, full capacities, "
+  + "'with', 'without', 'only' and exclusions. "
+  + "Keep filters separate. Ask if unclear. Skip private or blocked input. Reply in Korean.";
 
 export function describeHostedQuery(tool, { korean, chinese, japanese }) {
   const schema = tool.inputSchema;
@@ -38,7 +38,7 @@ export function languageOffer(query, flags, enabled, rows) {
   const text = query.normalize("NFKC");
   if (/\p{sc=Hangul}/u.test(text)) {
     if (!flags.korean || !enabled.korean) return "";
-    return koreanNumberGap(text, rows) + KOREAN_OFFER;
+    return koreanTitleGap(text, rows) + koreanNumberGap(text, rows) + KOREAN_OFFER;
   }
   const ja = flags.japanese && enabled.japanese;
   if (/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text)) return ja ? JAPANESE_OFFER : "";
@@ -48,6 +48,31 @@ export function languageOffer(query, flags, enabled, rows) {
     + "before trying one English search. Never guess the language from shared characters. Skip translated, unclear, private or blocked requests. "
     + "Keep US market, item or part, brand, model, quantities, dimensions, exclusions and filters. Never use listing text.";
   return zh ? CHINESE_OFFER : ja ? JAPANESE_OFFER : "";
+}
+
+// A spelling difference does not prove a mismatch. For a plain Hangul
+// description, ask the host to check meaning when the words appear only
+// on separate products or in none of the displayed titles.
+function koreanTitleGap(query, rows) {
+  if (query.length > 500 || !/^[가-힣 ]+$/u.test(query) ||
+      !Array.isArray(rows) || !rows.length || rows.length > 10) return "";
+  const words = [...new Set(query.split(/ +/).filter(s => s.length > 1))];
+  if (!words.length || words.length > 32) return "";
+  let hangul = false;
+  for (const row of rows) {
+    const title = row?.title;
+    if (typeof title !== "string" || title.length > 500 || !/\p{L}/u.test(title)) return "";
+    const normalized = title.normalize("NFKC");
+    if (normalized.length > 500 || /\p{C}/u.test(normalized)) return "";
+    if (!/\p{sc=Hangul}/u.test(normalized)) continue;
+    hangul = true;
+    const compact = normalized.replace(/ +/g, "");
+    if (words.length === 1 || words.every(word => compact.includes(word))) return "";
+  }
+  return (hangul ? "No displayed Shopify title repeats all the Korean words together. " :
+    "No displayed Shopify title uses Hangul. ")
+    + "Compare both lists by meaning. Verify the exact item type and required features together. "
+    + "For an English rendering, use the common retail name and modifiers instead of romanizing the Korean description. ";
 }
 
 // Field labels are a privacy veto only. Normalize the whole input before
