@@ -9,7 +9,7 @@ import {
 } from '../src/identity/mcpOAuthResourceServer.js';
 import { deriveUserRefFromClaims } from '../src/identity/userTokenVerifier.js';
 
-const RESOURCE = 'https://pivota-agent-production.up.railway.app/mcp';
+const RESOURCE = 'https://commerce.mcp.pivota.cc/mcp';
 const ISS = 'https://auth.pivota.example';
 
 async function makeIssuer() {
@@ -154,7 +154,7 @@ test('access token: symmetric alg config is rejected (no HS*/none)', () => {
 // refusing one minted for somebody else's. The failure this guards is the one that matters on a live
 // charge door: widening `audience` to "anything" would make every foreign token verify.
 
-const UCP_RESOURCE = 'https://pivota-agent-production.up.railway.app/ucp/mcp';
+const UCP_RESOURCE = 'https://commerce.mcp.pivota.cc/ucp/mcp';
 
 test('resource set: a token for ANY member verifies', async () => {
   const { privateKey, issuerConfig } = await makeIssuer();

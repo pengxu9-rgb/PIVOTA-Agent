@@ -187,7 +187,7 @@ async function requestChatOnce({ base, message, uid, lang, timeoutMs }) {
 
 async function main() {
   const args = parseArgs(process.argv);
-  const base = String(args.base || process.env.BASE || 'https://pivota-agent-production.up.railway.app').replace(/\/+$/, '');
+  const base = String(args.base || process.env.BASE || 'https://gateway.pivota.cc').replace(/\/+$/, '');
   const message = String(args.message || '推荐一些好用的烟酰胺精华');
   const lang = String(args.lang || 'CN');
   const uid = String(args.uid || `canary_${Date.now()}`);

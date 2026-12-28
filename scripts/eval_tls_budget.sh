@@ -3,12 +3,12 @@ set -euo pipefail
 
 # Evaluate health endpoint latency budgets for TLS optimization.
 # Usage:
-#   BASE_URL=https://pivota-agent-production.up.railway.app ./scripts/eval_tls_budget.sh
+#   BASE_URL=https://gateway.pivota.cc ./scripts/eval_tls_budget.sh
 # Optional:
 #   ROUNDS=10 OUTPUT_JSON=/tmp/tls_eval.json ./scripts/eval_tls_budget.sh
 #   BASELINE_JSON=/tmp/tls_eval_before.json MAX_REGRESSION_PCT=5 ./scripts/eval_tls_budget.sh
 
-BASE_URL="${BASE_URL:-https://pivota-agent-production.up.railway.app}"
+BASE_URL="${BASE_URL:-https://gateway.pivota.cc}"
 ENDPOINT_A="${ENDPOINT_A:-/healthz}"
 ENDPOINT_B="${ENDPOINT_B:-/healthz}"
 ROUNDS="${ROUNDS:-8}"

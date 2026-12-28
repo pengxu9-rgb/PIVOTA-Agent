@@ -1367,7 +1367,7 @@ async function main() {
   const args = parseArgs(process.argv);
   const mode = normalizeMode(args.mode || 'live');
   const llmBaseline = normalizeLlmBaseline(args['llm-baseline'] || 'auto');
-  const base = String(args.base || process.env.AURORA_BASE_URL || 'https://pivota-agent-production.up.railway.app').trim();
+  const base = String(args.base || process.env.AURORA_BASE_URL || 'https://gateway.pivota.cc').trim();
   const casesPath = String(args.cases || path.join('tests', 'golden', 'aurora_beauty_followup_20.jsonl')).trim();
   const expectedCount = Number.parseInt(String(args['expected-count'] || '20'), 10);
   const reportDir = String(args['report-dir'] || 'reports').trim();
