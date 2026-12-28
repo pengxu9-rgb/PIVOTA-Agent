@@ -67,18 +67,34 @@ function primaryTitleSupport(query, row) {
   return preparePrimaryTitleSupport(query)?.(row) ?? null;
 }
 
-function heldOrConflicting(state) {
-  if (state == null) return false;
-  if (typeof state !== 'object' || Array.isArray(state) || searchCardHeld(state) ||
-      state.suppressed_at || state.suppression_reason || state.variants_incomplete || state.offers_incomplete) return true;
-  if ([state.in_stock, state.inStock, state.available, state.available_for_sale, state.availableForSale, state.catalog_available,
-    state.serving_eligible, state.transaction_ready, state.requested_option_confirmed,
-    state.live_read?.variant_in_stock].some(value => value != null && value !== true)) return true;
-  if ([state.inventory_quantity, state.inventoryQuantity, state.available_quantity, state.availableQuantity,
-    state.stock_quantity, state.quantity].some(n => n != null && !(Number.isSafeInteger(n) && n > 0))) return true;
-  return [state.stock_status, state.availability_status, state.availabilityStatus, state.status,
-    typeof state.availability === 'object' ? null : state.availability].some(s =>
-    s != null && (typeof s !== 'string' || !/^(?:in[_ -]?stock|available|active)$/i.test(s)));
+// A backorder can still be available for sale. Inspect only explicit stock
+// records, as in the backend's exact-option check. Abstain on malformed or
+// unusually deep evidence rather than following unbounded payloads.
+const positiveFlags = ['in_stock', 'inStock', 'available', 'available_for_sale', 'availableForSale',
+  'catalog_available', 'serving_eligible', 'transaction_ready', 'requested_option_confirmed'];
+const quantities = ['inventory_quantity', 'inventoryQuantity', 'available_quantity', 'availableQuantity',
+  'quantity_available', 'quantityAvailable', 'stock_quantity', 'stockQuantity', 'quantity'];
+const statuses = ['stock_status', 'stockStatus', 'availability_status', 'availabilityStatus', 'status'];
+function heldOrConflicting(root) {
+  const pending = [root];
+  let remaining = 16;
+  while (pending.length) {
+    const state = pending.pop();
+    if (!remaining-- || !state || typeof state !== 'object' || Array.isArray(state) || searchCardHeld(state) ||
+        state.suppressed_at || state.suppression_reason || state.variants_incomplete || state.offers_incomplete) return true;
+    if (positiveFlags.some(k => Object.hasOwn(state, k) && state[k] !== true) ||
+        ['currentlyNotInStock', 'currently_not_in_stock'].some(k => Object.hasOwn(state, k) && state[k] !== false) ||
+        (state.live_read?.variant_in_stock !== undefined && state.live_read.variant_in_stock !== true) ||
+        quantities.some(k => Object.hasOwn(state, k) && !(Number.isSafeInteger(state[k]) && state[k] > 0))) return true;
+    if (statuses.some(k => Object.hasOwn(state, k) &&
+        (typeof state[k] !== 'string' || !/^(?:in[_ -]?stock|available|active)$/i.test(state[k])))) return true;
+    for (const key of ['inventory', 'availability', 'commerce_facts_v1', 'commerceFactsV1']) {
+      if (!Object.hasOwn(state, key)) continue;
+      if (key === 'availability' && typeof state[key] === 'string' && /^(?:in[_ -]?stock|available)$/i.test(state[key])) continue;
+      pending.push(state[key]);
+    }
+  }
+  return false;
 }
 
 function positiveOffer(row, product) {
@@ -88,14 +104,11 @@ function positiveOffer(row, product) {
       !row.product_title.trim() || row.product_title.trim() !== product?.title ||
       typeof row.availability !== 'string' ||
       !/^(?:in[_ -]?stock|available)$/i.test(row.availability) ||
-      searchCardHeld({ catalog_track: row.offer_catalog_track }) ||
       row.offer_catalog_track !== 'external_referral' || row.offer_mode !== 'external_referral' ||
       row.offer_readiness_tier !== 'referral_only') return false;
   const payload = row.product_payload;
   return [row, row.offer_payload, payload, payload?.external_seed, payload?.external_seed?.snapshot,
-    payload?.seed_data, payload?.seed_data?.snapshot].every(state => state == null ||
-    ![state, state.inventory, typeof state.availability === 'object' ? state.availability : null,
-      state.commerce_facts_v1?.availability, state.commerceFactsV1?.availability].some(heldOrConflicting));
+    payload?.seed_data, payload?.seed_data?.snapshot].every(state => state == null || !heldOrConflicting(state));
 }
 
 // Lift one complete title, preserving relative order for every other result.

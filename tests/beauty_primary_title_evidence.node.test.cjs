@@ -92,6 +92,11 @@ test('a title alone cannot promote a held, ambiguous or out-of-stock offer', asy
     { offer_payload: { commerce_suppressed: true } }, { offer_payload: { inventory: { availableQuantity: 0 } } },
     { product_payload: { availability: { in_stock: false } } }, { requested_option_confirmed: false },
     { offer_payload: { availableForSale: false } }, { product_payload: { external_seed: { commerce_suppressed: true } } },
+    { offer_payload: { currentlyNotInStock: true } }, { currently_not_in_stock: 'false' },
+    { offer_payload: { inventory: { quantityAvailable: 0 } } }, { quantity_available: -1 },
+    { product_payload: { commerceFactsV1: { availability: { inventory: { stockQuantity: 0 } } } } },
+    { offer_payload: { commerce_facts_v1: { currently_not_in_stock: true } } },
+    { offer_payload: { stockStatus: 'preorder' } }, { offer_payload: { availableForSale: null } },
     { offer_readiness_tier: null }, { offer_readiness_tier: 'not_ready' }, { offer_mode: 'discovery_only' },
     { offer_mode: 'merchant_checkout', offer_readiness_tier: 'referral_only' }, { variants_incomplete: true },
   ]) {
