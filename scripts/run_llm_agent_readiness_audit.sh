@@ -9,7 +9,7 @@ BACKEND_REPO="${PIVOTA_BACKEND_REPO:-$HOME/dev/Pivota-cursor-create-project-dire
 ACP_REPO="${PIVOTA_ACP_REPO:-$HOME/dev/pivota-acp-revert}"
 CATALOG_REPO="${PIVOTA_CATALOG_REPO:-$HOME/dev/Pivota-catalog-intelligence}"
 BASE_URL="${BASE_URL:-https://agent.pivota.cc}"
-BACKEND_PUBLIC_BASE_URL="${BACKEND_PUBLIC_BASE_URL:-https://web-production-fedb.up.railway.app}"
+BACKEND_PUBLIC_BASE_URL="${BACKEND_PUBLIC_BASE_URL:-https://api.pivota.cc}"
 OUT_DIR="${OUT_DIR:-${AGENT_CLEAN_REPO}/reports/llm-agent-infra-readiness}"
 
 timestamp() {

@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
 const DEFAULT_OUTPUT_DIR = 'reports';
 
 function parseArgs(argv) {

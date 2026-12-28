@@ -4,6 +4,7 @@ if (process.env.GATEWAY_STORED_CATALOG_REHEARSAL != null) {
   require('dotenv').config();
   require('./config/storedCatalogRehearsal').assertStoredCatalogRehearsal();
 }
+const { brandIdentityBindKeys, normalizedBrandIdentitySql } = require('./services/canonicalSearchQualitySql');
 const { buildSeedSearchOfferScope, seedHasPriceCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./services/seedSearchOfferScope');
 const { classifyBeautyCoarseCandidate } = require('./shared/beautyRecoCoarseClassifier');
 const vertexGemini = require('./llm/vertexGemini');
@@ -153,6 +154,7 @@ const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./serv
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
 const searchOldPrice = require('./services/searchOldPrice');
+const lastPaidPrice = require('./services/lastPaidPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -166,6 +168,8 @@ const priceCacheHooks = require('./services/priceCache');
 // FIX_PLAN C-11: what the backend's order cancel answered (cancel_checkout_session, CHECKOUT_CANCEL_UPSTREAM_ENABLED).
 const checkoutCancelUpstream = require('./services/checkoutCancelUpstream');
 const kernelChargePendingReconcile = require('./services/kernelChargePendingReconcile');
+const beautySeedRecallMode = require('./services/beautySeedRecallMode');
+const backgroundJobLease = require('./services/backgroundJobLease');
 const {
   getExternalSeedImageCacheBootstrapStatus,
   scheduleExternalSeedImageCacheBootstrap,
@@ -491,6 +495,7 @@ const {
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
+const { primaryTitleFirst, positiveOffer } = require('./services/hostedPrimaryEvidence');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
 const beautyFewerLimits = require('./services/beautyFewerLimits');
@@ -1146,6 +1151,9 @@ const AGENT_AUTH_INTROSPECT_COOLDOWN_MS = AGENT_AUTH_INTROSPECT_COOLDOWN_DISABLE
 // reference would blend concurrent requests. Reads no-op when no store is set, so unit tests that
 // call withSearchDiagnostics directly are unaffected.
 const INVOKE_FPM_STAGE_CONTEXT = new AsyncLocalStorage();
+// Only populated inside the synchronous tier and ranking pass. Separate from
+// the diagnostics store so candidate text can never reach the completion log.
+const BEAUTY_PASS_TEXT = new AsyncLocalStorage();
 // Per-request observation of the market the door BOUND, written at the bind itself
 // (searchBeautyExternalSeedProductsMainline) and read on the invoke completion log line. See
 // services/marketTelemetry.js for why it is observed rather than re-derived.
@@ -17230,6 +17238,20 @@ function hasFragranceQuerySignal(queryText = '') {
   return FRAGRANCE_QUERY_REGEX.test(String(queryText || ''));
 }
 
+// A candidate can be checked repeatedly for quality, ranking and display. The
+// key is the exact input to normalization, so an edited or compacted row cannot
+// reuse a previous description. Stop admitting entries at either bound. The
+// retained strings together occupy at most 2M UTF-16 code units per pass.
+function withBeautyPassText(compute) {
+  const pass = { entries: new Map(), remaining: 2 * 1024 * 1024, hits: 0 };
+  try {
+    return BEAUTY_PASS_TEXT.run(pass, compute);
+  } finally {
+    noteBeautyProcessing({ text_entries: pass.entries.size, text_hits: pass.hits });
+    pass.entries = null;
+  }
+}
+
 function buildFallbackCandidateText(product) {
   if (!product || typeof product !== 'object') return '';
   const parts = [
@@ -17249,7 +17271,21 @@ function buildFallbackCandidateText(product) {
   ]
     .map((v) => String(v || '').trim())
     .filter(Boolean);
-  return normalizeSearchTextForMatch(parts.join(' '));
+  const raw = parts.join(' ');
+  const pass = BEAUTY_PASS_TEXT.getStore();
+  if (!pass?.entries || raw.length > 32768) return normalizeSearchTextForMatch(raw);
+  const prior = pass.entries.get(raw);
+  if (prior !== undefined) {
+    pass.hits += 1;
+    return prior;
+  }
+  const normalized = normalizeSearchTextForMatch(raw);
+  const units = raw.length + normalized.length;
+  if (pass.entries.size < 1024 && units <= pass.remaining) {
+    pass.entries.set(raw, normalized);
+    pass.remaining -= units;
+  }
+  return normalized;
 }
 
 function hasBrandTermMatch(candidateText, brandTerm) {
@@ -18494,27 +18530,47 @@ async function queryBeautyExternalSeedRowsFast({
           },
         };
       }
-      const patternClauses = safePatterns.map((_, index) => {
-        const bind = `$${index + 3}`;
+      // The text branch reads a large out-of-line JSON value for every
+      // field and pattern. Materialize that value once per candidate and
+      // compare each field to the same list of bound patterns. Keep the
+      // separate fields (search_text coalesces some of them), offer scope,
+      // eligibility checks, limit and timeout unchanged.
+      const storedFields = process.env.FPM_BEAUTY_SEED_STORED_FIELDS === '1';
+      const singleRead = !storedFields && process.env.FPM_BEAUTY_SEED_SINGLE_READ === '1';
+      const seedJson = singleRead ? 'seed_read.doc' : 'seed_data';
+      const payloadJoin = singleRead
+        ? " CROSS JOIN LATERAL (SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0) seed_read"
+        : '';
+      const patterns = safePatterns.map((_, index) => `$${index + 3}`);
+      const anyPattern = `ANY(ARRAY[${patterns.join(', ')}]::text[])`;
+      const comparisons = singleRead ? [anyPattern] : patterns;
+      // Migration 069 preserves each searchable field separately. Match a
+      // single element at a time, including the two token fields only in
+      // active-aware mode. NULL during backfill uses the same expression.
+      const patternClauses = storedFields ? [`EXISTS (
+        SELECT 1 FROM unnest((coalesce(beauty_recall_fields_v1,
+          eps_beauty_recall_fields_v1(title, domain, seed_data)))[1:${PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED ? 16 : 14}]) AS field(value)
+        WHERE field.value LIKE ${anyPattern}
+      )`] : comparisons.map((bind) => {
         return `(
           lower(coalesce(title, '')) LIKE ${bind}
           OR lower(coalesce(domain, '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'vendor', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->>'product_type', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'brand', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'snapshot'->>'category', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data->'derived'->'recall'->>'category', '')) LIKE ${bind}${
+          OR lower(coalesce(${seedJson}->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'vendor', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->>'product_type', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'brand', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'snapshot'->>'category', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'brand_name', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_title', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'retrieval_summary', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}->'derived'->'recall'->>'category', '')) LIKE ${bind}${
             PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED
               ? `
-          OR lower(coalesce(seed_data#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
-          OR lower(coalesce(seed_data#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,ingredient_tokens}', '')) LIKE ${bind}
+          OR lower(coalesce(${seedJson}#>>'{derived,recall,alias_tokens}', '')) LIKE ${bind}`
               : ''
           }
         )`;
@@ -18522,6 +18578,19 @@ async function queryBeautyExternalSeedRowsFast({
       const limitBind = `$${safePatterns.length + 3}`;
       const params = [mkt.value, tool, ...safePatterns, perScopeRowLimit];
       const scopedOfferWhere = buildSeedSearchOfferScope(seedScope, params);
+      const textMatch = patternClauses.join('\n          OR ');
+      // A brand lookup can read the large JSON document repeatedly even on
+      // rows that cannot match the text. CASE keeps the exact brand, stock
+      // and price checks mandatory, but only runs them for matching rows.
+      const gateOffer = storedFields && Boolean(seedScope.brand);
+      // Field 17 can only exclude candidates. A positive match still has
+      // to pass the original full maker comparison against the source.
+      // Inside EXISTS the unqualified seed_data references in the offer
+      // predicate bind to the single materialized document. Other columns
+      // (price, availability, etc.) still bind to the outer seed row.
+      const makerGate = gateOffer
+        ? `(beauty_recall_fields_v1[17] IS NULL OR ${normalizedBrandIdentitySql('beauty_recall_fields_v1[17]')} = ANY($${params.push(brandIdentityBindKeys(seedScope.brand))}::text[]))`
+        : '';
       const sql = `
         SELECT
           id,
@@ -18540,13 +18609,19 @@ async function queryBeautyExternalSeedRowsFast({
           updated_at,
           created_at,
           ${catalogMirrorProjectionSql}
-        FROM external_product_seeds
+        FROM external_product_seeds${payloadJoin}
         WHERE status = 'active'
           ${attachedServingSeedFilterSql}
-          ${scopedOfferWhere}
+          ${gateOffer ? '' : scopedOfferWhere}
           AND ${mkt.sql}
           AND tool = $2
-          AND (${patternClauses.join('\n          OR ')})
+          AND (${gateOffer
+            ? `CASE WHEN ${makerGate} AND (${textMatch}) THEN EXISTS (
+                SELECT 1 FROM (
+                  SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS seed_data OFFSET 0
+                ) AS offer_doc WHERE TRUE ${scopedOfferWhere}
+              ) ELSE FALSE END`
+            : textMatch})
 
         ORDER BY
           updated_at DESC NULLS LAST,
@@ -18652,6 +18727,15 @@ async function queryBeautyExternalSeedRowsFast({
   // The seed lane is DOWN only when every scope that ran timed out; then the primary failure is
   // reported (503), never an empty "no products". One slow scope is a partial answer, surfaced below.
   const timedOutScopes = scopeOutcomes.filter((result) => result?.timedOut);
+  // One scope can time out while its siblings supply a full page. Keep the
+  // distinction observable without exposing the query, scope or error text.
+  noteBeautyProcessing({
+    seed_scopes: scopeOutcomes.length,
+    seed_timeouts: timedOutScopes.length,
+    seed_acquire_timeouts: timedOutScopes.filter(r => r.error?.code === 'DB_BUDGET_ACQUIRE_TIMEOUT').length,
+    seed_query_timeouts: timedOutScopes.filter(r => r.error?.code === 'DB_BUDGET_QUERY_TIMEOUT').length,
+    seed_cancellations: timedOutScopes.filter(r => r.error?.code === '57014').length,
+  });
   if (scopeOutcomes.length > 0 && timedOutScopes.length === scopeOutcomes.length) {
     throw timedOutScopes[0].error;
   }
@@ -24116,7 +24200,7 @@ function rankAndServeBeautyRecallProducts({
   creatorScoped = false,
   metadata = {},
   safeLimit = 20,
-} = {}) {
+} = {}, checkpoint) {
   const scoreRejected = [];
   const scored = recallProducts
     .map((product) => {
@@ -24170,6 +24254,7 @@ function rankAndServeBeautyRecallProducts({
     ? collapseNearDuplicateScoredBeautyProducts(scored)
     : null;
   const rankedScored = nearDupCollapse ? nearDupCollapse.rows : scored;
+  checkpoint?.('score_ms', { ranked: rankedScored.length });
   const displayRankedProducts = polishBeautyProductRankingForDisplay(
     dedupeBeautyProductsByDisplayKey(
       rankedScored.map((row) => {
@@ -24210,6 +24295,7 @@ function rankAndServeBeautyRecallProducts({
         rejected_count: 0,
         input_count: displayRankedProducts.length,
       };
+  checkpoint?.('display_ms', { eligible: servingEligibilityGate.products.length });
   return {
     scoreRejected,
     scored,
@@ -24220,6 +24306,43 @@ function rankAndServeBeautyRecallProducts({
     searchQualityServingGateRequired,
     servingEligibilityGate,
   };
+}
+
+// Fixed numeric fields on the invoke completion only. They subdivide the
+// existing beauty stage without increasing fpm_stage_total_ms. A retry without
+// the named kind adds to the same totals instead of hiding the first pass.
+function noteBeautyProcessing(fields) {
+  try {
+    const stages = INVOKE_FPM_STAGE_CONTEXT.getStore();
+    if (!stages) return;
+    const costs = stages.beauty_processing ||= {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (Number.isSafeInteger(value)) costs[key] = Math.min(60000, (costs[key] || 0) + Math.max(0, value));
+    }
+  } catch (_) {
+    // A failure to record measurements must leave the result unchanged.
+  }
+}
+
+function beautyCheckpoints() {
+  let since = Date.now();
+  return (phase, counts) => {
+    const now = Date.now();
+    noteBeautyProcessing({ [phase]: now - since, ...counts });
+    since = now;
+  };
+}
+
+function processBeautyCandidates(options, checkpoint = beautyCheckpoints()) {
+  return withBeautyPassText(() => {
+    const searchQualityTierCounts = buildSearchQualityTierCounts(
+      options.recallProducts,
+      options.searchQualityContractApplied ? options.effectiveSearchQualityContract : null,
+      options.queryText,
+    );
+    checkpoint('quality_ms');
+    return { searchQualityTierCounts, ...rankAndServeBeautyRecallProducts(options, checkpoint) };
+  });
 }
 
 async function searchBeautyExternalSeedProductsMainline({
@@ -24233,6 +24356,7 @@ async function searchBeautyExternalSeedProductsMainline({
 } = {}) {
   if (!PIVOT_BEAUTY_DIRECT_INDEXED_RECALL_ENABLED) return null;
   if (!process.env.DATABASE_URL) return null;
+  const checkpoint = beautyCheckpoints();
   const queryUnderstanding =
     search?.query_understanding && typeof search.query_understanding === 'object'
       ? search.query_understanding
@@ -24563,6 +24687,7 @@ async function searchBeautyExternalSeedProductsMainline({
   // Both reads overlap. Keep their durations out of the additive stage
   // total. Reuse the configured database deadline for the seed arm too
   // during general-search rollout. Never extend a shorter native timeout.
+  checkpoint('prepare_ms', { passes: 1 });
   const seedStartedAt = Date.now();
   let seedElapsed;
   const canonicalRowsPromise = (FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS > 0
@@ -24610,22 +24735,51 @@ async function searchBeautyExternalSeedProductsMainline({
       offerScope: primaryOfferScope,
     });
   const seedBudget = generalCatalogEnabled() && FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS;
-  const seedRead = seedBudget
-    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds) : readSeeds();
-  const [creatorScopedRows, canonicalResult] = await Promise.all([
-    seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
-    canonicalRowsPromise,
-  ]);
+  const runSeedRead = () => (seedBudget
+    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds)
+    : readSeeds());
+  const effectiveSeedRecallMode = beautySeedRecallMode.readBeautySeedRecallMode();
+  let creatorScopedRows, canonicalResult, seedSkipped = null;
+  try {
+    ({
+      creatorScopedRows,
+      canonicalResult,
+      seedElapsed,
+      seedSkipped,
+    } = await beautySeedRecallMode.executeBeautyPrimaryAndSeedRecall({
+      mode: effectiveSeedRecallMode,
+      canonicalRowsPromise,
+      runSeedRead,
+      minCanonicalRows: safeLimit,
+    }));
+  } catch (err) {
+    checkpoint('reads_ms', { read_failures: 1 });
+    throw err;
+  }
   const namedKindWaitedFrom = Date.now();
   const namedKindRows = await namedKindRowsPromise;
   if (namedKind) noteNamedKindCost({ reads: 1, read_ms: namedKindReadMs, read_wait_ms: Date.now() - namedKindWaitedFrom, rows: namedKindRows.length, given_up: namedKindGivenUp });
+  checkpoint('reads_ms', { canonical_rows: canonicalResult.rows.length, named_rows: namedKindRows.length });
   if (diagnostics) diagnostics.recall = {
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
     seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
+    ...(effectiveSeedRecallMode !== beautySeedRecallMode.MODES.PARALLEL
+      ? { seed_recall_mode: effectiveSeedRecallMode, ...(seedSkipped ? { seed_skipped: seedSkipped } : {}) }
+      : {}),
   };
+  // Remember raw offer evidence before the mapper drops inventory quantity.
+  // Keep this private to the search and never serialize it on a product.
+  const titleCandidates = process.env.SEARCH_PRIMARY_TITLE_EVIDENCE === '1' ? new WeakMap() : null;
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
-    .map((row) => buildCanonicalChainMainlineProduct(row))
+    .map((row) => {
+      const product = buildCanonicalChainMainlineProduct(row);
+      const ref = product?.canonical_product_ref;
+      if (titleCandidates && ref && typeof ref === 'object' && positiveOffer(row, product)) {
+        titleCandidates.set(ref, product);
+      }
+      return product;
+    })
     .filter(Boolean);
   const namedKindProducts = (Array.isArray(namedKindRows) ? namedKindRows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
@@ -24693,8 +24847,10 @@ async function searchBeautyExternalSeedProductsMainline({
   const normalizedQuery = beautyIntent.normalized;
   const queryTokens = Array.from(new Set(tokenizeSearchTextForMatch(normalizedQuery)));
   const seedProducts = Array.isArray(selectedRows?.rawProducts) ? selectedRows.rawProducts : [];
+  checkpoint('map_ms', { seed_products: seedProducts.length });
   const mergedCanonical = mergeCanonicalChainProductsWithSeedProducts(seedProducts, canonicalProducts);
   const recallProducts = mergedCanonical.products;
+  checkpoint('merge_ms', { candidates: recallProducts.length });
   // A degraded arm may only ever yield a PARTIAL answer. If any arm timed out and recall found
   // nothing at all, the empty result says "no products" when the truth is "we could not look":
   // report the primary failure instead (503), exactly as when every seed scope times out.
@@ -24702,12 +24858,8 @@ async function searchBeautyExternalSeedProductsMainline({
     throw Object.assign(new Error('beauty_primary_recall_timed_out_with_no_rows'), { code: '57014' });
   }
   canonicalTelemetry.canonical_dedupe_count = mergedCanonical.canonical_dedupe_count;
-  const searchQualityTierCounts = buildSearchQualityTierCounts(
-    recallProducts,
-    searchQualityContractApplied ? effectiveSearchQualityContract : null,
-    queryText,
-  );
   const {
+    searchQualityTierCounts,
     scoreRejected,
     rankedScored,
     nearDupCollapse,
@@ -24715,7 +24867,7 @@ async function searchBeautyExternalSeedProductsMainline({
     brandBrowseGateRequired,
     searchQualityServingGateRequired,
     servingEligibilityGate,
-  } = rankAndServeBeautyRecallProducts({
+  } = processBeautyCandidates({
     recallProducts,
     queryText,
     beautyIntent,
@@ -24727,7 +24879,7 @@ async function searchBeautyExternalSeedProductsMainline({
     creatorScoped,
     metadata,
     safeLimit,
-  });
+  }, checkpoint);
   if (nearDupCollapse) canonicalTelemetry.near_dup_collapsed_count = nearDupCollapse.collapsed_count;
   const budgetFilter = budgetConstraint
     ? filterFindProductsMultiDirectProductsByBudget(budgetConstraint, servingEligibilityGate.products)
@@ -24746,6 +24898,7 @@ async function searchBeautyExternalSeedProductsMainline({
   // Products named for the kind that cannot be shown (sold out, another market) are none: the page is today's, and so is a refusal.
   const shownKind = namedKind && rankedProducts.some((product) => product[searchNamedKind.NAMED_KIND] === true) ? namedKind : null;
   if (namedKind && !shownKind) {
+    checkpoint('page_ms');
     // Not once more in a later lane of this request.
     namedKind.time.until = 0;
     if (namedKindOfCaller) return null;
@@ -24755,7 +24908,16 @@ async function searchBeautyExternalSeedProductsMainline({
   }
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
-  const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
+  const balanced = balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit);
+  // This order is shared across callers. Keep it independent of caller identity
+  // and apply it to the whole eligible window before either kind of page cut.
+  const balancedProducts = leftOut(titleCandidates && searchQualityServingGateRequired &&
+    searchQualityEnforced && !creatorScoped && !namedKind && !beautyIntent.brandBrowse &&
+    !canonicalTelemetry.primary_recall_degraded && !canonicalResult?.error && !budgetConstraint &&
+    servedOfferCurrency === 'USD' && recordedMarket === 'US' && rawQueryText === queryText &&
+    !beautyIntent.safety.length && beautyIntent.families.length <= 1
+    ? primaryTitleFirst(balanced, queryText, effectiveSearchQualityContract, titleCandidates)
+    : balanced);
   const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
@@ -24811,7 +24973,7 @@ async function searchBeautyExternalSeedProductsMainline({
     };
   }
 
-  return maybeOverlayLiveSearchPrice({
+  const response = {
     status: 'success',
     success: true,
     products: pagedProducts,
@@ -24991,7 +25153,14 @@ async function searchBeautyExternalSeedProductsMainline({
       ...(metadata?.creator_id ? { creator_id: metadata.creator_id } : {}),
       ...(metadata?.creator_name ? { creator_name: metadata.creator_name } : {}),
     },
-  }, search, { intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata) });
+  };
+  checkpoint('page_ms');
+  try {
+    return await maybeOverlayLiveSearchPrice(response, search,
+      { intent, budgetConstraint, buyerMarket: requestedMarketOf({ search }, metadata) });
+  } finally {
+    checkpoint('price_ms');
+  }
 }
 
 const LOOKUP_EQUIVALENCE_FAMILIES = [
@@ -32277,7 +32446,9 @@ function getInvokeAuthContext() {
 function getCatalogInvokeContext() {
   const context = getInvokeAuthContext();
   if (context?.auth_mode !== 'mcp_oauth') return context;
-  return { ...context, hostedAgentId: mcpPurchaseIdentity.catalogAgentId };
+  return { ...context, hostedAgentId: mcpPurchaseIdentity.catalogAgentId,
+    activeCatalogTesterId: () => (process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() === 'off'
+      ? mcpPurchaseIdentity.activeCatalogTesterId() : null };
 }
 
 // The door's request id when the current invoke context is a synthetic call, else null.
@@ -34058,6 +34229,10 @@ let commerceKernelErrorsPromise = null;
 // `_upstream`, so its dispatcher applies the same normalizer explicitly. Memoized ESM import only.
 let commerceKernelUpstreamAdapterPromise = null;
 
+// Bind the upstream's explicit code to this exact error. The general parser can also derive a code
+// from message text or a nested detail. Neither is proof of a failed primary search.
+const primaryRecallFailures = new WeakSet();
+
 async function throwCommerceKernelUpstreamError(operation, err) {
   const { PivotaCommerceError } = await (commerceKernelErrorsPromise ||= import('../safety-kernel/src/errors.js'));
   if ((operation === 'find_products_multi' || operation === 'find_products') &&
@@ -34073,7 +34248,7 @@ async function throwCommerceKernelUpstreamError(operation, err) {
   // A named refusal with a curated message for the caller (a refused buyer context): the transport facts below are
   // kept beside it unchanged, so the quote-claim rule (safety-kernel/src/upstreamRefusal.js) reads the same answer.
   const curated = curatedUpstreamRefusal({ operation, upstreamCode, status, upstreamDetail });
-  throw new PivotaCommerceError(kernelCode, {
+  const failure = new PivotaCommerceError(kernelCode, {
     ...(curated || {}),
     operation,
     upstream_status: status,
@@ -34085,6 +34260,11 @@ async function throwCommerceKernelUpstreamError(operation, err) {
     // caller: toToolError emits only allowlisted detail reasons. Present only when true.
     ...(isCommerceKernelUpstreamTimeout(err) ? { upstream_timeout: true } : {}),
   });
+  if (operation === 'find_products_multi' && status === 503 && kernelCode === 'MERCHANT_UNAVAILABLE' &&
+      upstreamCode === 'BEAUTY_PRIMARY_RECALL_FAILED' && err.response.data?.error?.code === upstreamCode) {
+    primaryRecallFailures.add(failure);
+  }
+  throw failure;
 }
 
 // FIX_PLAN O-04: one warn line per backend refusal of the partner assertion, so a signing fault between the
@@ -34835,14 +35015,31 @@ async function globalCatalogServeSearch(args) {
   }
   return globalCatalogServeClient.search(args);
 }
+// The Malay trial uses a single catalog search. Keep shadow policy at the
+// server boundary and recheck it with the request-local grant.
+function activeMalayTesterId() {
+  if ((process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() !== 'off') return null;
+  return mcpPurchaseIdentity.activeCatalogTesterId();
+}
+let hostedCatalogReader;
+function getHostedReader() {
+  if (!syntheticLiveReadsAllowed()) return null;
+  return hostedCatalogReader ||= require('./services/hostedCatalogReader').createHostedCatalogReader({
+    ucpClient: getUcpLiveShared().ucpClient, hostGate: priceHostGate,
+  });
+}
 function globalCatalogServeOptions(dialect) {
   return {
     dialect,
+    activeCatalogTesterId: dialect === 'mcp' ? activeMalayTesterId : undefined,
     log: logger,
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,
     search: globalCatalogServeSearch,
+    getHostedReader,
     queryWithheld: () => shopifyQueriesWithheld(),
+    // No additional background provider read for a Singapore alternatives request.
+    shadowOff: () => (process.env.SHOPIFY_GLOBAL_CATALOG_LANE || 'off').trim().toLowerCase() === 'off',
   };
 }
 
@@ -35321,7 +35518,7 @@ async function getCommerceRemoteMcpAdapter() {
       // default empty, read per call; mcp-server/src/globalCatalogServeDoor.js). Empty, or any agent not on the list,
       // or any tool but search_catalog: the shadow view's answer itself. It sits outside the shadow, so the shadow
       // observes the door's own answer, never the catalog items (shopify_catalog_results).
-      const { globalCatalogServeSurface } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+      const { globalCatalogServeSurface, hostedTesterListed } = await import('../mcp-server/src/globalCatalogServeDoor.js');
       // OUTSIDE EVEN THAT: the lean `pivota.search_results.v1` answer for LISTED agents (RECALL_SERVE_AGENT_IDS, default
       // empty, read per call; mcp-server/src/recallServeDoor.js). Empty, or any agent not on it, or any tool but
       // search_catalog: the answer above, the same object. It reads the catalog rows the serve view added, so it makes
@@ -35340,6 +35537,14 @@ async function getCommerceRemoteMcpAdapter() {
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       })), {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
+        // Evaluate after all search and fallback decisions, in the current request's OAuth context.
+        isHostedRecallFailure(error) {
+          if (!primaryRecallFailures.has(error)) return false;
+          const ctx = getInvokeAuthContext();
+          return ctx?.auth_mode === 'mcp_oauth' && !ctx.agent_id && !ctx.auth_degraded && !ctx.auth_replayed &&
+            !ctx.ambiguous_credentials && !ctx.synthetic && !isSyntheticCall() &&
+            hostedTesterListed(process.env, mcpPurchaseIdentity.activeCatalogTesterId());
+        },
         authenticate: async (req) => {
           if (req?.authInfo?.invoke_authenticated !== true) {
             throw new Error('MCP channel authentication is required.');
@@ -36206,7 +36411,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           if (profile?.isolated && req.body?.method === 'tools/call' && name === 'get_order') {
             execution = urlPilotDispatch.ownerLookup;
           } else if (pilotQuota && profile.isolated) {
-            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger);
+            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger, { toolName: name });
             if (isClientGone(req, res)) return res.end();
             if (execution.violation) {
               const failure = limitRejectionResponse(execution.violation, { rpcId: req.body.id ?? null, tier: 'partner' });
@@ -45028,6 +45233,24 @@ function seedAttributionMintMarket(search, _payload, metadata) {
   return typeof market === 'string' && market.trim() ? market.trim() : null;
 }
 
+function finalizeInvokeWithPriceHistory(body, ctx, req) {
+  const seedFinalize = process.env.DATABASE_URL
+    ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds })
+    : null;
+  if (!process.env.DATABASE_URL || !lastPaidPrice.shouldInspectInvokeSearchBody(body, ctx)) {
+    return seedFinalize;
+  }
+  const queryLastPaid = (sql, params, timeoutMs) =>
+    typeof dbModuleForLaneDeadlines.queryWithBudget === 'function'
+      ? dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs, stopOnServer: true })
+      : query(sql, params);
+  const attach = (targetBody) =>
+    lastPaidPrice.attachLastPaidPricesToSearchBody(targetBody, { req, queryFn: queryLastPaid });
+  return seedFinalize && typeof seedFinalize.then === 'function'
+    ? seedFinalize.then(attach)
+    : attach(body);
+}
+
 async function handleInvokeRequest(req, res, routeContext = {}) {
   INVOKE_NAMED_KIND_CONTEXT.enterWith(namedKindTime(req));
   const clientChannel = String(routeContext.client_channel || 'shop').trim().toLowerCase() || 'shop';
@@ -45056,8 +45279,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     {
       // D-06: on a search response, legacy seed rows no lane can open are dropped once the database says so.
       // With no database there is nothing to ask, so the response is sent synchronously as before.
-      finalize: (body, ctx) =>
-        process.env.DATABASE_URL ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds }) : null,
+      finalize: (body, ctx) => finalizeInvokeWithPriceHistory(body, ctx, req),
     },
   );
   const syntheticLogFieldsAtStart = syntheticInvokeLogFields(req);
@@ -45400,6 +45622,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
           ? {
               fpm_stage_breakdown: fpmStageBreakdown,
               ...(fpmStageBreakdown.recall ? { fpm_parallel_reads: fpmStageBreakdown.recall } : {}),
+              ...(fpmStageBreakdown.beauty_processing ? { fpm_beauty_processing: fpmStageBreakdown.beauty_processing } : {}),
               ...(fpmStageBreakdown.named_kind ? { fpm_named_kind: fpmStageBreakdown.named_kind } : {}),
               fpm_stage_total_ms: fpmStageBreakdown.reduce(
                 (sum, entry) => sum + Math.max(0, Number(entry?.latency_ms || 0) || 0),
@@ -57796,6 +58019,9 @@ module.exports._debug = {
   fetchPdpServingEligibilityFromDb,
   getSearchQualityContractHardConstraintResult,
   rankAndServeBeautyRecallProducts,
+  ...(process.env.NODE_ENV === 'test' ? {
+    withBeautyPassText, buildFallbackCandidateText, processBeautyCandidates, searchBeautyExternalSeedProductsMainline,
+  } : {}),
   isBeautySearchQualityContractApplied,
   getSearchQualityContractMode: () => SEARCH_QUALITY_CONTRACT_V1_MODE,
   relaxSearchQualityContractForMultiFamilyBeautyIntent,
@@ -58098,9 +58324,20 @@ if (require.main === module) {
             'CREATOR_CATALOG_AUTO_SYNC_INTERVAL_MINUTES exceeds ttl guardrail; clamping to safe interval',
           );
         }
+        const runLeasedCreatorCatalogAutoSync = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'creator_catalog_auto_sync',
+            intervalMs,
+            run: runCreatorCatalogAutoSync,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'Creator catalog auto sync tick failed');
+          });
         setTimeout(() => {
-          runCreatorCatalogAutoSync();
-          setInterval(runCreatorCatalogAutoSync, intervalMs);
+          runLeasedCreatorCatalogAutoSync();
+          setInterval(runLeasedCreatorCatalogAutoSync, intervalMs);
         }, initialDelayMs);
       }
 
@@ -58129,9 +58366,20 @@ if (require.main === module) {
       // newly onboarded seeds into depositable anchors. OFF by default (gated above);
       // initial delay then fixed interval, mirroring the auto-sync tick.
       if (PDP_IDENTITY_AUTO_RESOLVE_ENABLED) {
+        const runLeasedPdpIdentityAutoResolve = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'pdp_identity_auto_resolve',
+            intervalMs: PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS,
+            run: runPdpIdentityAutoResolve,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'pdp_identity_auto_resolve lease tick failed');
+          });
         setTimeout(() => {
-          runPdpIdentityAutoResolve();
-          setInterval(runPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
+          runLeasedPdpIdentityAutoResolve();
+          setInterval(runLeasedPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
         }, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
       }
 

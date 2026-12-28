@@ -965,6 +965,116 @@ const policyIdentity = { getToken: async () => 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ
 const GUEST_FLAG = 'AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED';
 const GUEST_ON = { [GUEST_FLAG]: '1' };
 const policyHeader = 'X-Pivota-AgenPaz-Policy';
+const compatibilityHeader = 'X-Pivota-Checkout-Compatibility';
+const compatibility = {
+  native_evidence: 'shopify', ucp_catalog: 'match', ucp_checkout: 'advertised',
+  guest_checkout: 'unverified', payment: 'unverified',
+};
+
+test('signed exact partner and hosted previews negotiate bounded evidence without changing the offer', async t => {
+  const { state, surface } = await fixture(t, GUEST_ON, policyIdentity);
+  const rpc = await nativeAdapter(surface);
+  const promotion = require('../contracts/agenpaz-promotion-v1.json');
+  const live = { ...selection, product_key: 'shopify_live:v1:sf.123:456' };
+  for (const hosted of [false, true]) {
+    const context = { ...session, hosted_purchase: hosted };
+    const tool = (await rpc(null, {}, context)).find(item => item.name === 'prepare_purchase');
+    assert.match(tool.description, /checkout_compatibility is advisory/);
+    assert.ok(tool.description.length <= 1024);
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    const terms = hosted ? { consent_mode: 'hosted', consent_required: true, consent_version: 'offer-v1' } : {};
+    const fields = { selection: live, execution_rail: 'a2a', promotion, cart_check: { status: 'not_checked' }, ...terms };
+    const ask = async body => {
+      state.prepare = [200, body];
+      const before = state.calls.length;
+      const answer = await rpc('prepare_purchase', prepare, context);
+      assert.equal(state.calls.length, before + 1);
+      assert.equal(state.calls.at(-1).headers[compatibilityHeader], 'v2');
+      assert.equal(state.calls.at(-1).headers[policyHeader], 'guest-browser-v5');
+      return answer;
+    };
+    const original = await ask(fields);
+    assert.equal(original.selection.unit_price_minor, 1234);
+    assert.equal(original.consent_version, terms.consent_version);
+    assert.equal(original.checkout_compatibility, undefined);
+    for (const checkout_compatibility of [compatibility, { ...compatibility, ucp_catalog: 'conflict' },
+      { ...compatibility, ucp_catalog: 'unverified', ucp_checkout: 'profile_only' },
+      { ...compatibility, ucp_catalog: 'unverified', ucp_checkout: 'unverified' },
+      { ...compatibility, ucp_catalog: 'not_checked', ucp_checkout: 'not_checked' }]) {
+      assert.deepEqual(await ask({ ...fields, checkout_compatibility }), { ...original, checkout_compatibility });
+    }
+    for (const invalid of [null, [], 'PRIVATE', {}, { ...compatibility, ucp_catalog: 'not_checked' },
+      { ...compatibility, ucp_checkout: 'profile_only' },
+      { ...compatibility, ucp_checkout: 'not_checked' }, { ...compatibility, guest_checkout: 'verified' },
+      { ...compatibility, payment: true }, { ...compatibility, ucp_catalog: 'approved' },
+      { ...compatibility, ucp_checkout: 'https://PRIVATE.example/' }, { ...compatibility, extra: 'PRIVATE' },
+      { ...compatibility, payment: undefined }, { ...compatibility, native_evidence: 'woocommerce' }]) {
+      assert.deepEqual(await ask({ ...fields, checkout_compatibility: invalid }), original);
+    }
+    assert.deepEqual(await ask({ ...fields, selection, checkout_compatibility: compatibility }), original);
+    for (const product_key of ['shopify_live:v1:sf.', 'shopify_live:v1:sf.12:3-extra']) {
+      assert.deepEqual(await ask({ ...fields, selection: { ...live, product_key },
+        checkout_compatibility: compatibility }), original);
+    }
+    for (const violation of [{ extra: 'PRIVATE' }, { execution_rail: 'reap' },
+      { selection: { ...live, variant_id: '222' } }, { selection: { ...live, checkout_compatibility: compatibility } }]) {
+      assert.ok((await ask({ ...fields, checkout_compatibility: compatibility, ...violation })).error);
+    }
+    const before = state.calls.length;
+    for (const [name, args] of [['prepare_purchase', prepare], ['start_purchase', start]]) {
+      assert.ok((await rpc(name, { ...args, checkout_compatibility: compatibility }, context)).error);
+    }
+    assert.equal(state.calls.length, before);
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare' && !Object.hasOwn(c.body, 'checkout_compatibility')));
+  assert.doesNotMatch(JSON.stringify(state.logs), /PRIVATE|checkout_compatibility|native_evidence/);
+});
+
+test('storefront evidence describes the verified path and never leaks the store binding', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const product_url = 'https://shop.example/product/item';
+  for (const [platform, native_evidence] of Object.entries({
+    woocommerce: 'woocommerce', bigcommerce: 'bigcommerce', structured: 'structured',
+    formget: 'form', formpost: 'form', browserlink: 'browser', browsersession: 'browser',
+  })) {
+    const product_key = 'storefront_live:v1:' + platform + '.' + 'a'.repeat(64) + ':111';
+    const checkout_compatibility = { ...compatibility, native_evidence, ucp_catalog: 'unverified' };
+    state.prepare = [200, { selection: { ...selection, product_key }, execution_rail: 'a2a', checkout_compatibility }];
+    const answer = await call('prepare_purchase', { ...prepare, product_url });
+    assert.deepEqual(answer.checkout_compatibility, checkout_compatibility);
+    assert.ok(!JSON.stringify(answer).includes(product_key));
+    state.prepare[1].selection.product_key = product_key.replace(':111', ':222');
+    assert.equal((await call('prepare_purchase', { ...prepare, product_url })).checkout_compatibility, undefined);
+    state.prepare[1].selection.product_key = product_key;
+    state.prepare[1].checkout_compatibility = compatibility;
+    assert.equal((await call('prepare_purchase', { ...prepare, product_url })).checkout_compatibility, undefined);
+  }
+});
+
+test('compatibility is requested only on signed, exact, one-unit guest previews outside sandbox', async () => {
+  const calls = [];
+  const { variant_id, ...base } = { ...prepare, item_source: 'cart_link', product_url: pdp };
+  const exact = { ...base, variant_id };
+  for (const [env, gatewayIdentity, expected] of [[GUEST_ON, policyIdentity, 'v2'], [GUEST_ON, undefined],
+    [{}, policyIdentity], [{ ...GUEST_ON, PIVOTA_ENV: 'sandbox' }, policyIdentity]]) {
+    const client = createAgentPurchaseCreateClient({ baseUrl, env, gatewayIdentity,
+      authHeaders: () => ({ ...auth, [compatibilityHeader]: 'untrusted' }),
+      fetchImpl: async (_url, request) => {
+        calls.push(request.headers[compatibilityHeader]);
+        return { status: 409, text: async () => JSON.stringify({ detail: { error: 'seller_excluded' },
+          checkout_compatibility: compatibility }) };
+      } });
+    const result = await client.preparePurchase(exact);
+    assert.equal(result.code, 'seller_excluded');
+    assert.equal(result.checkout_compatibility, undefined);
+    assert.equal(calls.pop(), expected);
+    for (const body of [base, { ...exact, quantity: 2 }, { ...exact, purpose: 'product_read' },
+      { ...exact, product_key: 'catalog' }]) {
+      await client.preparePurchase(body);
+      assert.equal(calls.pop(), undefined);
+    }
+  }
+});
 
 test('partner JWT link preview and start negotiate the same policy without a catalog lookup or client flag', async t => {
   const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
@@ -972,6 +1082,7 @@ test('partner JWT link preview and start negotiate the same policy without a cat
   await call('start_purchase', start);
   assert.equal(state.reads, 0);
   assert.deepEqual(state.calls.map(c => c.headers[policyHeader]), ['guest-browser-v5', 'guest-browser-v5', undefined]);
+  assert.deepEqual(state.calls.map(c => c.headers[compatibilityHeader]), ['v2', undefined, undefined]);
   for (const { headers } of state.calls) {
     assert.equal(headers['X-Agent-User-JWT'], auth['X-Agent-User-JWT']);
     assert.equal(headers['X-Pivota-Purchase-OAuth'], undefined);
@@ -1493,13 +1604,13 @@ test('verification reasons survive prepare and start without echoing untrusted b
         if (key === 'create') assert.match(failure.recovery, /get_order/);
       }
     }
-    for (const verification_reason of ['constructor', 'unknown_detail', { secret: 'private' }, 'https://secret.example/']) {
+    for (const verification_reason of ['constructor', 'unknown_detail', 'store_access_denied', { secret: 'private' }, 'https://secret.example/']) {
       state[key] = [409, { error: reason, verification_reason }];
       const failure = await error(name, args);
       assert.equal(failure.detail.verification_reason, undefined);
       assert.equal(failure.detail.suggestion, undefined);
       assert.equal(failure.detail.next_actions, undefined);
-      assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor/);
+      assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor|store_access_denied/);
     }
   }
 });
@@ -1863,6 +1974,29 @@ test('50 synthetic storefront selectors preserve exact URL and ID in hosted and 
   assert.equal(state.reads, 0);
 });
 
+test('a store denial stops a product read without retrying or treating caller authorization as a store refusal', async t => {
+  const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const args = { product_url: pdp, variant_id: '54559724568649' };
+  const detail = { error: 'row_variant_unverified', verification_reason: 'store_access_denied', message: 'untrusted store text' };
+  const wrapped = { status: 'error', error: { code: 'CONFLICT', message: detail.error, details: detail }, detail };
+  for (const body of [detail, wrapped]) {
+    state.prepare = [409, body];
+    assert.deepEqual(await call('read_storefront_product', args), {
+      readable: false, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
+      reason: 'store_access_denied',
+      message: 'The store declined product verification. Look for the same item at another seller and verify its price and stock.',
+    });
+  }
+  state.prepare = [409, { ...wrapped, detail: { ...detail, verification_reason: 'store_timeout' } }];
+  const conflict = await call('read_storefront_product', args);
+  assert.equal(conflict.readable, false);
+  assert.equal(conflict.reason, undefined);
+  state.prepare = [403, detail];
+  await assert.rejects(call('read_storefront_product', args));
+  assert.equal(state.calls.length, 4);
+  assert.ok(state.calls.every(c => c.body.purpose === 'product_read'));
+});
+
 test('a seller refusal is explicit only on a product read and never echoes merchant text', async t => {
   const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
   const args = { product_url: pdp, variant_id: '54559724568649' };
@@ -1915,4 +2049,80 @@ test('a log that fails never costs the buyer the purchase', async t => {
   state.logs.push = (entry) => { if (entry.event === 'start_purchase_arguments') throw new Error('log is down'); };
   await call('start_purchase', start);
   assert.ok(state.calls.some(c => c.route === 'create'));
+});
+
+test('SHOPLINE evidence stays on the exact long ID and merchant without exposing a cart URL', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'demo.myshopline.com';
+  const variant_id = '18074622181712579854172275';
+  const args = { ...prepare, merchant_domain, variant_id, product_url: 'https://' + merchant_domain + '/products/item' };
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + variant_id;
+  const checkout_compatibility = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified',
+    ucp_checkout: 'unverified' };
+  const selected = { ...selection, merchant_domain, variant_id, product_key };
+  state.prepare = [200, { selection: selected, execution_rail: 'a2a', checkout_compatibility }];
+  const result = await call('prepare_purchase', args);
+  assert.deepEqual(result.checkout_compatibility, checkout_compatibility);
+  assert.equal(result.selection.variant_id, variant_id);
+  assert.doesNotMatch(JSON.stringify(result), /storefront_live|\/cart\//);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  for (const bad of [{ merchant_domain: merchant_domain + '.example' }, { merchant_domain: 'other.example' },
+    { variant_id: '111', product_key: product_key.replace(variant_id, '111') }, { quantity: 2 },
+    { product_key: product_key.replace('shopline', 'structured') }]) {
+    assert.deepEqual(compatibilityFields({ ...state.prepare[1], selection: { ...selected, ...bad } }), {});
+  }
+});
+
+test('typed merchant actions require the exact form POST selection and grant no execution', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  for (const [native_evidence, variant_id, path] of [
+    ['shoplazza_ajax', '22222222-0000-0000-0000-000000000002', '/products/tray'],
+    ['shoplazza_store_ajax', '22222222-0000-0000-0000-000000000002', '/products/tray'],
+    ['multipart_form', '123', '/product/123'],
+  ]) {
+    const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
+    const selected = { ...selection, variant_id, product_key };
+    const proof = { ...compatibility, native_evidence, ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+    const answer = { selection: selected, execution_rail: 'a2a', checkout_compatibility: proof };
+    state.prepare = [200, answer];
+    const result = await call('prepare_purchase', { ...prepare, variant_id, product_url: 'https://shop.example' + path });
+    assert.deepEqual(result.checkout_compatibility, proof);
+    assert.doesNotMatch(JSON.stringify(result), /session_id|storefront_live|\/api\/cart|\/cart\/add/);
+    for (const bad of [{ quantity: 2 }, { product_key: product_key.replace('formpost', 'formget') },
+      { currency: 'JPY' }, { market: 'MY' }, { variant_id: '124' }]) {
+      assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, ...bad } }), {});
+    }
+    for (const bad of [{ native_evidence: native_evidence === 'multipart_form' ? 'shoplazza_store_ajax' : 'multipart_form' },
+      { session_id: 'PRIVATE' }, { guest_checkout: 'verified' }, { payment: 'verified' }]) {
+      assert.deepEqual(compatibilityFields({ ...answer, checkout_compatibility: { ...proof, ...bad } }), {});
+    }
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('SHOPLINE domain proof is bound to a custom host, distinct strategy and US long ID', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  const variant_id = '18074622181712579854172275';
+  const product_key = 'storefront_live:v1:shoplinedomain.' + 'a'.repeat(64) + ':' + variant_id;
+  const proof = { ...compatibility, native_evidence: 'shopline_domain', ucp_catalog: 'not_checked', ucp_checkout: 'not_checked' };
+  const selected = { ...selection, variant_id, product_key };
+  const answer = { selection: selected, execution_rail: 'a2a', checkout_compatibility: proof };
+  state.prepare = [200, answer];
+  const result = await call('prepare_purchase', { ...prepare, variant_id, product_url: pdp });
+  assert.deepEqual(result.checkout_compatibility, proof);
+  assert.doesNotMatch(JSON.stringify(result), /storefront_live|\/cart\/|storeId|store_id|handle/);
+  for (const merchant_domain of [null, 'myshopline.com', 'bad.myshopline.com', 'a..com', 'a.com:443', 'a.com/path', 'a.com@b.example']) {
+    assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, merchant_domain } }), {});
+  }
+  for (const change of [{ quantity: 2 }, { currency: 'JPY' }, { market: 'JP' },
+    { variant_id: '123', product_key: product_key.replace(variant_id, '123') },
+    { product_key: product_key.replace('shoplinedomain', 'shopline') }]) {
+    assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, ...change } }), {});
+  }
+  for (const change of [{ shop_id: 'private' }, { native_evidence: 'shopline' }, { guest_checkout: 'verified' }]) {
+    assert.deepEqual(compatibilityFields({ ...answer, checkout_compatibility: { ...proof, ...change } }), {});
+  }
+  assert.deepEqual(state.calls.map(c => c.route), ['prepare']);
 });

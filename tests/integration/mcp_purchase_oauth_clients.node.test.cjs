@@ -2484,7 +2484,7 @@ test('Gemini review requires a bounded quota for this issuer and client, and sto
     assert.equal(fail.body.error.data.reason, reason === 'unavailable' ? 'limit_unavailable' : reason);
     assert.ok(Number(fail.headers['retry-after']) > 0);
   }
-  assert.deepEqual(quota.requests, Array(3).fill({ agent: geminiReviewAgent, rpm: 30, concurrency: 1 }));
+  assert.deepEqual(quota.requests, Array(3).fill({ agent: geminiReviewAgent, operationKind: 'read_only', rpm: 30, concurrency: 1 }));
   assert.deepEqual(quota.releases, []);
   assert.deepEqual(events, []);
   assert.equal(calls.length, 0);
@@ -2499,7 +2499,7 @@ test('Gemini review enforces the verified caller budget across fresh tokens and 
   const fail = await isolatedRpc(next, reviewRead, readOne, geminiPath);
   assert.equal(fail.status, 429);
   assert.equal(fail.body.error.data.reason, 'rate');
-  assert.deepEqual(quota.requests, [{ agent: geminiReviewAgent, rpm: 1, concurrency: 1 }]);
+  assert.deepEqual(quota.requests, [{ agent: geminiReviewAgent, operationKind: 'read_only', rpm: 1, concurrency: 1 }]);
   assert.deepEqual(quota.releases, [1]);
   assert.equal(calls.length, 1);
 });

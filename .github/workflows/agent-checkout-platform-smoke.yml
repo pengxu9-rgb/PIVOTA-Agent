@@ -76,7 +76,7 @@ jobs:
 
       - name: Preflight no-charge platform smoke
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           RUN_FULL_SMOKE: ${{ inputs.run_full_smoke }}
           MCP_SMOKE_MERCHANT_ID: ${{ inputs.merchant_id || vars.PROBE_MERCHANT_ID }}
@@ -111,7 +111,7 @@ jobs:
 
       - name: Run no-charge platform smoke
         env:
-          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://pivota-agent-production.up.railway.app' }}
+          PROBE_BASE: ${{ inputs.base_url || vars.PROBE_BASE || secrets.PROBE_BASE || 'https://gateway.pivota.cc' }}
           PROBE_KEY: ${{ secrets.PROBE_KEY || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN }}
           PROBE_AUTH_HEADER: ${{ inputs.auth_header }}
           MCP_SMOKE_ALLOW_VERIFIED_SESSION: ${{ inputs.run_full_smoke && '1' || '0' }}

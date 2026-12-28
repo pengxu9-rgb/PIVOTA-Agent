@@ -1,0 +1,33 @@
+# Multilingual search on the hosted Shopify trial
+
+This opt-in pilot helps a multilingual assistant show the most accurate item first for a known US market. Language and shipping destination are separate. English, Chinese, Japanese and Korean are the primary evaluation languages. Malay is an additional coverage check.
+
+## What changes
+
+The eligible native MCP tool description asks the host to express clear product descriptions in concise English for US search. Preserve product names, exact model numbers, units, quantities, colors, negatives and structured filters. Ask about unclear intent. Keep private information out of search. Compare both lists against the buyer's original request and answer in their language.
+
+Some hosts cache the tool description. An explicitly US result page can also offer a buyer-approved English lookup if the first search missed, the terms are clear and the request has not already been translated. This is host guidance. The gateway never initiates that lookup or enforces a cross-call limit. Each call still passes the existing authorization, privacy, query, market and supplier checks. There is no new translation provider, query field or list of product keywords.
+
+The gateway retains the order, identifiers, links and option attribution of every Shopify listing. An exact title can hide a conflicting option. Only the assistant sees the original conversation and can judge meaning across both lists. The note calls out incomplete supplier data and one-based positions needing verification. A different option's price or availability cannot support a requested variant. Every item still needs buyer choice and live verification. A cart preview cannot establish delivery, payment or checkout success.
+
+## Optional filtering for named models
+
+The primary policy checks requested products in English. A model and a non-English description can bypass that check, allowing unrelated listings through with high confidence. The optional `SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD=1` setting applies only to the active accuracy tester on a clean, unrestricted first US page. Clearing this setting stops the filter independently of the guidance.
+
+The filter recognizes a Latin name followed by a printed series and model code or a compound code. A modifier can precede the model and a product description can follow it in the same request. Expressions of refusal or uncertainty on either side leave the page unchanged, even when the excluded model is absent. The filter checks external seeds and their canonical product records with Latin titles. A conflicting model number in the same series can outweigh a brand match. Compatible variants, shorthand alternatives, incomplete options, local listings and duplicate winners retain their protection. Offer pricing and promotion fields cannot supply a model identifier.
+
+The filter abstains on ambiguous requests such as alternatives and ordinary sizes. It checks both sides of an identifier for exclusions, choices and comparisons. These language cues can only stop filtering. They never choose or translate a product. When other words precede the named model and a listing prints its full identity, the entire page stays visible so a reference model cannot displace another candidate. This conservative rule can preserve unrelated results too. Unfamiliar phrasing can escape the check. Short model codes without a capitalized series can still get through. An identifier cannot prove the requested edition or distinguish a device from an accessory. The existing safety and authorization gates still apply. No additional provider request is made.
+
+When the visible list changes, a note explains the omission and the previous recommendation and confidence no longer apply. Cursors and continuation flags remain usable. An empty response without Shopify rows says `filtered_out`. The existing `own_left_out` count reports the number withheld without logging product or buyer details.
+
+## Scope and rollback
+
+The default is off. The additional setting `SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID` must match the single hosted agent. The existing search tester registry must have one entry and that specific request must have the matching active grant at entry and reply. The experiment follows the sole authorized tester. Clear the setting before replacing that tester. The shadow lane must be off. Direct partner, replacement, recall and federated lists must exclude this agent. Sandbox startup refuses the setting. No grant is created or extended.
+
+The result annotation requires an explicitly supplied US market on the ordinary first-page native path. Deferred broker results and fallback error pages stay unchanged. A translation offer also needs a successful unrestricted page with a clean query and complete provider response. No guidance is returned for a refused request. Removing the setting stops new guidance. A host that caches tool listings may need to refresh them.
+
+## How to check
+
+Run `node --test tests/hosted_catalog_accuracy*.node.test.cjs` with loopback available. The signed test uses a local issuer and simulated suppliers. It checks the tool listing, request isolation, unchanged search arguments and original purchase options. It cannot prove that a host follows the guidance.
+
+Before any expansion, compare native searches, translated searches and the first suggestion actually shown by the host. Include measurements, exclusions, accessories, product editions, and a nonexistent model. Grade titles independently of price and rank. Require a separate live store preview for the exact option, record stale inventory and keep refusals distinct from empty searches. Keep only aggregate measurements. Check other locales and buyer markets separately.

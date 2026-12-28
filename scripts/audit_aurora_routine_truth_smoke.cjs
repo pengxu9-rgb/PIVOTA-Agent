@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const DEFAULT_BASE_URL = process.env.AURORA_AUDIT_BASE_URL || 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE_URL = process.env.AURORA_AUDIT_BASE_URL || 'https://gateway.pivota.cc';
 const DEFAULT_TIMEOUT_MS = Math.max(10_000, Number.parseInt(process.env.AURORA_AUDIT_TIMEOUT_MS, 10) || 60_000);
 
 const CASES = Object.freeze([

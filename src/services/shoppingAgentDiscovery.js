@@ -6,6 +6,11 @@ const { timingSafeEqual } = require('node:crypto');
 const express = require('express');
 const { isSandbox } = require('../config/sandbox');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
+const {
+  createShopifyCatalogSharedBudget,
+  sharedBudgetEnabled,
+  parseRetryAfterMs,
+} = require('./shopifyCatalogSharedBudget');
 
 const PATH = '/shopping-agent/discovery/shopify';
 const BUDGET_MS = 2000;
@@ -156,7 +161,7 @@ function createBudget(getDb) {
   };
 }
 
-async function createClient(env, fetchImpl) {
+async function createClient(env, fetchImpl, upstreamState) {
   const { createHostShopifyCatalogClient } = await import('../../mcp-server/src/hostShopifyCatalogClient.js');
   const { attributionFetch } = await import('../../mcp-server/src/shopifyCatalogAttribution.js');
   const transport = fetchImpl || attributionFetch(env);
@@ -166,7 +171,11 @@ async function createClient(env, fetchImpl) {
     fetchImpl: async (url, init) => {
       init.signal.throwIfAborted();
       const response = await transport(url, { ...init, timeoutMs: BUDGET_MS });
+      if (upstreamState) upstreamState.lastStatus = response.status;
       if (response.status !== 200) {
+        if (upstreamState && response.status === 429) {
+          upstreamState.retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+        }
         await response.body?.cancel();
         return response;
       }
@@ -189,10 +198,16 @@ function mountShoppingAgentDiscovery(app, {
   queryWithheld,
   fetchImpl,
   getDb,
-  reserve = createBudget(getDb),
+  sharedBudget: injectedSharedBudget,
+  reserve,
   budgetMs = BUDGET_MS,
 } = {}) {
   const parse = express.json({ limit: 1024, inflate: false });
+  const sharedBudget = sharedBudgetEnabled(env)
+    ? (injectedSharedBudget || createShopifyCatalogSharedBudget({ env, getDb }))
+    : null;
+  const reserveFn = reserve || (sharedBudget ? () => sharedBudget.reserve() : createBudget(getDb));
+  const upstreamState = { retryAfterMs: undefined, lastStatus: undefined };
   let client, busy = false;
 
   app.post(PATH, (req, res, next) => {
@@ -211,11 +226,21 @@ function mountShoppingAgentDiscovery(app, {
     const abort = new AbortController();
     const cancel = () => abort.abort();
     res.once('close', cancel);
-    const timer = setTimeout(cancel, budgetMs);
+    let timedOut = false;
+    let reserved = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      cancel();
+    }, budgetMs);
     try {
       const search = async () => {
-        if (!await reserve()) return null;
-        client ||= await createClient(env, fetchImpl);
+        if (!await reserveFn()) return null;
+        reserved = true;
+        if (sharedBudget) {
+          upstreamState.retryAfterMs = undefined;
+          upstreamState.lastStatus = undefined;
+        }
+        client ||= await createClient(env, fetchImpl, sharedBudget ? upstreamState : undefined);
         abort.signal.throwIfAborted();
         return client.search({ query, market: 'US', currency: 'USD', limit: 10, signal: abort.signal, includeBrand: true });
       };
@@ -224,8 +249,17 @@ function mountShoppingAgentDiscovery(app, {
         new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true })),
       ]);
       if (!products) return res.sendStatus(429);
-      return res.json({ market: 'US', products: rowsOf(products, req.body.requested_size) });
+      const rows = rowsOf(products, req.body.requested_size);
+      if (sharedBudget) sharedBudget.recordSuccess();
+      return res.json({ market: 'US', products: rows });
     } catch (err) {
+      if (sharedBudget && reserved) {
+        if (err?.code === 'SHOPIFY_CATALOG_RATE_LIMITED') {
+          sharedBudget.recordFailure({ status: 429, retryAfterMs: upstreamState.retryAfterMs });
+        } else if (!res.destroyed || timedOut) {
+          sharedBudget.recordFailure({ status: timedOut ? 504 : (upstreamState.lastStatus || 503) });
+        }
+      }
       if (res.destroyed) return;
       if (err?.code === 'SHOPIFY_CATALOG_RATE_LIMITED') return res.sendStatus(429);
       return res.sendStatus(abort.signal.aborted ? 504 : 503);

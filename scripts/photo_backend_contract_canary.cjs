@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Blob } = require('node:buffer');
 
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
-const DEFAULT_BACKEND_BASE = 'https://web-production-fedb.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
+const DEFAULT_BACKEND_BASE = 'https://api.pivota.cc';
 const DEFAULT_FIXTURE = path.resolve(__dirname, '..', 'tests', 'fixtures', 'photo', 'real_face_probe.jpg');
 const DEFAULT_IMAGE_URL =
   'https://raw.githubusercontent.com/pengxu9-rgb/PIVOTA-Agent/main/tests/fixtures/photo/real_face_probe.jpg';

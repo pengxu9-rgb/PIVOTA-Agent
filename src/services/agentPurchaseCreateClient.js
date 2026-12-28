@@ -34,7 +34,9 @@ const { KIND, canonicalBackendReasonCode, headerValue, parseJson } = require('./
 const { readPaymentMethods } = require('./paymentMethods');
 const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken } = require('./gatewayPurchaseIdentity');
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
+const { isSandbox } = require('../config/platform');
+const compatibility = require('./checkoutCompatibility');
+const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId, isEncodedCatalogPath } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { promotionFields, productPromotionFields, cartCheckFields, CART_CHECK_HEADER, CART_CHECK_VERSION } = require('./agenpazPromotion');
 const { sanitizeFieldErrors } = require('../agenpas/shippingAddress');
@@ -174,8 +176,9 @@ function isStorefrontPurchaseLink(body, prepare) {
     || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
   if (prepare && body.purpose === 'product_read') {
     const prefix = 'https://' + body.merchant_domain;
+    const path = body.product_url.slice(prefix.length);
     return body.quantity === 1 && Object.hasOwn(linkCurrencies, body.market_country)
-      && body.product_url.startsWith(prefix) && isReadablePath(body.product_url.slice(prefix.length))
+      && body.product_url.startsWith(prefix) && (isReadablePath(path) || isEncodedCatalogPath(path, body.variant_id, body.market_country))
       && (!Object.hasOwn(body, 'variant_id') || isStorefrontId(body.variant_id));
   }
   if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
@@ -300,6 +303,10 @@ function createAgentPurchaseCreateClient(deps = {}) {
     // Only the preview of one named item: the backend may then say what the store's own cart charges for it.
     const exactPreview = prepare && Object.hasOwn(body, 'variant_id') && body.purpose !== 'product_read';
     if (exactPreview) headers[CART_CHECK_HEADER] = CART_CHECK_VERSION;
+    // Negotiate optional evidence only on the signed guest preview. Older
+    // backends ignore the header. Never forward caller-supplied diagnostics.
+    const requestCompatibility = exactPreview && body.quantity === 1 && !!headers[AGENPAZ_POLICY_HEADER] && !isSandbox(env);
+    if (requestCompatibility) headers[compatibility.HEADER] = 'v2';
     if (doorRead) {
       if (identity) sent = { ...sent, door_read: doorRead };
       else log('info', { outcome: 'door_read_dropped', code: 'no_gateway_identity' });
@@ -371,16 +378,17 @@ function createAgentPurchaseCreateClient(deps = {}) {
 
     // Unknown statuses, malformed responses and timeouts retain the
     // reservation. Only the existing parser can confirm a final answer.
-    const result = classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest);
+    const result = classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest, requestCompatibility);
     if (result.kind !== KIND.unavailable) completed?.();
     return result;
   }
 
-  function classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest) {
+  function classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest, requestCompatibility) {
     // Only reads and exact A2A previews can carry conditional offers. Never
     // extend the strict selection witness, options response or create request.
     const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;
     const cartCheck = exactPreview && isPlainObject(parsed) && Object.hasOwn(parsed, 'cart_check') ? 1 : 0;
+    const diagnostic = requestCompatibility && isPlainObject(parsed) && Object.hasOwn(parsed, 'checkout_compatibility') ? 1 : 0;
     if (prepare && status === 200 && body.purpose === 'product_read') {
       // A read that named no item can be answered with the product's options instead of one of them.
       if (!Object.hasOwn(body, 'variant_id') && isPlainObject(parsed) && Object.keys(parsed).length === 1
@@ -395,12 +403,13 @@ function createAgentPurchaseCreateClient(deps = {}) {
       return { kind: KIND.accepted, options: parsed.options, execution_rail: parsed.execution_rail };
     }
     if (prepare && status === 200 && isPlainObject(parsed)
-      && (!(extra || cartCheck) || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
-      && Object.keys(parsed).length === (hosted ? 5 : 2) + extra + cartCheck
+      && (!(extra || cartCheck || diagnostic) || (parsed.execution_rail === 'a2a' && Object.hasOwn(body, 'variant_id')))
+      && Object.keys(parsed).length === (hosted ? 5 : 2) + extra + cartCheck + diagnostic
       && typeof parsed.execution_rail === 'string' && isPlainObject(parsed.selection)) {
       return { kind: KIND.accepted, selection: parsed.selection, execution_rail: parsed.execution_rail,
         ...promotionFields(parsed.promotion, parsed.selection.currency),
         ...cartCheckFields(parsed, parsed.selection),
+        ...(diagnostic ? compatibility.compatibilityFields(parsed) : {}),
         ...(hosted ? {
           consent_mode: parsed.consent_mode, consent_required: parsed.consent_required, consent_version: parsed.consent_version,
         } : {}) };

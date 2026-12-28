@@ -14,7 +14,7 @@
  * instructions. The key tail of the continue_url is REDACTED in output.
  *
  * Usage (anonymous tier is sufficient — no credential):
- *   UCP_AGENT_PROFILE_URL="https://pivota-agent-production.up.railway.app/.well-known/ucp-agent" \
+ *   UCP_AGENT_PROFILE_URL="https://mcp.pivota.cc/.well-known/ucp-agent" \
  *     node scripts/probe-ucp-warm-handoff-lane.cjs [brandDomain] [productHandle]
  * Env:
  *   UCP_AGENT_PROFILE_URL     HTTPS profile URL (must be Shopify-fetchable; the GATEWAY, not the frontend).

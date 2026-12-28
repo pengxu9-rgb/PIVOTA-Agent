@@ -2,6 +2,7 @@
 // The backend resolves the URL independently under its merchant, market and purchase eligibility gates.
 import schemas from "../../src/services/purchaseLinkSchemas.js";
 import promotions from "../../src/services/agenpazPromotion.js";
+import compatibility from "../../src/services/checkoutCompatibility.js";
 import productUrl from "../../src/selection/productUrl.js";
 import witness from "../../src/services/reapSelectionWitness.js";
 import storefront from "../../src/services/storefrontProduct.js";
@@ -49,7 +50,7 @@ export function prepareTool(env = process.env, hosted = false) {
   if (hosted) return HOSTED_PREPARE_TOOL;
   const schema = GUEST_PREPARE_TOOL.inputSchema;
   return { ...GUEST_PREPARE_TOOL,
-    description: "Give a product URL to list its choices: Shopify, or an eligible US storefront. A page with one item lists that item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. If the answer has a product_url, use it from then on. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + promotions.GUIDANCE,
+    description: "Give a product URL to list its choices: Shopify, or an eligible US storefront. A page with one item lists that item. Quantity defaults to one and market to US. After selection_required, ask the buyer to choose and call prepare_purchase again with variant_id and the same market before requesting purchase approval or calling start_purchase. If the answer has a product_url, use it from then on. No charge or reservation. Guest checkout and card acceptance are verified later." + schemas.PREPARE_SAFETY + compatibility.GUIDANCE + promotions.GUIDANCE,
     inputSchema: { ...schema, required: ["product_url"], properties: {
       ...schema.properties, product_url: { type: "string", maxLength: 2048, description: "Canonical HTTPS storefront product page. Omit variant_id to discover the item or its available options. " + schemas.PASTED_LINK },
       market_country: { type: "string", enum: Object.keys(pairs) },
@@ -483,6 +484,7 @@ export async function preparePurchase(args, client, hosted = false) {
     ...(result.execution_rail === LINK_PILOT_RAIL ? {
       ...promotions.promotionFields(result.promotion, selection.currency),
       ...promotions.explainedCartCheckFields(result, selection),
+      ...(expanded() ? compatibility.compatibilityFields(result) : {}),
     } : {}),
     ...(link.read || moved ? { product_url: selector.product_url } : {}),
     selection: {

@@ -4,6 +4,7 @@
 // always receive the exact-selection contract, including the consent instruction.
 const storefront = require('./storefrontProduct');
 const { GUIDANCE } = require('./agenpazPromotion');
+const compatibility = require('./checkoutCompatibility');
 const PREPARE_PURCHASE = 'prepare_purchase';
 const PREPARE_SAFETY = ' Never call start_purchase without a verified selection. If rate_limited, wait retry_after_seconds before rechecking.';
 // Off: the original Shopify-only wording. On: the guest-browser lane's storefront wording.
@@ -53,7 +54,7 @@ const GUEST_PREPARE_TOOL = {
 // same US scope as above. Only the choice of variant can be left open, and it is answered with the options.
 const HOSTED_PREPARE_TOOL = {
   ...GUEST_PREPARE_TOOL,
-  description: "Check one US storefront URL for the signed-in buyer. With variant_id, returns the selected item and unit price in USD cents, before tax and shipping. Without it, returns status selection_required and the available options: show them, ask the buyer which one they want, then call prepare_purchase again with the returned product_url and that variant_id. If the answer has a product_url, use it in start_purchase. Never choose an option for the buyer or ask them for an ID. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item with the buyer before start_purchase. For hosted consent, pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPas." + PREPARE_SAFETY + GUIDANCE,
+  description: "Check a US product link. With variant_id, get the item and price in USD cents before tax and shipping. On selection_required, show options and ask the buyer to choose. Repeat prepare_purchase with that variant_id. Never choose or ask for an ID. Use the returned product_url from then on. No order, charge, reservation or locked price. Guest checkout and card acceptance are verified later. Confirm the item and price before start_purchase and pass the returned consent_version unchanged. Only the buyer can accept terms on AgenPaz." + PREPARE_SAFETY + compatibility.GUIDANCE + GUIDANCE,
   inputSchema: {
     ...GUEST_PREPARE_TOOL.inputSchema,
     required: ["merchant_domain", "product_url", "quantity", "market_country"],

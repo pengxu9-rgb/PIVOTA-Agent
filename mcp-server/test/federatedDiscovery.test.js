@@ -252,22 +252,57 @@ test("no broad results survive an unsuccessful primary or a scoped policy revoca
   assert.deepEqual(f.kinds(), ["base", "policy"]);
 });
 
-test("numeric shade and scale controls respect the primary budget parser in both configurations", async t => {
-  const setting = "MCP_GENERAL_CATALOG_SEARCH_ENABLED";
-  const prior = process.env[setting];
-  t.after(() => {
-    if (prior === undefined) delete process.env[setting];
-    else process.env[setting] = prior;
-  });
-  for (const mode of ["0", "1"]) {
-    process.env[setting] = mode;
-    for (const query of ["Liquid Blush Serum • #01 Fig", "Cobalt Racer Model 1/32", "blush under $50"]) {
-      const f = fixture();
-      await f.run({ ...args, query });
-      assert.equal(f.kinds().includes("global"), mode === "1" && !query.includes("$"));
+// Either rollout can require a price marker. Pin the expected routes independently
+// of the parser, including the marker-only rollout used before general search.
+for (const [general, marker, allowNumeric] of [
+  ["0", "0", false],
+  ["0", "1", true],
+  ["1", "0", true],
+  ["1", "1", true],
+]) {
+  test(`supplemental budget routing: general=${general}, marker=${marker}`, async t => {
+    for (const [key, value] of Object.entries({
+      MCP_GENERAL_CATALOG_SEARCH_ENABLED: general,
+      SEARCH_BUDGET_REQUIRE_MARKER: marker,
+    })) {
+      const prior = process.env[key];
+      t.after(() => {
+        if (prior === undefined) delete process.env[key];
+        else process.env[key] = prior;
+      });
+      process.env[key] = value;
     }
-  }
-});
+
+    for (const [title, eligible] of [
+      ["Liquid Blush Serum • #01 Fig", allowNumeric],
+      ["Cobalt Racer Model 1/32", allowNumeric],
+      ["blush under $50", false],
+      ["Liquid Blush Serum • #01 Fig under $50", false],
+      ["Cobalt Racer Model 1/32 under 50 USD", false],
+      ["Liquid Blush Serum", true],
+    ]) {
+      for (const [dialect, context] of [
+        ["mcp", direct],
+        ["mcp", { auth_mode: "mcp_oauth", hostedAgentId: () => agent }],
+        ["ucp", direct],
+      ]) {
+        const request = dialect === "mcp" ? { ...args, query: title } : {
+          meta: {}, catalog: { query: title, context: { address_country: "US", currency: "USD" } },
+        };
+        const label = `${dialect} ${context.auth_mode} ${title}`;
+        const f = fixture({ dialect, context, search: [] });
+        const result = await f.run(request);
+        assert.equal(result.products, cached.products, label);
+        assert.deepEqual(f.kinds(), eligible ? ["base", "global"] : ["base"], label);
+        if (eligible) assert.equal(f.calls[1].args.query, title, label);
+
+        const ungranted = fixture({ dialect, context, env: { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: "" } });
+        assert.equal(await ungranted.run(request), cached, label);
+        assert.deepEqual(ungranted.kinds(), ["base"], label);
+      }
+    }
+  });
+}
 
 test("an explicit primary lock, safety rule, denial or clarification prevents a supplemental read", async () => {
   for (const deny of [

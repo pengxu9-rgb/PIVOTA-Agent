@@ -3,8 +3,8 @@
 // Runs the automatable half of docs/openai_apps_dark_launch_verification.md against a live base URL.
 //
 //   node scripts/verify_public_read_mcp.mjs --base https://mcp.pivota.cc
-//   node scripts/verify_public_read_mcp.mjs --base https://pivota-agent-production.up.railway.app --path /public/mcp
-//   node scripts/verify_public_read_mcp.mjs --base https://pivota-agent-production.up.railway.app --path /mcp --host mcp.pivota.cc
+//   node scripts/verify_public_read_mcp.mjs --base https://gateway.pivota.cc --path /public/mcp
+//   node scripts/verify_public_read_mcp.mjs --base https://gateway.pivota.cc --path /mcp --host mcp.pivota.cc
 //
 // Exit 0 = all hard checks passed; 1 = a failure. Reuses the projection module's leak scanner so the
 // verifier and the server share ONE denylist source of truth. No auth, stdlib + one local import only.
