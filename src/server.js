@@ -490,6 +490,7 @@ const {
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
+const { primaryTitleFirst, positiveOffer } = require('./services/hostedPrimaryEvidence');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
 const beautyFewerLimits = require('./services/beautyFewerLimits');
@@ -24711,8 +24712,18 @@ async function searchBeautyExternalSeedProductsMainline({
     canonical_timeout: canonicalResult.timeout === true,
     seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
   };
+  // Remember raw offer evidence before the mapper drops inventory quantity.
+  // Keep this private to the search and never serialize it on a product.
+  const titleCandidates = process.env.SEARCH_PRIMARY_TITLE_EVIDENCE === '1' ? new WeakMap() : null;
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
-    .map((row) => buildCanonicalChainMainlineProduct(row))
+    .map((row) => {
+      const product = buildCanonicalChainMainlineProduct(row);
+      const ref = product?.canonical_product_ref;
+      if (titleCandidates && ref && typeof ref === 'object' && positiveOffer(row, product)) {
+        titleCandidates.set(ref, product);
+      }
+      return product;
+    })
     .filter(Boolean);
   const namedKindProducts = (Array.isArray(namedKindRows) ? namedKindRows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
@@ -24841,7 +24852,16 @@ async function searchBeautyExternalSeedProductsMainline({
   }
   const orderedBy = searchNamedKind.orderingContract(searchQualityContractApplied ? effectiveSearchQualityContract : null, shownKind);
   const leftOut = (list) => leftOutLast(searchNamedKind.namedKindFirst(list, { queryText, kind: shownKind, contract: orderedBy }), { queryText, contract: orderedBy });
-  const balancedProducts = leftOut(balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit));
+  const balanced = balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit);
+  // This order is shared across callers. Keep it independent of caller identity
+  // and apply it to the whole eligible window before either kind of page cut.
+  const balancedProducts = leftOut(titleCandidates && searchQualityServingGateRequired &&
+    searchQualityEnforced && !creatorScoped && !namedKind && !beautyIntent.brandBrowse &&
+    !canonicalTelemetry.primary_recall_degraded && !canonicalResult?.error && !budgetConstraint &&
+    servedOfferCurrency === 'USD' && recordedMarket === 'US' && rawQueryText === queryText &&
+    !beautyIntent.safety.length && beautyIntent.families.length <= 1
+    ? primaryTitleFirst(balanced, queryText, effectiveSearchQualityContract, titleCandidates)
+    : balanced);
   const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
