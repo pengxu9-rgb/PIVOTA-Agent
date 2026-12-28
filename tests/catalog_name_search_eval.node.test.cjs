@@ -65,9 +65,12 @@ test('full offline evaluation clears all suites with 0 trap/retinoid leaks and 0
 
   const unseen = report.suites.unseen_100;
   assert.equal(unseen.searches_total, 100);
+  assert.equal(unseen.searches_with_3plus_right, 100);
   assert.equal(unseen.empty_pages, 0);
+  assert.ok(unseen.wrong_share <= 0.05, `expected unseen_100 wrong_share <= 0.05, got ${unseen.wrong_share}`);
   assert.equal(unseen.by_vertical.beauty.searches_total, 50);
   assert.equal(unseen.by_vertical.non_beauty.searches_total, 50);
+  assert.equal(unseen.by_vertical.non_beauty.wrong_share, 0);
   assert.equal(unseen.trap_leak_count, 0);
   assert.equal(unseen.description_trap_leaks, 0);
   assert.equal(unseen.retinoid_exclusion_leaks, 0);
@@ -83,6 +86,7 @@ test('full offline evaluation clears all suites with 0 trap/retinoid leaks and 0
   assert.equal(exactBeauty.searches_total, 64);
   assert.equal(exactBeauty.exact_top1_hits, 64);
   assert.equal(exactBeauty.exact_top3_hits, 64);
+  assert.equal(exactBeauty.wrong_share, 0);
   assert.ok(exactBeauty.seed_only_exact_total >= 8);
   assert.equal(exactBeauty.seed_only_exact_top1_hits, exactBeauty.seed_only_exact_total);
   assert.equal(exactBeauty.seed_only_exact_top3_hits, exactBeauty.seed_only_exact_total);
@@ -94,6 +98,7 @@ test('full offline evaluation clears all suites with 0 trap/retinoid leaks and 0
   assert.equal(exactNonBeauty.searches_total, 45);
   assert.equal(exactNonBeauty.exact_top1_hits, 45);
   assert.equal(exactNonBeauty.exact_top3_hits, 45);
+  assert.equal(exactNonBeauty.wrong_share, 0);
   assert.equal(exactNonBeauty.connected_store_ordering_violations, 0);
   assert.equal(exactNonBeauty.duplicate_page_violations, 0);
   assert.equal(exactNonBeauty.market_currency_violations, 0);

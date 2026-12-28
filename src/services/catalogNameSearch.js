@@ -103,8 +103,49 @@ const COMPOUND_HEADS = new Set([
   'cleansing balm', 'cleansing oil', 'cleansing gel', 'cleansing foam', 'cleansing water', 'micellar water',
   'makeup brush', 'makeup sponge', 'makeup remover', 'lash serum', 'lash glue', 'gloss bomb',
   'bath bomb', 'bath salt', 'bath oil', 'shave cream', 'shave oil', 'beard oil', 'beard balm',
+  'cream blush', 'cream cleanser', 'skin tint',
   'eau de parfum', 'eau de toilette', 'water bottle', 'phone case', 'yoga mat', 'coffee maker', 'trash can',
+  'baseball cap', 'laptop sleeve', 'jump rope', 'dog bed', 'cat bed', 'pet bed', 'dog collar', 'cat collar',
+  'cat toy', 'dog toy', 'pet bowl', 'cutting board', 'french press', 'foam roller', 'resistance band',
+  'camping tent', 'hiking backpack', 'bath towel', 'bed pillow', 'storage basket', 'throw blanket',
+  'desk lamp', 'smart watch', 'canvas tote', 'crossbody bag',
 ]);
+
+// Concrete product nouns that, when appearing AFTER a matched head word in the main noun phrase
+// (before any prepositional/negation clause), indicate the matched word is only a modifier of a
+// different product type (e.g. "Radiant Serum Concealer", "Catnip Plush Mouse Cat Toy", "Short Sleeve Shirt").
+const TRAILING_PRODUCT_HEAD_NOUNS = Object.freeze([
+  'concealer', 'foundation', 'blush', 'bronzer', 'highlighter', 'primer', 'powder',
+  'mascara', 'eyeliner', 'eyeshadow', 'lipstick', 'liner', 'gloss', 'stain', 'pomade',
+  'cleanser', 'toner', 'essence', 'ampoule', 'mist', 'spray', 'lotion', 'wash', 'scrub',
+  'soap', 'shampoo', 'conditioner', 'balm', 'mask', 'pad', 'patch', 'peel', 'butter',
+  'parfum', 'perfume', 'cologne',
+  'shirt', 'jacket', 'coat', 'sweater', 'hoodie', 'legging', 'pant', 'jean', 'dress', 'skirt', 'short',
+  'shoe', 'sneaker', 'boot', 'sandal', 'slipper', 'sock', 'belt', 'hat',
+  'toy', 'collar', 'leash', 'harness', 'bowl', 'feeder',
+  'flask', 'bottle', 'mug', 'tumbler', 'cup', 'kettle', 'skillet', 'pan', 'pot', 'board', 'knife',
+  'basket', 'bin', 'can', 'pillow', 'blanket', 'towel', 'sheet', 'rug', 'mat', 'candle', 'lamp',
+  'watch', 'keyboard', 'speaker', 'earbud', 'headphone', 'charger', 'cable', 'adapter', 'monitor',
+  'tent', 'backpack', 'tote', 'umbrella', 'notebook', 'roller', 'dumbbell', 'shaver', 'razor',
+]);
+
+// Format words that remain valid after functional heads like "sunscreen" ("Sunscreen Spray SPF 50").
+const ALLOWED_TRAILING_FORMATS_BY_HEAD = Object.freeze({
+  sunscreen: new Set(['spray', 'mist', 'lotion', 'gel', 'stick', 'fluid', 'milk', 'oil']),
+});
+
+// Specialized compound sub-types that should not match a bare single-word parent head unless asked for
+// (e.g. "Dry Shampoo" is not a match for "repair shampoo"; "Hand Cream" / "Curl Cream" are not "night cream").
+const INCOMPATIBLE_SUBCATEGORY_PREFIXES = Object.freeze({
+  shampoo: ['dry', 'pet', 'dog', 'cat', 'carpet'],
+  serum: ['scalp', 'hair', 'lash', 'brow', 'nail', 'eye', 'beard'],
+  cream: ['eye', 'hand', 'foot', 'curl', 'hair', 'shave', 'shaving', 'body', 'diaper', 'cuticle'],
+  balm: ['lip', 'cleansing', 'beard', 'shave', 'hair', 'heel', 'foot'],
+  mask: ['hair', 'lip', 'eye', 'foot', 'hand'],
+  mist: ['hair', 'body', 'pillow', 'room'],
+  tint: ['lip', 'brow', 'hair'],
+  towel: ['scalp', 'hair', 'face', 'makeup', 'dish', 'paper', 'yoga'],
+});
 
 // Narrow spelling/surface synonyms used strictly for head verification (never loose category expansion).
 const HEAD_SYNONYMS = Object.freeze({
@@ -255,6 +296,7 @@ function parseNameSearchQuery(scrubbedText) {
   const tailRaw = splitIdx > 0 ? rawTokens.slice(splitIdx + 1) : [];
 
   const isMeaningful = (tok, i, arr) => {
+    if (tok === 'in' && arr[i - 1] === 'leave') return true;
     if (SMALL_WORDS.has(tok) || CLAUSE_SPLIT_WORDS.has(tok)) return false;
     // Keep "vitamin c" / "vitamin e" / "no 5" letters when attached to vitamin/no.
     if (tok.length === 1) return /^(?:vitamin|vit|no)$/.test(arr[i - 1] || '');
@@ -296,8 +338,9 @@ function parseNameSearchQuery(scrubbedText) {
 
   const headTerms = workingSingular.slice(-headCount);
   const headPhrase = headTerms.join(' ');
+  const coreModifierTerms = [...new Set(working.slice(0, working.length - headCount).map(singularize))];
   const modifierTerms = [...new Set([
-    ...working.slice(0, working.length - headCount),
+    ...coreModifierTerms,
     ...peeledModifiers,
     ...tailTokens,
   ].map(singularize))];
@@ -317,6 +360,7 @@ function parseNameSearchQuery(scrubbedText) {
     headTerms,
     headPhrase,
     headAlternatives,
+    coreModifierTerms,
     modifierTerms,
     positiveTokens,
     requestedContainer,
@@ -370,11 +414,78 @@ function matchesProductHead(normTitle, parsed) {
   return ok ? parsed.headPhrase : null;
 }
 
+function lastMatchEndInNormalized(normText, phrase) {
+  const words = String(phrase || '').split(' ').filter(Boolean).map((w) => `${escapeRegExp(singularize(w))}(?:e?s)?`);
+  const re = new RegExp(`(?:^| )(${words.join(' ')})(?= |$)`, 'g');
+  let end = -1;
+  let match;
+  while ((match = re.exec(normText)) !== null) {
+    const start = match.index + (match[0].startsWith(' ') ? 1 : 0);
+    end = start + match[1].length;
+  }
+  return end;
+}
+
+function hasTrailingConflictingProductNoun(normTitle, headMatched, parsed) {
+  let rightmostEnd = -1;
+  if (parsed.headTerms.length === 1) {
+    rightmostEnd = lastMatchEndInNormalized(normTitle, headMatched);
+  } else {
+    for (const term of parsed.headTerms) {
+      rightmostEnd = Math.max(rightmostEnd, lastMatchEndInNormalized(normTitle, term));
+    }
+  }
+  if (rightmostEnd < 0 || rightmostEnd >= normTitle.length) return false;
+
+  const afterRaw = normTitle.slice(rightmostEnd).trim();
+  if (!afterRaw) return false;
+
+  // Truncate at prepositional or negation clauses ("wash with oat oil", "sunscreen no white cast",
+  // "shaver for men"), preserving "leave in" compounds so "Mist Leave-In Conditioner" still sees "conditioner".
+  const tokens = afterRaw.split(' ');
+  const mainNounTokens = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === 'in' && tokens[i - 1] === 'leave') {
+      mainNounTokens.push(tok);
+      continue;
+    }
+    if (/^(?:for|with|without|no|non|free|in|on|at|by|from|under|over|plus|featuring|infused|enriched)$/.test(tok)) {
+      break;
+    }
+    mainNounTokens.push(tok);
+  }
+  if (mainNounTokens.length === 0) return false;
+  const afterMain = mainNounTokens.join(' ');
+  const allowedFormats = parsed.headTerms.length === 1 ? ALLOWED_TRAILING_FORMATS_BY_HEAD[parsed.headTerms[0]] : null;
+
+  for (const noun of TRAILING_PRODUCT_HEAD_NOUNS) {
+    if (parsed.allowsConflictingNoun(noun)) continue;
+    if (allowedFormats && allowedFormats.has(noun)) continue;
+    if (parsed.headAlternatives.some((alt) => alt === noun || alt.split(' ').includes(noun))) continue;
+    if (hasPhraseInNormalized(afterMain, noun)) return true;
+  }
+  return false;
+}
+
+function hasIncompatibleSubcategoryPrefix(normTitle, headMatched, parsed) {
+  if (parsed.headTerms.length !== 1) return false;
+  const prefixes = INCOMPATIBLE_SUBCATEGORY_PREFIXES[parsed.headTerms[0]];
+  if (!prefixes) return false;
+  for (const prefix of prefixes) {
+    if (parsed.allowsConflictingNoun(prefix)) continue;
+    if (hasPhraseInNormalized(normTitle, `${prefix} ${headMatched}`)) return true;
+  }
+  return false;
+}
+
 function hasConflictingHeadNoun(normTitle, parsed) {
   for (const noun of CONFLICTING_NOUNS) {
     if (parsed.allowsConflictingNoun(noun)) continue;
-    // "Brush-On" is an application style, not a brush tool.
-    const check = noun === 'brush' ? normTitle.replace(/(?:^| )brush on(?: |$)/g, ' ') : normTitle;
+    // "Brush-On" is an application style and "Mirror Shine/Glaze/Gloss/Finish" is a surface finish, not a tool.
+    let check = normTitle;
+    if (noun === 'brush') check = check.replace(/(?:^| )brush on(?: |$)/g, ' ');
+    else if (noun === 'mirror') check = check.replace(/(?:^| )mirror (?:shine|glaze|gloss|finish|glass|chrome|tint)(?: |$)/g, ' ');
     if (hasPhraseInNormalized(check, noun)) return true;
   }
   return false;
@@ -401,6 +512,8 @@ function computeNameMatch(row, parsed) {
   const headMatched = matchesProductHead(normTitle, parsed);
   if (!headMatched) return null;
   if (hasConflictingHeadNoun(normTitle, parsed)) return null;
+  if (hasTrailingConflictingProductNoun(normTitle, headMatched, parsed)) return null;
+  if (hasIncompatibleSubcategoryPrefix(normTitle, headMatched, parsed)) return null;
 
   // Reject any row whose title positively names a negated phrase ("white cast", "fragrance", "sulfate").
   for (const phrase of parsed.excludedPhrases) {
@@ -422,6 +535,12 @@ function computeNameMatch(row, parsed) {
       modifierHits += 1;
     }
   }
+  let coreModifierHits = 0;
+  for (const mod of (parsed.coreModifierTerms || [])) {
+    if (hasPhraseInNormalized(normTitle, mod) || (normBrand && hasPhraseInNormalized(normBrand, mod))) {
+      coreModifierHits += 1;
+    }
+  }
   const hasFullPhrase = parsed.positiveTokens.length > 1 && hasPhraseInNormalized(normWithBrand, parsed.normalizedPositive);
   const modifierScore = modifierHits * 10 + (hasFullPhrase ? 5 : 0);
   const tier = exact ? 3 : (modifierHits === parsed.modifierTerms.length && parsed.modifierTerms.length > 0 ? 2 : 1);
@@ -431,6 +550,8 @@ function computeNameMatch(row, parsed) {
     head_matched: headMatched,
     modifier_hits: modifierHits,
     modifier_total: parsed.modifierTerms.length,
+    core_modifier_hits: coreModifierHits,
+    core_modifier_total: (parsed.coreModifierTerms || []).length,
     modifier_score: modifierScore,
   };
 }
@@ -1159,7 +1280,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
   // Same-page deduplication ("the same page only once").
   const seenKeys = new Set();
   const seenPages = new Set();
-  const deduped = [];
+  const uniqueEntries = [];
   let dedupedCount = 0;
   for (const entry of survivingEntries) {
     const idKey = entry.row.product_key || entry.row.source_product_id || null;
@@ -1170,8 +1291,31 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
     if (idKey) seenKeys.add(idKey);
     if (pageKey) seenPages.add(pageKey);
-    deduped.push(entry);
+    uniqueEntries.push(entry);
   }
+
+  // Prune zero/weak-modifier head-only tail padding once strong modifier matches exist,
+  // while preserving head-only fallback when a sparse catalog has zero modifier hits.
+  const corePhraseLen = parsed.coreModifierTerms.length + parsed.headTerms.length;
+  const deduped = (() => {
+    if (parsed.modifierTerms.length === 0 || uniqueEntries.length <= 1) return uniqueEntries;
+    if (corePhraseLen >= 3 && uniqueEntries.some((e) => e.match.exact)) {
+      const exactOrFull = uniqueEntries.filter((e) => e.match.tier >= 2);
+      if (exactOrFull.length > 0) return exactOrFull;
+    }
+    const fullTier = uniqueEntries.filter((e) => e.match.tier >= 2);
+    if (fullTier.length >= 3) return fullTier;
+    const coreLen = parsed.coreModifierTerms.length;
+    if (coreLen > 0) {
+      const allCore = uniqueEntries.filter((e) => e.match.core_modifier_hits === coreLen);
+      if (allCore.length > 0) return allCore;
+      const anyCore = uniqueEntries.filter((e) => e.match.core_modifier_hits > 0);
+      if (anyCore.length > 0) return anyCore;
+    }
+    if (parsed.requestedContainer && coreLen === 0) return uniqueEntries;
+    const anyMod = uniqueEntries.filter((e) => e.match.modifier_hits > 0);
+    return anyMod.length > 0 ? anyMod : uniqueEntries;
+  })();
 
   const metaCounts = {
     catalog_rows_scanned: catalogRowsScanned,

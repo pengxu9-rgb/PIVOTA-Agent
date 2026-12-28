@@ -64,12 +64,13 @@ DATABASE_URL=... node scripts/eval_catalog_name_search.cjs --live-db --json
 
 ## Baseline Offline Result (`catalog_name_search_eval_v1`)
 
-- `unseen_100`: `3+_right=100/100` (`50` beauty + `50` non-beauty), `empty=0`, `right=384/508`, `wrong_share=24.41%` (`beauty=35.37%`, `non_beauty=9.35%`), `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`, `step6_gate=PASS (standard)`.
-- `exact_beauty_64`: `top1=64/64 (100.00%)`, `top3=64/64 (100.00%)`, `seed_only_top3=10/10`, `non_exact_tail_share=70.78%` (non-exact head-only siblings returned below Rank 1), `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`.
-- `exact_non_beauty_45`: `top1=45/45 (100.00%)`, `top3=45/45 (100.00%)`, `seed_only_top3=7/7`, `non_exact_tail_share=76.92%`, `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`.
+- `unseen_100`: `3+_right=100/100` (`50` beauty + `50` non-beauty), `empty=0`, `right=381/392`, `wrong_share=2.81%` (`beauty=5.53%`, `non_beauty=0.00%`), `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`, `step6_gate=PASS (standard)`.
+- `exact_beauty_64`: `top1=64/64 (100.00%)`, `top3=64/64 (100.00%)`, `seed_only_top3=10/10`, `non_exact_tail_share=0.00%` (`64/64` right/shown), `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`.
+- `exact_non_beauty_45`: `top1=45/45 (100.00%)`, `top3=45/45 (100.00%)`, `seed_only_top3=7/7`, `non_exact_tail_share=0.00%` (`45/45` right/shown), `traps=0`, `conn_order=0`, `dup_pages=0`, `currency=0`.
 
-## Real Precision Gaps Surfaced in `src/services/catalogNameSearch.js` (Out of Scope for This Harness Worktree)
+## Precision Guards Verified in `src/services/catalogNameSearch.js`
 
-1. **Modifier- position / non-terminal head collisions**: Single-word heads match anywhere in the title, so `"wireless mouse"` matches `"Catnip Plush Mouse Cat Toy"`, `"laptop sleeve"` matches `"Short Sleeve Linen Shirt"`, `"baseball cap"` matches `"Wide Cap Insulated Flask"`, `"jump rope"` matches `"Rope Cotton Storage Basket"`, `"dog bed"` matches `"Cooling Memory Foam Bed Pillow"`, `"dark spot serum"` matches `"Radiant Serum Concealer"`, and `"retinol-free night cream"` matches `"Daily Cream Cleanser"` / `"Soft Velvet Cream Blush"`.
-2. **Unfiltered `tier=1` (`0` modifier hits) tail padding**: When `tier=3` (exact) or `tier=2` (full-modifier) matches already fill top slots, `searchCatalogByName` still pads remaining top-10 slots with `0`-modifier head-only matches (e.g. `"repair shampoo"` padded with dry/clarifying shampoos; `"denim jacket"` padded with rain jackets; exact 4-word product searches padded with 8–9 unrelated head neighbors).
-3. **Over-broad `'mirror'` in `CONFLICTING_NOUNS`**: `"Mirror Shine Lip Gloss"` is rejected unconditionally because `"mirror"` is treated as a tool noun (fixture uses `"High Shine Lip Gloss"`).
+1. **Right-headed noun-phrase guard (`hasTrailingConflictingProductNoun`)**: Rejects rows where the matched head word modifies a different trailing concrete product noun before any prepositional/negation clause (e.g. `"Radiant Serum Concealer"` for `"dark spot serum"`, `"Catnip Plush Mouse Cat Toy"` for `"wireless mouse"`, `"Short Sleeve Linen Shirt"` for `"laptop sleeve"`, `"Wide Cap Insulated Flask"` for `"baseball cap"`, `"Daily Cream Cleanser"` / `"Soft Velvet Cream Blush"` for `"retinol-free night cream"`).
+2. **Incompatible sub-compound guard (`hasIncompatibleSubcategoryPrefix`) & `'leave in'` retention**: Prevents specialized compound sub-types (`dry shampoo`, `scalp/eye/lash/hair/nail serum`, `eye/hand/curl/body/shave cream`, `lip/cleansing balm`, `hair/lip/eye mask`, `lip/brow tint`, `scalp/face/dish/paper towel`) from matching bare parent head nouns unless asked for, and preserves `'in'` in `'leave in conditioner'`.
+3. **Zero/weak-modifier tail pruning**: Drops `0`-modifier head-only padding once exact or core-modifier matches exist, while preserving head-only fallback when a sparse catalog has zero modifier hits.
+4. **Surface-finish exception on `'mirror'`**: Allows `"Mirror Shine Lip Gloss"` / `"Mirror Glaze"` finishes while continuing to reject handheld mirror accessories.

@@ -278,32 +278,32 @@ test('without retinol excludes retinoids across title and structured ingredient 
 
 // --- ordering & deduplication ----------------------------------------------------------------------------------
 
-test('ordering puts full/exact name match first, modifier score next, and connected first-party stores last', async () => {
+test('ordering puts full/exact name match first, modifier score next, connected first-party stores last, and prunes zero-modifier padding', async () => {
   const res = await searchCatalogByName(
-    { query: 'repair shampoo', market: 'US' },
+    { query: 'bond repair shampoo', market: 'US' },
     {
       queryWithBudget: mockQueryWithBudget({
         catalogRows: [
           makeCatalogRow({
             product_key: 'pk_conn_exact',
-            title: 'Repair Shampoo',
+            title: 'Bond Repair Shampoo',
             catalog_track: 'internal_merchant',
             platform: 'shopify',
             merchant_id: 'merch_conn_1',
-            canonical_url: 'https://store1.com/products/repair-shampoo',
+            canonical_url: 'https://store1.com/products/bond-repair-shampoo',
           }),
           makeCatalogRow({
             product_key: 'pk_conn_mod',
-            title: 'Bond Repair Shampoo',
+            title: 'Intensive Bond Repair Shampoo',
             catalog_track: 'internal_merchant',
             platform: 'shopify',
             merchant_id: 'merch_conn_2',
-            canonical_url: 'https://store2.com/products/bond-repair-shampoo',
+            canonical_url: 'https://store2.com/products/intensive-bond-repair-shampoo',
           }),
           makeCatalogRow({
             product_key: 'pk_ext_mod',
-            title: 'Bond Repair Shampoo',
-            canonical_url: 'https://ext1.com/products/bond-repair-shampoo',
+            title: 'Intensive Bond Repair Shampoo',
+            canonical_url: 'https://ext1.com/products/intensive-bond-repair-shampoo',
           }),
           makeCatalogRow({
             product_key: 'pk_conn_base',
@@ -330,8 +330,62 @@ test('ordering puts full/exact name match first, modifier score next, and connec
 
   assert.deepEqual(
     res.products.map((p) => p.product_id),
-    ['pk_conn_exact', 'pk_ext_mod', 'pk_conn_mod', 'pk_ext_base', 'pk_conn_base'],
+    ['pk_conn_exact', 'pk_ext_mod', 'pk_conn_mod'],
   );
+
+  // Sparse catalog with zero modifier hits still falls back cleanly to head-matching items, connected stores last.
+  const sparse = await searchCatalogByName(
+    { query: 'argan shampoo', market: 'US' },
+    {
+      queryWithBudget: mockQueryWithBudget({
+        catalogRows: [
+          makeCatalogRow({
+            product_key: 'pk_conn_base',
+            title: 'Gentle Shampoo',
+            catalog_track: 'internal_merchant',
+            platform: 'shopify',
+            merchant_id: 'merch_conn_3',
+            canonical_url: 'https://store3.com/products/gentle-shampoo',
+          }),
+          makeCatalogRow({
+            product_key: 'pk_ext_base',
+            title: 'Daily Shampoo',
+            canonical_url: 'https://ext2.com/products/daily-shampoo',
+          }),
+        ],
+      }),
+    },
+  );
+  assert.deepEqual(sparse.products.map((p) => p.product_id), ['pk_ext_base', 'pk_conn_base']);
+});
+
+test('rejects modifier-position head collisions, incompatible sub-compounds, and handheld mirrors while allowing mirror-shine finishes and leave-in conditioner', () => {
+  const serum = parseNameSearchQuery('dark spot serum');
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Radiant Serum Concealer' }), serum), null);
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Peptide Density Scalp Serum' }), serum), null);
+
+  const cream = parseNameSearchQuery('retinol-free night cream');
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Soft Velvet Cream Blush' }), cream), null);
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Daily Cream Cleanser' }), cream), null);
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Intensive Shea Hand Cream' }), cream), null);
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Defining Moisture Curl Cream' }), cream), null);
+  assert.ok(computeNameMatch(makeCatalogRow({ title: 'Peptide Night Cream' }), cream));
+
+  const shampoo = parseNameSearchQuery('repair shampoo');
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Invisible Volume Dry Shampoo' }), shampoo), null);
+
+  const mouse = parseNameSearchQuery('wireless mouse');
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Catnip Plush Mouse Cat Toy' }), mouse), null);
+  assert.ok(computeNameMatch(makeCatalogRow({ title: 'Ergonomic Wireless Mouse' }), mouse));
+
+  const leaveIn = parseNameSearchQuery('leave in conditioner');
+  assert.deepEqual(leaveIn.headTerms, ['leave', 'in', 'conditioner']);
+  assert.ok(computeNameMatch(makeCatalogRow({ title: 'Detangling Leave-In Conditioner' }), leaveIn));
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Sea Kelp Gloss Rinse Conditioner' }), leaveIn), null);
+
+  const lipGloss = parseNameSearchQuery('lip gloss');
+  assert.ok(computeNameMatch(makeCatalogRow({ title: 'Mirror Shine Lip Gloss' }), lipGloss));
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Lip Gloss Compact Mirror' }), lipGloss), null);
 });
 
 test('deduplicates identical product pages across www/collection/query variants and unlinked seeds', async () => {
