@@ -1,0 +1,166 @@
+'use strict';
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const flag = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK';
+const agent = 'agent_0123456789abcdef';
+let client, door;
+before(async () => {
+  client = await import('../mcp-server/src/hostShopifyCatalogClient.js');
+  door = await import('../mcp-server/src/globalCatalogServeDoor.js');
+});
+
+function product(n, title, labels = ['Default Title']) {
+  return {
+    id: 'gid://shopify/Product/' + n, title,
+    variants: labels.map((label, i) => {
+      const id = 100 * n + i;
+      return { id: 'gid://shopify/ProductVariant/' + id, title: label,
+        url: 'https://store.example/products/item-' + n + '?variant=' + id, seller: { domain: 'store.example' },
+        price: { amount: 2100, currency: 'USD' }, availability: { available: true } };
+    }),
+  };
+}
+
+async function search(query, products, { flags, primary = [], active = true, metadata = {} } = {}) {
+  const env = { [flag]: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent, SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
+    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...flags };
+  const auth = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => active ? agent : null };
+  let calls = 0;
+  const supplier = client.createHostShopifyCatalogClient({
+    env: {}, profileUrl: 'https://agent.example/profile',
+    fetchImpl: async () => {
+      calls++;
+      return { status: 200, json: async () => ({ result: { structuredContent: { ucp: { status: 'success' }, products } } }) };
+    },
+  });
+  const serve = door.createGlobalCatalogServe({ env, getHostedReader: () => null, search: a => supplier.search(a) });
+  const inner = Object.freeze({ success: true, status: 'success', products: primary, metadata });
+  const surface = door.globalCatalogServeSurface({ tools: [], callTool: () => inner }, { serve, invokeContext: () => auth });
+  const response = await surface.callTool('search_catalog', { query, market: 'US', page: 1 });
+  assert.equal(calls, 1, query);
+  assert.equal(response.products, primary);
+  assert.equal(inner.shopify_catalog_note, undefined);
+  return response;
+}
+const lead = /Compare shopify_catalog_results row 1 first/;
+const titles = x => x.shopify_catalog_results.map(row => row.title);
+
+test('the final deduplicated page promotes one literal listing, keeping options and all other rows unchanged', async () => {
+  const q = 'white sneakers';
+  const rows = [product(1, 'White Sneaker Cleaner'), product(2, 'Black Sneakers'), product(3, 'Classic Sneakers', ['White', 'Blue']), product(4, 'White Sneakers')];
+  const primary = Object.freeze([{title:'Unrelated shoe'}]);
+  const result = await search(q, rows, { primary });
+  assert.deepEqual(titles(result), [rows[2].title, rows[0].title, rows[1].title, rows[3].title]);
+  assert.match(result.shopify_catalog_note, lead);
+  assert.doesNotMatch(result.shopify_catalog_note, /Inspect /);
+  assert.match(result.shopify_catalog_note, /need option, price or stock checks/);
+  assert.equal(result.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+  assert.equal(result.shopify_catalog_results[0].price_is_informational, true);
+  const off = await search(q, rows, { flags: { [flag]: undefined } });
+  assert.deepEqual(titles(off), rows.map(r => r.title));
+  assert.deepEqual(result.shopify_catalog_results[0].catalog_variants, off.shopify_catalog_results[2].catalog_variants);
+  assert.doesNotMatch(off.shopify_catalog_note, lead);
+});
+
+test('do not combine attributes across options or use the target of an accessory as the product', async () => {
+  for (const [q, p] of [
+    ['red wool scarf', product(1, 'Scarf', ['Red cotton','Blue wool'])],
+    ['red lipstick', product(1, 'Brush for red lipstick')],
+    ['white sneakers', product(1, 'White sneaker laces')],
+    ['leather bag', product(1, 'Faux leather bag')],
+    ['red lipstick', product(1, 'Red lipstick', ['Blue'])],
+    ['red lipstick', product(1, 'Red lipstick remover')],
+    ['mug', product(1, 'Mug holder')],
+    ['serum', product(1, 'Serum-free cream')],
+    ['shoe', product(1, 'Shoe replacement sole')],
+    ['red or blue shoes', product(1, 'Red or Blue Shoes')],
+  ]) assert.doesNotMatch((await search(q,[p])).shopify_catalog_note, lead, q);
+});
+
+test('conflicting seller facts cannot be turned into recommendations by the projection', async () => {
+  for (const bad of [
+    p => { p.in_stock = false; }, p => { p.variants[0].stock_quantity = 0; },
+    p => { p.variants[0].availability.available = false; }, p => { p.variants[0].price.amount = 0; },
+    p => { p.variants[0].options = [{name:'Color',label:'Blue'}]; },
+    p => { p.variant_count = 5; }, p => { p.variants_page_info = { has_next_page: true }; },
+  ]) {
+    const row = product(1, 'Red Summer Dress');
+    bad(row);
+    assert.doesNotMatch((await search('red dress',[row])).shopify_catalog_note, lead);
+  }
+});
+
+test('respects primary matches, current tester, exact rank and store mode', async () => {
+  const rows = [product(1,'Shoes'), product(2,'Cotton Summer Dress')];
+  for (const options of [
+    { primary:[{title:'Summer dresses'}] }, { active:false },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK:'0'} },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION:'1'} },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ:'1'} },
+    { metadata:{partial:true} },
+  ]) {
+    const response = await search('summer dress',rows,options);
+    assert.doesNotMatch(response.shopify_catalog_note || '',lead, JSON.stringify(options));
+    if (response.shopify_catalog_results) assert.deepEqual(titles(response),rows.map(r=>r.title));
+  }
+});
+
+test('ambiguous searches, models and numeric sizes keep their specialized ranking', async () => {
+  const { discoveryMatches } = await import('../mcp-server/src/hostedDiscoveryRank.js');
+  for (const q of ['shoe Z456','8 oz lipstick','size 42 shoe','X1 Pro','shirt -red','serum without fragrance','A or B']) {
+    assert.equal(discoveryMatches(q), null, q);
+  }
+});
+
+test('checks one simultaneous shade and all visible constraints, leaving the actual choice to the buyer', async () => {
+  const q = 'concealer medium warm';
+  const row = product(3, 'Cream Concealer', ['Medium Cool', 'Deep Warm']);
+  const both = product(4, 'Fluid Concealer', ['Light Cool', 'Medium Warm']);
+  const response = await search(q, [row, both]);
+  assert.match(response.shopify_catalog_note, lead);
+  assert.deepEqual(titles(response), [both.title, row.title]);
+  assert.equal(response.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+  assert.deepEqual(response.shopify_catalog_results[0].catalog_variants.map(v => v.title), ['Light Cool', 'Medium Warm']);
+});
+
+test('keeps compound product types and rejects misleading mentions', async () => {
+  for (const [query, wrong, right] of [
+    ['protein powder', 'Protein hair styling powder', 'Chocolate protein powder'],
+    ['blue shirt', 'Red shirt', 'Blue cotton shirts'],
+    ['cream blush', 'Cream blush brush', 'Long wear cream blush'],
+    ['water bottle', 'Water bottle holder', 'Water bottles for hiking'],
+    ['green tea', 'Green tea face mask', 'Green tea bags'],
+    ['bicycle helmet', 'Helmet mount for bicycle', 'Light bicycle helmets'],
+  ]) {
+    const response = await search(query,[product(1, wrong),product(2, right)]);
+    assert.deepEqual(titles(response), [right, wrong], query);
+    assert.match(response.shopify_catalog_note, lead);
+  }
+});
+
+test('no reordering or descriptive advice for an explicit brand or an exact verified option', async () => {
+  const q = 'Alpine hiking shoes';
+  const a = product(1,'Casual shoes');
+  const b = { ...product(2,'Alpine Hiking Shoes Plus'), brand:'Alpine' };
+  const branded = await search(q, [a,b]);
+  assert.doesNotMatch(branded.shopify_catalog_note, lead);
+  assert.deepEqual(titles(branded), [a.title,b.title]);
+  const exact = { ...product(3, 'Hiking shoes'), variant_count:1 };
+  const checked = await search('hiking shoes', [a,exact]);
+  assert.match(checked.shopify_catalog_note, /Inspect shopify_catalog_results row 2 first/);
+  assert.deepEqual(titles(checked), [a.title,exact.title]);
+});
+
+test('unseen siblings can never provide a requested attribute or confer exact authority', async () => {
+  const coat = product(4,'Rain coat',['Red']);
+  coat.options = [{name:'Color', values:[{label:'Red'},{label:'Blue'}]}];
+  coat.variants[0].options = [{name:'Color',label:'Red'}];
+  const red = await search('red rain coat',[coat]);
+  assert.doesNotMatch(red.shopify_catalog_note,/Inspect /);
+  assert.equal(red.shopify_catalog_results[0].matched_shopify_variant_id,undefined);
+  const blue = await search('blue rain coat',[coat]);
+  assert.doesNotMatch(blue.shopify_catalog_note,lead);
+  coat.options[0].values = [{label:'Blue'}];
+  assert.doesNotMatch((await search('red rain coat',[coat])).shopify_catalog_note,lead);
+});

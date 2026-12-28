@@ -118,13 +118,15 @@ function lostEvidence(row) {
 // in the response and every returned option must belong to its axis.
 const axisKey = name => name.normalize("NFKC").trim().toLowerCase();
 
-function intactAxes(raw) {
+// Unknown sibling counts can only inform discovery. Still check every
+// advertised axis and every visible value, but allow unobserved siblings.
+function intactAxes(raw, visibleOnly = false) {
   const axes = raw.options === undefined ? [] : raw.options;
   if (!Array.isArray(axes) || axes.length > 8 || raw.variants.length > 20) return false;
   const declared = new Map();
   for (const axis of axes) {
     if (!validText(axis?.name) || declared.has(axisKey(axis.name)) || !Array.isArray(axis.values) ||
-        !axis.values.length || axis.values.length > raw.variants.length) return false;
+        !axis.values.length || axis.values.length > (visibleOnly ? 250 : raw.variants.length)) return false;
     const labels = new Set();
     for (const field of axis.values) {
       const label = typeof field === "string" ? field : field?.label;
@@ -147,7 +149,13 @@ function intactAxes(raw) {
       seen.get(key).add(o.label);
     }
   }
-  return axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
+  return visibleOnly || axes.every(o => seen.get(axisKey(o.name))?.size === o.values.length);
+}
+
+// Descriptive sorting can compare a visible option when the supplier
+// omitted sibling totals. It cannot establish uniqueness or an exact match.
+export function discoveryEvidence(product, variant) {
+  return observations.get(product)?.descriptive?.includes(variant) === true;
 }
 
 export function rankEvidenceIntact(product, variant) {
@@ -165,14 +173,15 @@ export function observeProduct(product, raw, { source, market, currency, firstPa
     raw.variants.every((v, i) => v?.id && v.id === (product.variants[i].source_id ?? product.variants[i].id));
   const state = intact ? status : "partial";
   if (state === "partial") return state;
-  const rankable = source === "shopify_global_catalog" && state === "complete" &&
-    !lostEvidence(raw) && intactAxes(raw) ? product.variants.filter((option, i) => {
+  const descriptive = source === "shopify_global_catalog" &&
+    !lostEvidence(raw) && intactAxes(raw, state === "unknown") ? product.variants.filter((option, i) => {
       const v = raw.variants[i];
       return !lostEvidence(v) && v.title === option.title &&
         (v.options?.length ?? 0) === (option.options?.length ?? 0) &&
         (v.options ?? []).every((o, j) => o.name === option.options[j]?.name && o.label === option.options[j]?.label);
     }) : null;
-  observations.set(product, { source, market, currency, state, rankable, data: JSON.stringify(product),
+  const rankable = state === "complete" ? descriptive : null;
+  observations.set(product, { source, market, currency, state, descriptive, rankable, data: JSON.stringify(product),
     siblings: product.variants.slice() });
   return state;
 }

@@ -87,6 +87,7 @@ import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
   describeHostedQuery, languageOffer, koreanPrivateFields, privateRetrievalFields } from "./hostedSearchAccuracy.js";
 import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
+import { discoveryMatches } from "./hostedDiscoveryRank.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import queryLengthLimit from "../../src/findProductsMulti/queryLengthLimit.js";
@@ -466,7 +467,7 @@ function sellerKeyOf(v) {
  * The catalog client's products -> the served items, in the catalog's order: one per product and seller that names
  * a store page. PURE. See THE ITEM above for what an item carries and never carries.
  */
-export function catalogItemsOf(products, { observedAt = null, query, market, currency, limits, compare = false } = {}) {
+export function catalogItemsOf(products, { observedAt = null, query, market, currency, limits, compare = false, discovery } = {}) {
   if (!Array.isArray(products)) return [];
   const items = [];
   // A split product or repeated variant across rows cannot prove uniqueness.
@@ -565,6 +566,7 @@ export function catalogItemsOf(products, { observedAt = null, query, market, cur
         price_is_informational: true,
       };
       if (compare && coherent && observedListing(product)) {
+        try { discovery?.observe(row, product, shownVariants); } catch { /* keep provider order */ }
         try { observeRankOptions(row, shownVariants, query, product, coverage === "complete"); } catch { /* keep the original listing */ }
       }
       items.push(row);
@@ -998,7 +1000,7 @@ export function createGlobalCatalogServe({
     return Promise.race([pending, late]).finally(() => clearTimeout(timer));
   }
 
-  const itemsOf = (r, p, compare = false) => catalogItemsOf(r.products, { query: p.choiceQuery, market: p.market, compare,
+  const itemsOf = (r, p, compare = false, discovery) => catalogItemsOf(r.products, { discovery, query: p.choiceQuery, market: p.market, compare,
     currency: p.currency, limits: p.limits, observedAt: new Date(now()).toISOString() });
   const mayServe = (p) => !queryWithheld?.() && (!p.malay || p.malay.active()) &&
     (!p.sgAlternatives || (p.hostedAgentId && sgEnabled(p.agentId))) && (p.hostedAgentId
@@ -1078,7 +1080,12 @@ export function createGlobalCatalogServe({
       const compare = ordinary && options?.rank && rankEnabled() && guided();
       const transaction = compare && options.transaction && transactionEnabled() && options.storeRead && storeEnabled();
       const verified = transaction ? new WeakSet() : null;
-      const items = itemsOf(r, p, compare);
+      const allowDiscovery = () => compare && !options.storeRead && !options.transaction && !options.deferDedupe &&
+        !p.limits && !replacesOwn(p) && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK === "1";
+      const discovery = allowDiscovery() && !value.metadata?.partial && !value.metadata?.incomplete
+        ? discoveryMatches(p.query) : null;
+      let wording = "";
+      const items = itemsOf(r, p, compare, discovery);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1", translated: !!p.malay };
       let merged = null;
       if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
@@ -1093,6 +1100,19 @@ export function createGlobalCatalogServe({
         const offer = !incomplete && clean;
         const translation = rows => ordinary && languageOffer(p.query, options, languages(), rows);
         if (merged.appended) {
+          // Reorder only after dedupe, before numbered warnings are built.
+          // Exact comparisons and any live read take precedence.
+          if (discovery && allowDiscovery()) try {
+            const rows = merged.value[CATALOG_RESULTS_FIELD];
+            const primary = merged.value.products;
+            if (!crossSourceNote(p.query, primary, rows)) {
+              const result = discovery.compare(primary, rows);
+              if (result) {
+                merged.value[CATALOG_RESULTS_FIELD] = result.ordered;
+                wording = result.note;
+              }
+            }
+          } catch { /* optional comparison must preserve the original lists */ }
           merged.value[CATALOG_NOTE_FIELD] = accuracyNote(merged.value[CATALOG_RESULTS_FIELD],
             incomplete, merged.value[CATALOG_NOTE_FIELD], offer && !translation());
           // A partial provider page may contain other intact products. Only
@@ -1135,12 +1155,12 @@ export function createGlobalCatalogServe({
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       // Positions belong to these final lists. Price observations and primary
-      // omissions are complete, and neither array is reordered or persisted.
+      // omissions are complete, and the optional discovery order is final.
       if (compare && merged.listed && rankEnabled() && guided()) {
         try {
           const hint = transaction
             ? (storeEnabled() && transactionEnabled() && transactionNote(p.query, merged.value.products, appended, verified))
-            : crossSourceNote(p.query, merged.value.products, appended);
+            : crossSourceNote(p.query, merged.value.products, appended) || wording;
           if (hint) merged.value = { ...merged.value,
             [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], hint].filter(Boolean).join(" ") };
         } catch { /* optional guidance must not cost the search */ }
