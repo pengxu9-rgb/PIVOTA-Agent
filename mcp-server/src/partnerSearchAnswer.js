@@ -154,27 +154,63 @@ function stripOptionalProductFields(row, { dropImage = false } = {}) {
   return rest;
 }
 
-function truncateListToBudget(current, listKey, flagKey, countKey, extraPatch = {}) {
-  const list = current[listKey];
-  if (!Array.isArray(list) || list.length === 0) return current;
+function mapEnvelopeNodes(node, fn) {
+  if (!isObj(node)) return node;
+  const updated = fn(node);
+  if (isObj(updated.data)) {
+    return { ...updated, data: mapEnvelopeNodes(updated.data, fn) };
+  }
+  return updated;
+}
+
+function getNodeAtDepth(root, depth) {
+  let node = root;
+  for (let i = 0; i < depth; i += 1) {
+    if (!isObj(node?.data)) return null;
+    node = node.data;
+  }
+  return isObj(node) ? node : null;
+}
+
+function replaceNodeAtDepth(root, depth, nextNode) {
+  if (depth === 0) return nextNode;
+  return { ...root, data: replaceNodeAtDepth(root.data, depth - 1, nextNode) };
+}
+
+function collectDataDepths(root) {
+  const depths = [];
+  let depth = 0;
+  let node = root;
+  while (isObj(node)) {
+    depths.push(depth);
+    node = node.data;
+    depth += 1;
+  }
+  return depths;
+}
+
+function truncateListAtDepthToBudget(root, depth, listKey, flagKey, countKey, extraPatch = {}) {
+  const target = getNodeAtDepth(root, depth);
+  const list = target?.[listKey];
+  if (!Array.isArray(list) || list.length === 0) return root;
   let low = 0;
   let high = list.length - 1;
-  let best = {
-    ...current,
+  let best = replaceNodeAtDepth(root, depth, {
+    ...target,
     [listKey]: [],
     [flagKey]: true,
     [countKey]: list.length,
     ...extraPatch,
-  };
+  });
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const candidate = {
-      ...current,
+    const candidate = replaceNodeAtDepth(root, depth, {
+      ...target,
       [listKey]: list.slice(0, mid),
       [flagKey]: true,
       [countKey]: list.length - mid,
       ...extraPatch,
-    };
+    });
     if (fitsCharBudget(candidate)) {
       best = candidate;
       low = mid + 1;
@@ -185,122 +221,256 @@ function truncateListToBudget(current, listKey, flagKey, countKey, extraPatch = 
   return best;
 }
 
+function truncateMirroredPrimaryListsToBudget(root) {
+  if (!isObj(root) || !isObj(root.data)) return root;
+  const topKey =
+    Array.isArray(root.products) && root.products.length
+      ? "products"
+      : Array.isArray(root.results) && root.results.length
+        ? "results"
+        : null;
+  const nestedKey =
+    Array.isArray(root.data.products) && root.data.products.length
+      ? "products"
+      : Array.isArray(root.data.results) && root.data.results.length
+        ? "results"
+        : null;
+  if (!topKey || !nestedKey) return root;
+
+  const topList = root[topKey];
+  const nestedList = root.data[nestedKey];
+  const buildCandidate = (keep) => {
+    const sliceNode = (node, key, list) => {
+      if (keep >= list.length) return node;
+      return {
+        ...node,
+        [key]: list.slice(0, keep),
+        [`${key}_truncated`]: true,
+        [`${key}_omitted_count`]: list.length - keep,
+        has_more: true,
+      };
+    };
+    return {
+      ...sliceNode(root, topKey, topList),
+      data: sliceNode(root.data, nestedKey, nestedList),
+    };
+  };
+
+  let low = 0;
+  let high = Math.max(topList.length, nestedList.length) - 1;
+  let best = buildCandidate(0);
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = buildCandidate(mid);
+    if (fitsCharBudget(candidate)) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
+function buildSafeBudgetFallback(node, { includeNested = true } = {}) {
+  if (!isObj(node)) return { envelope_truncated: true, omitted_for_size_budget: true };
+  const safe = {};
+  for (const key of [
+    "status", "success", "ok", "error_code", "code", "retriable",
+    "contract", "trace_id", "market", "total", "page", "page_size", "empty_reason",
+  ]) {
+    const val = node[key];
+    if (typeof val === "boolean" || typeof val === "number" || (typeof val === "string" && val.length <= 256)) {
+      safe[key] = val;
+    }
+  }
+  if (Array.isArray(node.products)) {
+    safe.products = [];
+    if (node.products.length > 0) {
+      safe.products_truncated = true;
+      safe.products_omitted_count = node.products.length;
+      safe.has_more = true;
+    }
+  } else if (Array.isArray(node.results)) {
+    safe.results = [];
+    if (node.results.length > 0) {
+      safe.results_truncated = true;
+      safe.results_omitted_count = node.results.length;
+      safe.has_more = true;
+    }
+  }
+  if (Array.isArray(node.shopify_catalog_results) && node.shopify_catalog_results.length > 0) {
+    safe.shopify_catalog_results = [];
+    safe.shopify_catalog_results_truncated = true;
+    safe.shopify_catalog_results_omitted_count = node.shopify_catalog_results.length;
+  }
+  if (Array.isArray(node.affiliate_catalog_results) && node.affiliate_catalog_results.length > 0) {
+    safe.affiliate_catalog_results = [];
+    safe.affiliate_catalog_results_truncated = true;
+    safe.affiliate_catalog_results_omitted_count = node.affiliate_catalog_results.length;
+  }
+  if (includeNested && isObj(node.data)) {
+    safe.data = buildSafeBudgetFallback(node.data, { includeNested: false });
+  }
+  safe.envelope_truncated = true;
+  safe.omitted_for_size_budget = true;
+  return safe;
+}
+
+function hasListInEnvelope(root, pred) {
+  let node = root;
+  while (isObj(node)) {
+    if (pred(node)) return true;
+    node = node.data;
+  }
+  return false;
+}
+
 function withinCharBudget(answer) {
   let current = answer;
-  if (Array.isArray(current.shopify_catalog_results) && current.shopify_catalog_results.length) {
+  if (hasListInEnvelope(current, (n) => Array.isArray(n.shopify_catalog_results) && n.shopify_catalog_results.length)) {
     for (const max of CATALOG_OPTIONS) {
-      current = {
-        ...current,
-        shopify_catalog_results: answer.shopify_catalog_results.map((item) => partnerCatalogItem(item, max)),
-      };
+      current = mapEnvelopeNodes(answer, (n) =>
+        Array.isArray(n.shopify_catalog_results) && n.shopify_catalog_results.length
+          ? { ...n, shopify_catalog_results: n.shopify_catalog_results.map((item) => partnerCatalogItem(item, max)) }
+          : n,
+      );
       if (fitsCharBudget(current)) return current;
     }
-    current = {
-      ...current,
-      shopify_catalog_results: current.shopify_catalog_results.map((item) =>
-        isObj(item) ? (({ image_url, ...rest }) => rest)(item) : item,
-      ),
-    };
+    current = mapEnvelopeNodes(current, (n) =>
+      Array.isArray(n.shopify_catalog_results) && n.shopify_catalog_results.length
+        ? {
+            ...n,
+            shopify_catalog_results: n.shopify_catalog_results.map((item) =>
+              isObj(item) ? (({ image_url, ...rest }) => rest)(item) : item,
+            ),
+          }
+        : n,
+    );
     if (fitsCharBudget(current)) return current;
   }
 
   if (fitsCharBudget(current)) return current;
 
-  if (Array.isArray(current.products) && current.products.some((row) => row?.ingredients)) {
-    current = {
-      ...current,
-      products: current.products.map((row) => (isObj(row) ? (({ ingredients, ...rest }) => rest)(row) : row)),
-      products_note: INGREDIENTS_LEFT_OUT,
-    };
-    if (fitsCharBudget(current)) return current;
+  for (const [listKey, noteKey] of [["products", "products_note"], ["results", "results_note"]]) {
+    if (hasListInEnvelope(current, (n) => Array.isArray(n[listKey]) && n[listKey].some((row) => row?.ingredients))) {
+      current = mapEnvelopeNodes(current, (n) =>
+        Array.isArray(n[listKey]) && n[listKey].some((row) => row?.ingredients)
+          ? {
+              ...n,
+              [listKey]: n[listKey].map((row) => (isObj(row) ? (({ ingredients, ...rest }) => rest)(row) : row)),
+              [noteKey]: INGREDIENTS_LEFT_OUT,
+            }
+          : n,
+      );
+      if (fitsCharBudget(current)) return current;
+    }
   }
 
-  if (Array.isArray(current.products) && current.products.some((row) => Array.isArray(row?.variants))) {
-    current = {
-      ...current,
-      products: current.products.map((row) => (isObj(row) && Array.isArray(row.variants) ? withOptionNames(row) : row)),
-    };
-    if (fitsCharBudget(current)) return current;
+  for (const listKey of ["products", "results"]) {
+    if (hasListInEnvelope(current, (n) => Array.isArray(n[listKey]) && n[listKey].some((row) => Array.isArray(row?.variants)))) {
+      current = mapEnvelopeNodes(current, (n) =>
+        Array.isArray(n[listKey]) && n[listKey].some((row) => Array.isArray(row?.variants))
+          ? {
+              ...n,
+              [listKey]: n[listKey].map((row) => (isObj(row) && Array.isArray(row.variants) ? withOptionNames(row) : row)),
+            }
+          : n,
+      );
+      if (fitsCharBudget(current)) return current;
+    }
   }
 
   // Trim optional repeated metadata and duplicate URL fields before omitting any rows.
-  if (Array.isArray(current.products) && current.products.length) {
-    current = {
-      ...current,
-      products: current.products.map((row) => stripOptionalProductFields(row, { dropImage: false })),
-    };
-    if (fitsCharBudget(current)) return current;
-
-    current = {
-      ...current,
-      products: current.products.map((row) => stripOptionalProductFields(row, { dropImage: true })),
-    };
-    if (fitsCharBudget(current)) return current;
+  if (hasListInEnvelope(current, (n) => (Array.isArray(n.products) && n.products.length) || (Array.isArray(n.results) && n.results.length))) {
+    for (const dropImage of [false, true]) {
+      current = mapEnvelopeNodes(current, (n) => {
+        let next = n;
+        for (const listKey of ["products", "results"]) {
+          if (Array.isArray(next[listKey]) && next[listKey].length) {
+            next = {
+              ...next,
+              [listKey]: next[listKey].map((row) => stripOptionalProductFields(row, { dropImage })),
+            };
+          }
+        }
+        return next;
+      });
+      if (fitsCharBudget(current)) return current;
+    }
   }
 
-  if (Array.isArray(current.affiliate_catalog_results) && current.affiliate_catalog_results.length) {
-    current = {
-      ...current,
-      affiliate_catalog_results: current.affiliate_catalog_results.map((item) =>
-        isObj(item) ? (({ image_url, description, ...rest }) => rest)(item) : item,
-      ),
-    };
+  if (hasListInEnvelope(current, (n) => Array.isArray(n.affiliate_catalog_results) && n.affiliate_catalog_results.length)) {
+    current = mapEnvelopeNodes(current, (n) =>
+      Array.isArray(n.affiliate_catalog_results) && n.affiliate_catalog_results.length
+        ? {
+            ...n,
+            affiliate_catalog_results: n.affiliate_catalog_results.map((item) =>
+              isObj(item) ? (({ image_url, description, ...rest }) => rest)(item) : item,
+            ),
+          }
+        : n,
+    );
     if (fitsCharBudget(current)) return current;
   }
 
   // Trim bulky optional prose fields before omitting product/catalog rows.
   for (const proseField of ["assistant_text", "assistant_message", "reply", "messages", "follow_up_questions"]) {
-    if (current[proseField] !== undefined) {
-      const next = { ...current };
-      delete next[proseField];
-      current = next;
+    if (hasListInEnvelope(current, (n) => n[proseField] !== undefined)) {
+      current = mapEnvelopeNodes(current, (n) => {
+        if (n[proseField] === undefined) return n;
+        const next = { ...n };
+        delete next[proseField];
+        return next;
+      });
       if (fitsCharBudget(current)) return current;
     }
   }
 
-  // Final hard bound: omit trailing rows explicitly so the serialized envelope never exceeds ANSWER_MAX_CHARS.
-  if (!fitsCharBudget(current) && Array.isArray(current.affiliate_catalog_results) && current.affiliate_catalog_results.length) {
-    current = truncateListToBudget(
-      current,
-      "affiliate_catalog_results",
-      "affiliate_catalog_results_truncated",
-      "affiliate_catalog_results_omitted_count",
-    );
+  // If both top-level and nested `data` carry primary row lists, trim them in lockstep first.
+  if (!fitsCharBudget(current)) {
+    current = truncateMirroredPrimaryListsToBudget(current);
     if (fitsCharBudget(current)) return current;
   }
 
-  if (!fitsCharBudget(current) && Array.isArray(current.shopify_catalog_results) && current.shopify_catalog_results.length) {
-    current = truncateListToBudget(
-      current,
-      "shopify_catalog_results",
-      "shopify_catalog_results_truncated",
-      "shopify_catalog_results_omitted_count",
-    );
-    if (fitsCharBudget(current)) return current;
+  // Final list bound across nested `data` (deepest first) and top-level lists.
+  const depths = collectDataDepths(current).reverse();
+  for (const depth of depths) {
+    for (const [listKey, flagKey, countKey, extraPatch] of [
+      ["affiliate_catalog_results", "affiliate_catalog_results_truncated", "affiliate_catalog_results_omitted_count", {}],
+      ["shopify_catalog_results", "shopify_catalog_results_truncated", "shopify_catalog_results_omitted_count", {}],
+      ["results", "results_truncated", "results_omitted_count", { has_more: true }],
+      ["products", "products_truncated", "products_omitted_count", { has_more: true }],
+    ]) {
+      if (!fitsCharBudget(current)) {
+        current = truncateListAtDepthToBudget(current, depth, listKey, flagKey, countKey, extraPatch);
+        if (fitsCharBudget(current)) return current;
+      }
+    }
   }
 
-  if (!fitsCharBudget(current) && Array.isArray(current.products) && current.products.length) {
-    current = truncateListToBudget(
-      current,
-      "products",
-      "products_truncated",
-      "products_omitted_count",
-      { has_more: true },
-    );
+  // Small safe fallback if non-row envelope fields alone still exceed ANSWER_MAX_CHARS.
+  if (!fitsCharBudget(current)) {
+    current = buildSafeBudgetFallback(answer);
   }
 
   return current;
 }
 
-/** The partner's copy of a native search answer. Never writes `value`, which may be shared. */
-export function partnerSearchAnswer(value, { args = null, session = null, shortRows = false } = {}) {
+function projectPartnerSearchAnswer(value, { args = null, session = null, shortRows = false } = {}) {
   if (!isObj(value)) return value;
   const market = shortRows ? marketOf(args, value) : undefined;
+  const hasProducts = Array.isArray(value.products);
   const projectedProducts =
-    shortRows && Array.isArray(value.products)
+    shortRows && hasProducts
       ? value.products.map((row) => partnerProductRow(row, market ?? undefined))
       : null;
+  const projectedResults =
+    shortRows && !hasProducts && Array.isArray(value.results)
+      ? value.results.map((row) => partnerProductRow(row, market ?? undefined))
+      : null;
   const hasIngredients = Boolean(projectedProducts && projectedProducts.some((row) => row?.ingredients));
+  const hasResultIngredients = Boolean(projectedResults && projectedResults.some((row) => row?.ingredients));
 
   const out = {};
   for (const field of PARTNER_SEARCH_FIELDS) {
@@ -308,6 +478,9 @@ export function partnerSearchAnswer(value, { args = null, session = null, shortR
     if (field === "products" && projectedProducts) {
       if (hasIngredients) out.products_note = INGREDIENTS_NOTE;
       out.products = projectedProducts;
+    } else if (field === "results" && projectedResults) {
+      if (hasResultIngredients) out.results_note = INGREDIENTS_NOTE;
+      out.results = projectedResults;
     } else {
       out[field] = value[field];
     }
@@ -322,9 +495,16 @@ export function partnerSearchAnswer(value, { args = null, session = null, shortR
   }
   // Present, if only empty, whenever the lane sent one: a caller that reads through it must not start throwing.
   if (isObj(value.metadata)) out.metadata = partnerMetadata(value.metadata, isUnpricedMarket(value));
-  // A backend answer that nests its envelope keeps its rows, under the same rule.
-  if (isObj(value.data)) out.data = partnerSearchAnswer(value.data, { args, session, shortRows });
-  return shortRows ? withinCharBudget(out) : out;
+  // A backend answer that nests its envelope keeps its rows, under the same rule, budgeted once on the full outer result.
+  if (isObj(value.data)) out.data = projectPartnerSearchAnswer(value.data, { args, session, shortRows });
+  return out;
+}
+
+/** The partner's copy of a native search answer. Never writes `value`, which may be shared. */
+export function partnerSearchAnswer(value, options = {}) {
+  if (!isObj(value)) return value;
+  const out = projectPartnerSearchAnswer(value, options);
+  return options?.shortRows ? withinCharBudget(out) : out;
 }
 
 /** `surface` with every `search_catalog` answer reduced to the partner's fields. Other tools and errors pass through. */

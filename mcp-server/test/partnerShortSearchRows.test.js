@@ -117,3 +117,74 @@ test("compact response strictly respects 50,000-char ceiling on long tracking/im
   assert.equal(compact80.has_more, true);
   assert.equal(compact80.products.length + compact80.products_omitted_count, 80);
 });
+
+test("50,000-char cap holds across results-only contract, nested data envelopes, mirrored lists, and oversized envelope fallback", async () => {
+  const { partnerSearchAnswer } = await import("../src/partnerSearchAnswer.js");
+
+  const products = Array.from({ length: 20 }, (_, i) => ({
+    product_id: `item${i}`,
+    title: `Bottle ${i}`,
+    image_url: `https://img.example/p?sig=${"x".repeat(1000)}`,
+    destination_url: `https://shop.example/products/bottle-${i}?utm_campaign=${"b".repeat(1800)}`,
+  }));
+  const resultsEnvelope = { results: products, contract: "pivota.search_results.v1" };
+
+  for (const [label, input] of Object.entries({
+    plain: { products },
+    results: resultsEnvelope,
+    nested: { data: resultsEnvelope },
+    both: { data: { products }, products },
+  })) {
+    const out = partnerSearchAnswer(input, { shortRows: true });
+    const serializedLen = JSON.stringify(out, null, 2).length;
+    assert.ok(serializedLen <= ANSWER_MAX_CHARS, `${label} exceeded budget: ${serializedLen}`);
+    if (label === "both") {
+      assert.equal(out.products_truncated, true);
+      assert.equal(out.products.length + out.products_omitted_count, 20);
+      assert.equal(out.data.products_truncated, true);
+      assert.equal(out.data.products.length + out.data.products_omitted_count, 20);
+    } else if (label === "results") {
+      assert.equal(out.results.length, 20);
+      assert.equal(out.results[0].merchant_domain, "shop.example");
+    } else if (label === "nested") {
+      assert.equal(out.data.results.length, 20);
+      assert.equal(out.data.results[0].merchant_domain, "shop.example");
+    }
+  }
+
+  // Oversized results-only truncation marks explicit omission counts
+  const eightyResults = {
+    contract: "pivota.search_results.v1",
+    results: Array.from({ length: 80 }, (_, i) => ({
+      product_id: `res_${i}`,
+      title: `Item ${i}`,
+      destination_url: `https://shop.example/products/item-${i}?utm_campaign=${"z".repeat(1200)}`,
+    })),
+  };
+  const outEightyResults = partnerSearchAnswer({ data: eightyResults }, { shortRows: true });
+  assert.ok(JSON.stringify(outEightyResults, null, 2).length <= ANSWER_MAX_CHARS);
+  assert.equal(outEightyResults.data.results_truncated, true);
+  assert.equal(outEightyResults.data.has_more, true);
+  assert.equal(
+    outEightyResults.data.results.length + outEightyResults.data.results_omitted_count,
+    80,
+  );
+
+  // Oversized non-row envelope fields fall back to a small safe bounded response
+  const hugeEnvelope = {
+    status: "ok",
+    contract: "pivota.search_results.v1",
+    trace_id: "tr_123",
+    market: "US",
+    note: "n".repeat(65_000),
+    results: [{ product_id: "p1", title: "Serum" }],
+  };
+  const fallback = partnerSearchAnswer(hugeEnvelope, { shortRows: true });
+  const fallbackLen = JSON.stringify(fallback, null, 2).length;
+  assert.ok(fallbackLen <= ANSWER_MAX_CHARS && fallbackLen < 2_000, `unexpected fallback length ${fallbackLen}`);
+  assert.equal(fallback.envelope_truncated, true);
+  assert.equal(fallback.omitted_for_size_budget, true);
+  assert.equal(fallback.results_truncated, true);
+  assert.equal(fallback.results_omitted_count, 1);
+  assert.deepEqual(fallback.results, []);
+});

@@ -45141,6 +45141,24 @@ function seedAttributionMintMarket(search, _payload, metadata) {
   return typeof market === 'string' && market.trim() ? market.trim() : null;
 }
 
+function finalizeInvokeWithPriceHistory(body, ctx, req) {
+  const seedFinalize = process.env.DATABASE_URL
+    ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds })
+    : null;
+  if (!process.env.DATABASE_URL || !lastPaidPrice.shouldInspectInvokeSearchBody(body, ctx)) {
+    return seedFinalize;
+  }
+  const queryLastPaid = (sql, params, timeoutMs) =>
+    typeof dbModuleForLaneDeadlines.queryWithBudget === 'function'
+      ? dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs, stopOnServer: true })
+      : query(sql, params);
+  const attach = (targetBody) =>
+    lastPaidPrice.attachLastPaidPricesToSearchBody(targetBody, { req, queryFn: queryLastPaid });
+  return seedFinalize && typeof seedFinalize.then === 'function'
+    ? seedFinalize.then(attach)
+    : attach(body);
+}
+
 async function handleInvokeRequest(req, res, routeContext = {}) {
   INVOKE_NAMED_KIND_CONTEXT.enterWith(namedKindTime(req));
   const clientChannel = String(routeContext.client_channel || 'shop').trim().toLowerCase() || 'shop';
@@ -45169,23 +45187,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     {
       // D-06: on a search response, legacy seed rows no lane can open are dropped once the database says so.
       // With no database there is nothing to ask, so the response is sent synchronously as before.
-      finalize: (body, ctx) => {
-        const seedFinalize = process.env.DATABASE_URL
-          ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds })
-          : null;
-        if (!process.env.DATABASE_URL || !lastPaidPrice.shouldInspectInvokeSearchBody(body, ctx)) {
-          return seedFinalize;
-        }
-        const queryLastPaid = (sql, params, timeoutMs) =>
-          typeof dbModuleForLaneDeadlines.queryWithBudget === 'function'
-            ? dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs, stopOnServer: true })
-            : query(sql, params);
-        const attach = (targetBody) =>
-          lastPaidPrice.attachLastPaidPricesToSearchBody(targetBody, { req, queryFn: queryLastPaid });
-        return seedFinalize && typeof seedFinalize.then === 'function'
-          ? seedFinalize.then(attach)
-          : attach(body);
-      },
+      finalize: (body, ctx) => finalizeInvokeWithPriceHistory(body, ctx, req),
     },
   );
   const syntheticLogFieldsAtStart = syntheticInvokeLogFields(req);
