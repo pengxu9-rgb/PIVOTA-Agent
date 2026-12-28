@@ -732,6 +732,16 @@ test('guard: no catalog item, from the real client through the real view, carrie
 test('nothing is kept: the module imports nothing that writes and holds counters only', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   const specs = [...src.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
+  // The clock gate can read only a static manifest. No disk writes, network, identifiers or new log sinks.
+  const gatePath = '../../src/config/measurementWindow.js';
+  assert.deepEqual(specs.filter(s => s === gatePath), [gatePath]);
+  specs.splice(specs.indexOf(gatePath), 1);
+  const gate = fs.readFileSync(path.join(ROOT, 'src/config/measurementWindow.js'), 'utf8');
+  assert.deepEqual([...gate.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]),
+    ['./measurementWindow.json']);
+  assert.doesNotMatch(gate, /\b(?:node:|fetch\(|axios|query\(|console\.|process\.|writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex)/i);
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/config/measurementWindow.json'), 'utf8'));
+  assert.deepEqual(Object.keys(config).sort(), ['environment', 'measurement', 'startsAt']);
   // Audit the typed validation error and both leaf modules separately.
   assert.deepEqual(specs.filter(s => s === './toolValidationError.js'), ['./toolValidationError.js']);
   specs.splice(specs.indexOf('./toolValidationError.js'), 1);
