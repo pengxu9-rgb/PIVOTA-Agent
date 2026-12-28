@@ -766,6 +766,8 @@ test('dead file replyComposer.js and retired pre-split root Python cluster remai
     'services/similarity_config.py',
     'tests/test_agent_shop_gateway_beauty_proxy.py',
     'tests/test_similar_handler.py',
+    'tests/test_similarity_config.py',
+    'tests/test_similarity_service.py',
   ];
   for (const relPath of retiredFiles) {
     assert.equal(

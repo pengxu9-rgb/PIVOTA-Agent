@@ -115,7 +115,15 @@ export function slimToolSurfaceEnabled({ env = process.env, invokeContext, sessi
   if (!policy.wildcard && !policy.mcpOauth && policy.agentIds.size === 0) return false;
   if (typeof isSynthetic === "function" && isSynthetic() === true) return false;
   const ctx = typeof invokeContext === "function" ? invokeContext() : invokeContext;
-  if (isObj(ctx) && (ctx.synthetic === true || ctx.auth_degraded === true)) return false;
+  if (
+    isObj(ctx) &&
+    (ctx.synthetic === true ||
+      ctx.auth_degraded === true ||
+      ctx.auth_replayed === true ||
+      ctx.ambiguous_credentials === true)
+  ) {
+    return false;
+  }
   if (policy.wildcard) return true;
   if (policy.mcpOauth) {
     const isOauth = isObj(ctx)

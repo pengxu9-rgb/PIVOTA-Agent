@@ -36740,12 +36740,20 @@ async function getCommerceUcpMcpAdapter() {
             warn: ucpNameSearchWarn,
           });
           if (mode === 'off') return federated.callTool(toolName, toolArgs, ...rest);
-          if (toolArgs?.catalog?.filters?.shops !== undefined) return federated.callTool(toolName, toolArgs, ...rest);
-          const nativeArgs = mode === 'primary'
-            ? ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs)
-            : (() => {
-                try { return ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs); } catch { return null; }
-              })();
+          const ucpFilters = toolArgs?.catalog?.filters;
+          if (
+            ucpFilters !== undefined &&
+            (!ucpFilters || typeof ucpFilters !== 'object' || Array.isArray(ucpFilters) ||
+              Object.keys(ucpFilters).some((k) => k !== 'price' && k !== 'available'))
+          ) {
+            return federated.callTool(toolName, toolArgs, ...rest);
+          }
+          let nativeArgs = null;
+          try {
+            nativeArgs = ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs);
+          } catch {
+            nativeArgs = null;
+          }
           if (!nativeArgs) return federated.callTool(toolName, toolArgs, ...rest);
           let capturedNative = null;
           const innerBridge = {

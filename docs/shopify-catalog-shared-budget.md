@@ -8,14 +8,15 @@ Addresses §E.3 and §B of `merchpaz_architecture_review_2026_12_25.md`.
 - Wires `src/services/shoppingAgentDiscovery.js` to delegate reservation and outcome tracking to `createShopifyCatalogSharedBudget({ env, getDb })` behind the default-off switch `SHOPIFY_CATALOG_SHARED_BUDGET_ENABLED=1`.
 - Wires `mcp-server/src/globalCatalogServeDoor.js` to delegate reservation and outcome tracking to the same `('shopify_global_catalog_budget', 'shopify_rps')` shared budget and soft circuit-breaker behind the default-off switch `SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED=1` (read per call).
 - Removes verified-dead `src/findProductsMulti/replyComposer.js` (zero references across the repository).
-- Removes the 6 verified-dead pre-split root Python files (zero imports or executions across `.github/`, `src/`, `mcp-server/`, `safety-kernel/`, `scripts/`, `Dockerfile`, or `package.json`):
+- Removes the 8 verified-dead pre-split root Python files (zero imports or executions across `.github/`, `src/`, `mcp-server/`, `safety-kernel/`, `scripts/`, `Dockerfile`, or `package.json`):
   - `routes/agent_shop_gateway.py`
   - `services/product_query_service.py`
   - `services/similarity_service.py`
   - `services/similarity_config.py`
   - `tests/test_agent_shop_gateway_beauty_proxy.py`
   - `tests/test_similar_handler.py`
-  - Note: sibling unit tests `tests/test_similarity_config.py` and `tests/test_similarity_service.py` still import `services.similarity_config` and `services.similarity_service` (not run by any CI workflow); they were left untouched in this scoped change and should be removed in a follow-up cleanup.
+  - `tests/test_similarity_config.py`
+  - `tests/test_similarity_service.py`
 
 ## Feature Flag & Environment Variables
 

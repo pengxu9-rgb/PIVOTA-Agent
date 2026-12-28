@@ -116,6 +116,12 @@ test('partnerSlimToolSurface enforces enrollment rules, warns once on invalid en
   ctx = { auth_mode: 'api_key', agent_id: AGENT_A, auth_degraded: true };
   assert.equal(wrapped.tools, sampleTools);
 
+  ctx = { auth_mode: 'api_key', agent_id: AGENT_A, auth_replayed: true };
+  assert.equal(wrapped.tools, sampleTools);
+
+  ctx = { auth_mode: 'api_key', agent_id: AGENT_A, ambiguous_credentials: true };
+  assert.equal(wrapped.tools, sampleTools);
+
   ctx = { auth_mode: 'api_key', agent_id: AGENT_A };
   assert.notEqual(wrapped.tools, sampleTools);
 
@@ -367,10 +373,20 @@ test('/ucp/mcp name-search bridge translates UCP args, protects shop-scoped and 
       if (toolName !== 'search_catalog') return federated.callTool(toolName, toolArgs, ...rest);
       const mode = nameSearch.nameSearchModeFor({ env, invokeContext: () => ctx, isSynthetic: () => false });
       if (mode === 'off') return federated.callTool(toolName, toolArgs, ...rest);
-      if (toolArgs?.catalog?.filters?.shops !== undefined) return federated.callTool(toolName, toolArgs, ...rest);
-      const nativeArgs = mode === 'primary'
-        ? ucpArgs.ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs)
-        : (() => { try { return ucpArgs.ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs); } catch { return null; } })();
+      const ucpFilters = toolArgs?.catalog?.filters;
+      if (
+        ucpFilters !== undefined &&
+        (!ucpFilters || typeof ucpFilters !== 'object' || Array.isArray(ucpFilters) ||
+          Object.keys(ucpFilters).some((k) => k !== 'price' && k !== 'available'))
+      ) {
+        return federated.callTool(toolName, toolArgs, ...rest);
+      }
+      let nativeArgs = null;
+      try {
+        nativeArgs = ucpArgs.ucpToNativeToolArgs({ id: 'search_catalog' }, toolArgs);
+      } catch {
+        nativeArgs = null;
+      }
       if (!nativeArgs) return federated.callTool(toolName, toolArgs, ...rest);
       let capturedNative = null;
       const innerBridge = {
@@ -491,6 +507,21 @@ test('/ucp/mcp name-search bridge translates UCP args, protects shop-scoped and 
   assert.equal(await bridge.callTool('search_catalog', shopScoped), innerResult);
   assert.equal(capturedParams.length, 1);
 
+  // Category-scoped and malformed UCP calls also stay on federatedCatalogSurface under primary mode.
+  const categoryScoped = {
+    meta: {},
+    catalog: {
+      query: 'Sunscreen',
+      context: { address_country: 'US' },
+      filters: { categories: ['skincare'] },
+    },
+  };
+  assert.equal(await bridge.callTool('search_catalog', categoryScoped), innerResult);
+  assert.equal(capturedParams.length, 1);
+
+  assert.equal(await bridge.callTool('search_catalog', { bad: true }), innerResult);
+  assert.equal(capturedParams.length, 1);
+
   // Primary error/degraded result projects ucp.status = 'error'.
   const errBridge = makeBridge(async () => { throw new Error('db down'); });
   const errRes = await errBridge.callTool('search_catalog', ucpSearchArgs);
@@ -527,6 +558,6 @@ test('src/server.js mounts partnerNameSearchSurface and partnerSlimToolSurface i
   assert.ok(ucpBlock.includes('invokeContext: getInvokeAuthContext,'));
   assert.ok(ucpBlock.includes('isSynthetic: isSyntheticCall,'));
   assert.ok(ucpBlock.includes('shapeUcpSearchResponse(nativeAnswer, {'));
-  assert.ok(ucpBlock.includes('toolArgs?.catalog?.filters?.shops !== undefined'));
+  assert.ok(ucpBlock.includes("k !== 'price' && k !== 'available'"));
   assert.ok(ucpBlock.includes('createRemoteMcpAdapter(ucpNameSearchSurface, {'));
 });
