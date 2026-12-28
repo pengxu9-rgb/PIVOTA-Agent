@@ -334,3 +334,52 @@ test('no change for ordinary products, sizes, price, scope, controls, locked or 
     { change: env => { delete env[guard]; } }, { change: env => { delete env[pilot]; } }]) await same(options);
   assert.ok(require('../src/config/sandbox').LIVE_READ_FLAGS.some(item => item.name === guard));
 });
+
+test('brand overlap and a sole deduplication winner preserve rows without endorsing an unconfirmed model', async () => {
+  for (const query of [canon, 'Canon EOS R50 camera body', 'Canon EOS R50 ミラーレスカメラ ボディのみ',
+    'Canon EOS R50 미러리스 카메라 바디 단품']) {
+    for (const rows of [
+      [seed('Ink cartridge', { brand: 'Canon' }), seed('Palette', { merchant_name: 'Canon Store' })],
+      [seed('Camera bag', { product_url: 'https://store.example/products/one' })],
+    ]) {
+      const primary = page(rows);
+      const cached = structuredClone(primary);
+      const { raw, out, log, calls } = await run({ query, primary });
+      assert.equal(raw.products, rows);
+      assert.equal(raw.results, rows);
+      assert.equal(raw.pagination, primary.pagination);
+      assert.equal(raw.metadata, primary.metadata);
+      assert.equal(out.total, rows.length);
+      assert.equal(out.has_good_match, undefined);
+      assert.equal(out.match_confidence, undefined);
+      assert.equal(out.match_tier, undefined);
+      assert.equal(out.reply, undefined);
+      assert.match(out.note, /model.*unconfirmed/i);
+      assert.doesNotMatch(JSON.stringify([out.note, log]), /Canon|R50|Palette|store.example|fixture/);
+      assert.ok(!log.some(e => e.own_left_out > 0));
+      assert.equal(out.shopify_catalog_results?.length, rows.length === 1 ? undefined : 1);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(primary, cached);
+    }
+  }
+});
+
+test('retain model evidence, uncertain reads, and all existing hosted scope controls', async () => {
+  const brand = seed('Camera body', { brand: 'Canon' });
+  const primary = page([brand]);
+  const unchanged = async changes => {
+    const { raw } = await run({ primary, ...changes });
+    assert.equal(raw.has_good_match, true);
+    assert.equal(raw.match_confidence, 1);
+    assert.equal(raw.reply, primary.reply);
+    assert.equal(raw.note, undefined);
+  };
+  for (const candidate of [seed('Canon EOS R50', { live_read: { status: 'verified' } }),
+    seed('Body', { variants: [{ model: 'R50' }] }), seed('Body', { description: 'x'.repeat(40000) }),
+    { ...brand, variants_count: 2, variants: [] }, { ...brand, offers_incomplete: true },
+    seed('Other', { source: 'merchant' }), seed('カメラ本体')]) await unchanged({ primary: page([brand, candidate]) });
+  for (const changes of [{ config: { [guard]: undefined } }, { change: env => { delete env[guard]; } },
+    { config: { MCP_CATALOG_TESTERS_JSON: '[[],[]]' } }, { auth: { activeCatalogTesterId: () => null } },
+    { args: { market: 'SG' } }, { args: { page: 2 } }, { primary: { ...primary, safety: {} } },
+    { primary: { ...primary, metadata: { primary_recall_degraded: true } } }]) await unchanged(changes);
+});

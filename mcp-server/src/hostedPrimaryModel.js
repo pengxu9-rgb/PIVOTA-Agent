@@ -99,7 +99,7 @@ const fields = ["title", "name", "canonical_title", "brand", "vendor", "merchant
 const commercial = new Set(["payment_offer_summary", "payment_offer_evidence", "payment_offer_badges",
   "incentives", "promotions", "pricing"]);
 
-function unsupportedSeed(row, evidence) {
+function unsupportedSeed(row, evidence, acceptName = true) {
   const seed = (row?.source === "external_seed" && row.platform === "external") ||
     (row?.source === "canonical_chain" && row.platform === "external_seed");
   if (!seed || typeof row.title !== "string" || row.title.length > 512 ||
@@ -109,8 +109,8 @@ function unsupportedSeed(row, evidence) {
   const incomplete = row.variants_incomplete || row.offers_incomplete ||
     [row.variant_count, row.variants_count].some(n => n > (row.variants?.length ?? 0)) ||
     [row.offer_count, row.offers_count].some(n => n > (row.offers?.length ?? 0));
-  if (incomplete && (typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
-  const allowName = incomplete || !evidence.series?.test(fold(row.title));
+  if (incomplete && (!acceptName || typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
+  const allowName = acceptName && (incomplete || !evidence.series?.test(fold(row.title)));
   let visits = 512, chars = 32768;
   function possible(value, depth, offer = false) {
     if (--visits < 0 || depth > 6) return true;
@@ -139,7 +139,15 @@ export function guardHostedModels(value, query, duplicate) {
   const evidence = modelEvidence(query);
   if (!evidence || value.products.some(evidence.hasReference)) return value;
   const products = value.products.filter(row => !unsupportedSeed(row, evidence) || duplicate(row));
-  if (products.length === value.products.length) return value;
+  if (products.length === value.products.length) {
+    // A name or a deduplication win can justify keeping a listing without
+    // supporting the primary page's positive model claim. Abstain if any
+    // row carries model evidence or could not be fully inspected.
+    if (value.has_good_match !== true || !products.every(row => unsupportedSeed(row, evidence, false))) return value;
+    const out = { ...value, note: "The requested model is unconfirmed in the primary listings. Check compatibility before recommending." };
+    for (const key of ["has_good_match", "match_confidence", "match_tier", "reply", "assistant_text", "assistant_message"]) delete out[key];
+    return out;
+  }
   const out = { ...value, products, has_good_match: false, match_confidence: 0,
     note: "Some primary listings lacked evidence for the requested model and were withheld. This does not rule out other matches.",
     metadata: { ...value.metadata, rows_withheld: true } };
