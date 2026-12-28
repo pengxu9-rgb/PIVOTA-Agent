@@ -1,0 +1,241 @@
+// Composable MCP surface wrapper for Step 4 name-only catalog search
+// (merchpaz_architecture_review_2026_12_25.md §Step 4a & §Step 4b).
+//
+// Two default-empty allowlists, read per call from `env` (entries must match `agent_[0-9a-f]{8,64}`):
+//   - `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` (Step 4a): calls the inner `search_catalog` first;
+//     ONLY when it returns 0 products (and no third-party catalog rows / access error), runs
+//     `searchCatalogByName` and clears any clarifying question on the resulting answer.
+//   - `NAME_SEARCH_PRIMARY_AGENT_IDS` (Step 4b): answers `search_catalog` directly via
+//     `searchCatalogByName` without invoking the inner search. Takes precedence if listed in both.
+//
+// When both allowlists are empty (or the caller is unlisted / synthetic / calling another tool),
+// this wrapper returns the inner surface's response object untouched (100% pass-through).
+import { AGENT_ID_RE, servedAgentIdOf } from "./globalCatalogServeDoor.js";
+
+export const NAME_SEARCH_EMPTY_FALLBACK_FLAG = "NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS";
+export const NAME_SEARCH_PRIMARY_FLAG = "NAME_SEARCH_PRIMARY_AGENT_IDS";
+const SEARCH_TOOL = "search_catalog";
+const WARN_EVENT = "partner_name_search_allowlist_ignored";
+const ACCESS_FAILURES = new Set(["CATALOG_ACCESS_DENIED", "CATALOG_AUTH_UNAVAILABLE", "CATALOG_BUSY"]);
+const QUESTION_FIELDS = ["clarification", "follow_up_questions", "reply", "assistant_text", "assistant_message", "reason_codes"];
+const EMPTY = Object.freeze(new Set());
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const allowlistCache = new Map();
+const warnedValues = new Set();
+
+function parseAllowlist(flagName, env, warn) {
+  const raw = env && typeof env[flagName] === "string" ? env[flagName] : "";
+  if (!raw.trim()) return EMPTY;
+  const cacheKey = `${flagName}\u0000${raw}`;
+  const cached = allowlistCache.get(cacheKey);
+  if (cached) return cached;
+  const entries = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const ids = new Set(entries.filter((s) => AGENT_ID_RE.test(s)));
+  const ignored = entries.filter((s) => !AGENT_ID_RE.test(s)).length;
+  if (ignored > 0 && !warnedValues.has(cacheKey)) {
+    if (warnedValues.size > 64) warnedValues.clear();
+    warnedValues.add(cacheKey);
+    try {
+      if (typeof warn === "function") {
+        warn({ event: WARN_EVENT, flag: flagName, ignored, kept: ids.size },
+          `${flagName}: ${ignored} entr${ignored === 1 ? "y is" : "ies are"} not an agent id and ignored`);
+      }
+    } catch { /* logging must not affect serving */ }
+  }
+  const frozen = Object.freeze(ids);
+  if (allowlistCache.size > 64) allowlistCache.clear();
+  allowlistCache.set(cacheKey, frozen);
+  return frozen;
+}
+
+/** Tests only: clear cached allowlists and warning deduplication. */
+export function resetNameSearchAllowlistsForTest() {
+  allowlistCache.clear();
+  warnedValues.clear();
+}
+
+/** Determine the active mode ("primary" | "empty_fallback" | "off") for the current caller. */
+export function nameSearchModeFor({ env = process.env, invokeContext, isSynthetic, warn } = {}) {
+  if (typeof isSynthetic === "function" && isSynthetic() === true) return "off";
+  const agentId = servedAgentIdOf(typeof invokeContext === "function" ? invokeContext() : invokeContext);
+  if (!agentId) return "off";
+  const primary = parseAllowlist(NAME_SEARCH_PRIMARY_FLAG, env, warn);
+  if (primary.has(agentId)) return "primary";
+  const fallback = parseAllowlist(NAME_SEARCH_EMPTY_FALLBACK_FLAG, env, warn);
+  if (fallback.has(agentId)) return "empty_fallback";
+  return "off";
+}
+
+function defaultSearchByNameLoader() {
+  let cached = null;
+  return async (params) => {
+    if (!cached) {
+      const mod = await import("../../src/services/catalogNameSearch.js");
+      cached = mod.searchCatalogByName || mod.default?.searchCatalogByName;
+    }
+    return cached(params);
+  };
+}
+
+function extractSearchParams(toolArgs) {
+  const args = isObj(toolArgs) ? toolArgs : {};
+  return {
+    query: typeof args.query === "string" ? args.query : "",
+    market: typeof args.market === "string" ? args.market : undefined,
+    page: args.page,
+    page_size: args.page_size,
+    price_min: args.price_min,
+    price_max: args.price_max,
+    in_stock_only: args.in_stock_only,
+    merchant_id: typeof args.merchant_id === "string" && args.merchant_id.trim() ? args.merchant_id.trim() : undefined,
+  };
+}
+
+function isAccessFailure(value) {
+  if (!isObj(value)) return false;
+  return ACCESS_FAILURES.has(value.error_code) || ACCESS_FAILURES.has(value.code) || ACCESS_FAILURES.has(value.error?.code);
+}
+
+function withoutQuestionFields(value) {
+  const out = { ...value };
+  for (const field of QUESTION_FIELDS) delete out[field];
+  return out;
+}
+
+function mergeFallbackAnswer(inner, fallback) {
+  const base = withoutQuestionFields(inner);
+  const innerMeta = isObj(inner.metadata) ? inner.metadata : {};
+  const fbMeta = isObj(fallback?.metadata) ? fallback.metadata : {};
+  const products = Array.isArray(fallback?.products) ? fallback.products : [];
+  const degraded = fbMeta.primary_recall_degraded === true && products.length === 0;
+  const searchDecision = {
+    ...(isObj(innerMeta.search_decision) ? innerMeta.search_decision : {}),
+    ...(isObj(fbMeta.search_decision) ? fbMeta.search_decision : {}),
+    clarify_triggered: false,
+    final_decision: products.length > 0
+      ? "products_returned"
+      : (fbMeta.search_decision?.decision_lock_reason ? fbMeta.search_decision.final_decision : "no_match"),
+  };
+  const out = {
+    ...base,
+    status: degraded ? "error" : "success",
+    success: !degraded,
+    products,
+    ...(Array.isArray(base.results) ? { results: products } : {}),
+    total: Number.isFinite(Number(fallback?.total)) ? Number(fallback.total) : products.length,
+    page: Number.isFinite(Number(fallback?.page)) ? Number(fallback.page) : (Number(base.page) || 1),
+    page_size: products.length,
+    has_more: fallback?.has_more === true,
+    metadata: {
+      ...innerMeta,
+      ...(degraded ? { primary_recall_degraded: true, degraded_reason: fbMeta.degraded_reason || "db_error" } : {}),
+      ...(fbMeta.partial === true ? { partial: true } : {}),
+      search_decision: searchDecision,
+      name_search: {
+        ...(isObj(fbMeta.name_search) ? fbMeta.name_search : { engine: "catalog_name_search_v1" }),
+        mode: "empty_fallback",
+      },
+    },
+  };
+  if (products.length > 0) {
+    delete out.empty_reason;
+    delete out.error;
+    delete out.error_code;
+    delete out.retriable;
+  } else {
+    out.empty_reason = fallback?.empty_reason || (degraded ? "upstream_degraded" : "no_match");
+    if (innerMeta.failure_class === "beauty_mainline_empty" && !degraded) {
+      delete out.metadata.failure_class;
+    }
+  }
+  return out;
+}
+
+function degradedPrimaryAnswer(page = 1) {
+  return {
+    status: "error",
+    success: false,
+    products: [],
+    total: 0,
+    page: Number.isFinite(Number(page)) && Number(page) > 0 ? Math.trunc(Number(page)) : 1,
+    page_size: 0,
+    has_more: false,
+    empty_reason: "upstream_degraded",
+    metadata: {
+      primary_recall_degraded: true,
+      degraded_reason: "name_search_error",
+      name_search: { engine: "catalog_name_search_v1", mode: "primary", reason: "name_search_error" },
+    },
+  };
+}
+
+/**
+ * Wrap an MCP tool surface with default-off Step 4 name-search routing.
+ *
+ * @param {object} surface  MCP tool surface ({ tools, callTool, ... })
+ * @param {{ env?: object|(() => object), invokeContext?: () => object, isSynthetic?: () => boolean,
+ *           searchByName?: (params: object) => Promise<object>, log?: object }} [options]
+ */
+export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthetic, searchByName, log } = {}) {
+  if (!surface || typeof surface.callTool !== "function") {
+    throw new Error("partnerNameSearchSurface requires a surface with callTool");
+  }
+  const envOf = () => (typeof env === "function" ? env() : env) || process.env;
+  const runSearch = typeof searchByName === "function" ? searchByName : defaultSearchByNameLoader();
+  const warn = (fields, msg) => {
+    try { if (log && typeof log.warn === "function") log.warn(fields, msg); } catch { /* ignore */ }
+  };
+
+  const view = {};
+  const descriptors = Object.getOwnPropertyDescriptors(surface);
+  delete descriptors.callTool;
+  delete descriptors.tools;
+  Object.defineProperties(view, descriptors);
+  Object.defineProperty(view, "tools", {
+    enumerable: true,
+    get() { return surface.tools; },
+  });
+  Object.defineProperty(view, "callTool", {
+    enumerable: true,
+    value: async function callTool(toolName, toolArgs, ...rest) {
+      if (toolName !== SEARCH_TOOL) return surface.callTool(toolName, toolArgs, ...rest);
+      const mode = nameSearchModeFor({ env: envOf(), invokeContext, isSynthetic, warn });
+      if (mode === "off") return surface.callTool(toolName, toolArgs, ...rest);
+
+      const params = extractSearchParams(toolArgs);
+      if (mode === "primary") {
+        try {
+          const answer = await runSearch(params);
+          if (!isObj(answer)) return degradedPrimaryAnswer(params.page);
+          return {
+            ...answer,
+            metadata: {
+              ...(isObj(answer.metadata) ? answer.metadata : {}),
+              name_search: {
+                ...(isObj(answer.metadata?.name_search) ? answer.metadata.name_search : { engine: "catalog_name_search_v1" }),
+                mode: "primary",
+              },
+            },
+          };
+        } catch {
+          return degradedPrimaryAnswer(params.page);
+        }
+      }
+
+      // Step 4a: empty_fallback — only run name search when the inner search produced 0 products.
+      const inner = await surface.callTool(toolName, toolArgs, ...rest);
+      if (!isObj(inner) || !Array.isArray(inner.products) || inner.products.length > 0) return inner;
+      if (inner.shopify_catalog_results?.length > 0 || inner.affiliate_catalog_results?.length > 0) return inner;
+      if (isAccessFailure(inner)) return inner;
+      try {
+        const fallback = await runSearch(params);
+        if (!isObj(fallback)) return inner;
+        return mergeFallbackAnswer(inner, fallback);
+      } catch {
+        return inner;
+      }
+    },
+  });
+  return Object.freeze(view);
+}
