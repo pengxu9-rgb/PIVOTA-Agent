@@ -6358,7 +6358,7 @@ async function fetchGenericBrowseExternalSeedServingCandidates({
     for (const row of fetchedRows) {
       const groupValue = String(row?.ladder_match_value || '').trim().toLowerCase();
       const groupToolScope = String(row?.ladder_tool_scope || '').trim() || '*';
-      const groupKey = `${groupValue} ${groupToolScope}`;
+      const groupKey = `${groupValue}\u0000${groupToolScope}`;
       if (!groups.has(groupKey)) {
         groups.set(groupKey, { value: groupValue, toolScope: groupToolScope, rows: [] });
       }
