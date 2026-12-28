@@ -56,6 +56,12 @@ function request(query) {
   const head = split < 0 ? tokens : tokens.slice(0, split);
   if (!head.length || split === tokens.length - 1) return null;
   const required = tokens.filter(w => w !== "for" && w !== "with");
+  // Three or more unexplained terms can be a product name, even
+  // when the supplier omits its brand. Leave them to exact comparison.
+  // Count the head only. A "for" clause can hold a longer use case.
+  const descriptors = /^(?:long|lasting|waterproof|stainless|high|waist|low|rise|cast|iron|liquid|tinted|shimmer|ribbed|wireless|usb|throw|lightweight|oversized|organic|scented|whole|bean|miniature)$/;
+  const unclassified = head.filter(w => !descriptors.test(w) && !conflicts.some(axis => axis.terms.test(w)));
+  if (unclassified.length > 2) return null;
   // Shades and textures can follow a product noun, e.g. "blush rose".
   const noun = head.find(w => /^(?:concealers?|foundations?|blush(?:es)?|lipsticks?|eyeliners?|eyeshadows?)$/.test(w)) || head.at(-1);
   if (color.test(noun) || material.test(noun) || gender.test(noun)) return null;

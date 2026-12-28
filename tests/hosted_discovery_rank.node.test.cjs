@@ -164,3 +164,12 @@ test('unseen siblings can never provide a requested attribute or confer exact au
   coat.options[0].values = [{label:'Blue'}];
   assert.doesNotMatch((await search('red rain coat',[coat])).shopify_catalog_note,lead);
 });
+
+test('a longer name without a supplied brand still belongs to exact comparison', async () => {
+  const rows = [product(1, 'Loose powder'), product(2, 'Juniper Mineral Color Powder Compact')];
+  for (const query of ['Juniper Mineral Color Powder', 'juniper mineral color powder']) {
+    const answer = await search(query, rows);
+    assert.doesNotMatch(answer.shopify_catalog_note, lead);
+    assert.deepEqual(titles(answer), rows.map(p => p.title));
+  }
+});
