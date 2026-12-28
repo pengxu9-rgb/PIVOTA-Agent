@@ -248,6 +248,58 @@ test('a model in an exclusion or comparison cannot hide its alternatives or rewr
   }
 });
 
+test('a model in a refusal cannot erase an alternative, even if it is the only result', async () => {
+  for (const [model, alternative, queries] of [
+    ['Canon EOS R50', 'Nikon Mirrorless Camera', [
+      '相机 不考虑 Canon EOS R50', '相机 Canon EOS R50 不需要', '相机 Canon EOS R50 不考虑',
+      'カメラ Canon EOS R50 はいらない', 'カメラ Canon EOS R50 は不要',
+      '카메라 Canon EOS R50 원하지 않아요', '카메라 Canon EOS R50 안 사고 싶어요',
+      'Mirrorless camera anything except Canon EOS R50', 'Mirrorless camera excluding Canon EOS R50',
+    ]],
+    ['Sony WH-1000XM5', 'Bose Wireless Headphones', [
+      '헤드폰 Sony WH-1000XM5 원하지 않아요', '헤드폰 Sony WH-1000XM5 빼고',
+    ]],
+    ['Zenon AXC R20', 'Other camera', [
+      '不考慮Zenon AXC R20', 'Zenon AXC R20不需要', '相机不接受Zenon AXC R20',
+      'Zenon AXC R20はいらない', '要らないZenon AXC R20', 'Zenon AXC R20 필요하지않습니다',
+      '안 살래요 Zenon AXC R20', 'Zenon AXC R20 원하지 않음',
+      '相機 Zenon AXC R20 暫時保留', '카메라 Zenon AXC R20 고민 중',
+    ]],
+  ]) {
+    for (const query of queries) {
+      for (const rows of [[seed(alternative)], [seed(model), seed(alternative)]]) {
+        const primary = page(rows);
+        const snapshot = structuredClone(primary);
+        const { raw, out, log, calls } = await run({ query, primary });
+        assert.equal(raw.products, rows, query);
+        assert.equal(raw.results, rows, query);
+        assert.equal(raw.pagination, primary.pagination, query);
+        assert.equal(raw.metadata, primary.metadata, query);
+        assert.equal(raw.match_confidence, primary.match_confidence, query);
+        assert.equal(raw.reply, primary.reply, query);
+        assert.deepEqual(out.products, rows, query);
+        assert.ok(!log.some(e => e.own_left_out > 0), query);
+        assert.deepEqual(calls.map(c => c.query), [query], query);
+        assert.deepEqual(primary, snapshot, query);
+      }
+    }
+  }
+});
+
+test('a model at either edge of a product label still filters unrelated referrals', async () => {
+  const model = 'Zenon AXC R20';
+  for (const description of ['camera body', '相机机身', 'カメラ本体', '카메라 바디']) {
+    for (const query of [description + ' ' + model, model + ' ' + description]) {
+      const matching = seed('Camera', { model: 'R20' });
+      const primary = page([seed('Body lotion'), matching]);
+      const { out } = await run({ query, primary });
+      assert.deepEqual(out.products, [matching], query);
+      assert.equal((await run({ query, primary, config: { [guard]: undefined } })).raw.products,
+        primary.products, query);
+    }
+  }
+});
+
 test('keep both sides of a choice in both orders even when the reference model is missing', async () => {
   const model = 'Zenon AXC R20';
   const other = seed('Another mirrorless camera');
