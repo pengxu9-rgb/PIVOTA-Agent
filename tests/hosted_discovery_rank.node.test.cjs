@@ -405,3 +405,28 @@ test('a bundled mug lid needs capacity evidence on the same eligible option', as
   split.variants[1].options = [{name:'Size', label:'Large'}];
   await check(split, false);
 });
+
+test('independent option labels must support the sold item even without a with clause', async () => {
+  for (const [query, title, part] of [
+    ['coffee mug', 'Ceramic coffee mug 12 oz', 'Lid only'],
+    ['coffee mug', 'Ceramic coffee mug 12 oz', 'Gasket'],
+    ['coffee mug', 'Ceramic coffee mug', 'Lid only'],
+    ['minimalist watch', 'Minimalist watch with steel bracelet', 'Band'],
+    ['board game for adults', 'Board game for family and adults', 'Expansion only'],
+    ['board game for adults', 'Board game for family and adults', 'Expansion'],
+  ]) {
+    const seller = product(2, title);
+    const rows = [product(1, 'Other'), seller, product(3, query)];
+    const option = seller.variants[0];
+    const size = query === 'coffee mug' ? [{name:'Volume', label:'12 oz'}] : [];
+    option.options = size;
+    assert.equal(titles(await search(query, rows))[0], title);
+    option.title = part;
+    assert.equal(titles(await search(query, rows))[0], query, part);
+    option.title = title;
+    option.options = [...size, {name:'Style', label:part}];
+    assert.equal(titles(await search(query, rows))[0], query, part);
+  }
+  const mug = product(2, 'Ceramic coffee mug 12 oz', ['Mug only']);
+  assert.equal(titles(await search('coffee mug', [product(1, 'Other'), mug]))[0], mug.title);
+});

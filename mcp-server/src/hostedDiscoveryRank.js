@@ -168,6 +168,19 @@ function titleSupports(requested, title, primary = false, option) {
 
 // Only tokens from ONE displayed option may complement the title. A
 // contradictory value on a color/material axis outweighs the parent title.
+// A parent title with extra product details is weaker evidence than a
+// literal item name. An independent option must describe a whole item,
+// a simple attribute, a quantity or a measurement. Do not guess what an
+// unfamiliar option sells just because its parent is a plausible match.
+function describesItem(tokens, requested, title) {
+  const label = tokens.join(" ");
+  if (label === "default title") return true;
+  if (tokens.length === 1 && subject.same(requested.noun, tokens[0])) return true;
+  if (tokens.length && tokens.every(w => conflicts.some(axis => axis.terms.test(w)))) return true;
+  if (tokens.length === 1 && title.includes(tokens[0]) && /^(?:flecked|speckled|glazed)$/.test(label)) return true;
+  return /^\d{1,4}(?: \d{1,2})? ?(?:ml|fl oz|oz|g|kg|pcs?|pieces?|pack|count|players?|min|minutes?)?$/.test(label);
+}
+
 function supportsOption(requested, title, row, option, raw) {
   const { required } = requested;
   if (option.catalog_available !== true || option.catalog_list_price?.currency !== "USD" ||
@@ -178,15 +191,17 @@ function supportsOption(requested, title, row, option, raw) {
   if (option.title && !label.length) return false;
   // The adapter can repeat the entire product title on its sole option.
   // An independent option label still needs its own qualifier check.
-  const qualifier = option.title === row.title ? itemPhrase(requested, label, raw) : label;
-  // A bundle may also sell its lid or bracelet separately. Do not
-  // promote a parts option on the strength of the parent title.
+  const phrase = itemPhrase(requested, title, raw);
   const choices = (raw.options || []).map(field => words(field.label));
-  if (title.includes("with") && (subject.same(requested.noun, "mug") || subject.same(requested.noun, "watch"))) {
-    const parts = option.title === row.title ? choices : [label, ...choices];
-    if (parts.some(tokens => tokens.some(term => /^(?:only|lids?|straws?|bracelets?|straps?|clasps?|links?)$/.test(term)))) return false;
-  }
-  for (const value of [qualifier, ...choices]) {
+  if (option.title && option.title !== row.title) choices.push(label);
+  for (const value of choices) {
+    // An "only" restriction can exclude the parent even without "with".
+    // Keep an explicit whole-item option such as "Mug only".
+    if (value.includes("only")) {
+      if (value.length !== 2 || value[1] !== "only" || !subject.same(requested.noun, value[0])) return false;
+      continue;
+    }
+    if (phrase !== title && !describesItem(value, requested, title)) return false;
     if (excluded.test(value.join(" ")) ||
         !qualifierFits(requested.clause, value, value.findIndex(w => w === "for" || w === "with"))) return false;
   }
