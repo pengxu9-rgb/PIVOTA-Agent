@@ -585,9 +585,35 @@ a different seller, a catalog ID, a different rail, or another agent's credentia
 
 First-sight links take one unit. Preview is a price and availability check.
 Guest checkout and card acceptance remain conditional on the payment partner.
-A store need not publish UCP or ACP. Neither tool makes a protocol discovery
-call for this path. This version has no discovery endpoint, shared discovery
-secret, protocol census or merchant relay prerequisite.
+A store need not publish UCP or ACP. The gateway makes no separate discovery
+call. The backend can compare the exact item against a store's UCP catalog
+when its existing optional catalog check is enabled. The merchant keeps its
+checkout, payment provider and order handling.
+
+#### Optional compatibility evidence
+
+On a signed, one-unit guest preview with a selected variant, the gateway
+sends `X-Pivota-Checkout-Compatibility: v1` to the backend. The header
+requests evidence from the existing check. It adds no store request and
+enables no checkout or payment capability. Either service can roll back
+independently. An older backend can omit this field.
+
+`prepare_purchase` can return `checkout_compatibility` beside a verified
+live `selection`. Each value describes the selected product link only.
+
+| Field | How to read it |
+| --- | --- |
+| `native_evidence` | The store evidence used to verify the item. Values are `shopify`, `woocommerce`, `bigcommerce`, `structured`, `form` or `browser`. The last three describe a method and do not identify a platform. |
+| `ucp_catalog` | `match` means the exact item agreed on price, currency and availability. `conflict` means price or availability disagreed in the same currency. `unverified` means there was no conclusive comparison. |
+| `ucp_checkout` | `advertised` means the supported UCP profile declared a checkout capability. `unverified` leaves the capability unknown. Neither establishes the store will accept this order. |
+| `guest_checkout`, `payment` | Both remain `unverified` throughout preview. |
+
+Both UCP fields read `not_checked` when the comparison is off. Missing or
+inconclusive evidence leaves compatibility unknown. On conflict, explain
+the discrepancy and confirm the price from the verified selection with the
+buyer. Never substitute catalog values, change the payment route, infer
+buyer consent or send these fields to `start_purchase`. Only report a
+completed order after `get_order` confirms completion.
 
 Use a clean canonical product URL. The backend supports exact Shopify variants,
 simple WooCommerce products, single-SKU BigCommerce products and verified
