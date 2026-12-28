@@ -264,6 +264,9 @@ test('a model in a refusal cannot erase an alternative, even if it is the only r
       'Zenon AXC R20はいらない', '要らないZenon AXC R20', 'Zenon AXC R20 필요하지않습니다',
       '안 살래요 Zenon AXC R20', 'Zenon AXC R20 원하지 않음',
       '相機 Zenon AXC R20 暫時保留', '카메라 Zenon AXC R20 고민 중',
+      'camera Zenon AXC R20 undecided', 'カメラ Zenon AXC R20 検討中',
+      '相機 不 選 Zenon AXC R20', 'カメラ Zenon AXC R20 は要りません',
+      '카메라 Zenon AXC R20 안사고싶어요',
     ]],
   ]) {
     for (const query of queries) {
@@ -282,6 +285,33 @@ test('a model in a refusal cannot erase an alternative, even if it is the only r
         assert.deepEqual(calls.map(c => c.query), [query], query);
         assert.deepEqual(primary, snapshot, query);
       }
+    }
+  }
+});
+
+test('a model between modifiers and the product name can rule out unrelated referrals', async () => {
+  for (const [query, model] of [
+    ['new Canon EOS R50 camera body', 'R50'],
+    ['黑色 Canon EOS R50 机身', 'R50'],
+    ['ブラック Canon EOS R50 本体', 'R50'],
+    ['검은색 Canon EOS R50 바디', 'R50'],
+    ['black Sony WH-1000XM5 headphones', 'WH-1000XM5'],
+    ['不銹鋼 Zenon AXC R20 錶帶', 'R20'],
+  ]) {
+    const other = seed('Nikon mirrorless camera');
+    const match = seed('Black', { model });
+    for (const keep of [[], [match]]) {
+      const primary = page([other, ...keep]);
+      const snapshot = structuredClone(primary);
+      const { raw, out, calls, log } = await run({ query, primary });
+      assert.deepEqual(out.products, keep, query);
+      assert.equal(raw.results, raw.products, query);
+      assert.equal(out.has_good_match, false, query);
+      assert.equal(out.match_confidence, 0, query);
+      assert.equal(out.reply, undefined, query);
+      assert.equal(log[0].own_left_out, 1, query);
+      assert.deepEqual(calls.map(c => c.query), [query], query);
+      assert.deepEqual(primary, snapshot, query);
     }
   }
 });

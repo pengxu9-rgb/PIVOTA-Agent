@@ -28,11 +28,13 @@ function ambiguousContext(context) {
   if (/[还還]是|要[么麼]|どちら|どっち|どれ|それとも|중에서/u.test(joined) ||
       /(?:^|[a-z ])(?:か|이나|나|든지|든)|(?:か|나|든지|든)(?:[a-z ]|$)/u.test(prose)) return true;
   if (/[比似]|相同|同款|一样|一樣|替代|討厭|讨厌|嫌|同じ|ような|みたい|対して|비교|보다|비슷|유사|같은|싫|선호/u.test(joined)) return true;
-  // Negation can attach to a verb or cross a spacing boundary. Treat
-  // grammatical markers as uncertainty regardless of the product or verb.
-  return /除|以外|或|以及|不|非|[别別]|避|代替|之外/u.test(joined) ||
-    /抜き|なし|ない|ません|ではな|じゃな|でなく|を外|外して|ほか|または|もしくは|より|代わり/u.test(joined) ||
-    /제외|말고|빼|대신|아닌|아니|아님|않|외에|이외|없이|다른|피하|또는|혹은/u.test(joined) ||
+  // A buyer may defer the choice or reject a model in either order.
+  // Check the negative construction, since 不 alone can start a material
+  // name. Spacing around the verb can vary.
+  if (/\b(?:undecided|unsure|considering)\b/u.test(prose) || /保留|考[虑慮]中|検討中|고민중/u.test(joined)) return true;
+  return /除|以外|或|以及|不(?:要|想|含|是|考[虑慮]|需|[买買选選]|接受)|非|[别別]|避|代替|之外/u.test(joined) ||
+    /抜き|なし|ない|ません|[い要]らな|欲しくな|ではな|じゃな|でなく|を外|外して|ほか|または|もしくは|より|代わり/u.test(joined) ||
+    /제외|말고|빼|대신|아닌|아니|아님|않|안사고싶|외에|이외|없이|다른|피하|또는|혹은/u.test(joined) ||
     /(?:^|[a-z ])(?:안|못)(?:[a-z ]|$)/u.test(prose) ||
     /(?:^|[a-z ])(?:和|と|와|과)|(?:和|と|와|과)(?:[a-z ]|$)/u.test(prose);
 }
@@ -62,10 +64,6 @@ function modelEvidence(query) {
   // compatibility shorthand in a variant is not a fully named candidate.
   const identity = compound ? name[2] || name[1] : name[1] + " " + name[2];
   const hasLead = prefix.slice(0, -identity.length).trim().length > 0;
-  // Require the full name and code to anchor one edge of the request.
-  // An identifier embedded in a sentence can just be a reference, even
-  // when the only result is a different product and no listing names it.
-  if (hasLead && suffixText.trim()) return null;
   const parts = code.match(/[a-z]+|\d+/g);
   const model = new RegExp("(?:^|[^a-z0-9])" + parts.join("[ ._-]*") + "(?![0-9])");
   const suffix = parts.length === 4 && new RegExp("(?<![0-9])" + parts.slice(1).join("[ ._-]*") + "(?![0-9])");
