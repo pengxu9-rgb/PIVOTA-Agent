@@ -10,7 +10,7 @@ const {
   DEFAULT_FIXTURE_POLICY,
 } = require('./_utils/photoFixtureDefaults.cjs');
 
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
 const DEFAULT_OUT_DIR = 'reports';
 const DEFAULT_PHOTO_URL = DEFAULT_PASS_PHOTO_URL;
 const DEFAULT_LANG = 'EN';

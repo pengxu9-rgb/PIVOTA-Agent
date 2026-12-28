@@ -1602,13 +1602,13 @@ test('verification reasons survive prepare and start without echoing untrusted b
         if (key === 'create') assert.match(failure.recovery, /get_order/);
       }
     }
-    for (const verification_reason of ['constructor', 'unknown_detail', { secret: 'private' }, 'https://secret.example/']) {
+    for (const verification_reason of ['constructor', 'unknown_detail', 'store_access_denied', { secret: 'private' }, 'https://secret.example/']) {
       state[key] = [409, { error: reason, verification_reason }];
       const failure = await error(name, args);
       assert.equal(failure.detail.verification_reason, undefined);
       assert.equal(failure.detail.suggestion, undefined);
       assert.equal(failure.detail.next_actions, undefined);
-      assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor/);
+      assert.doesNotMatch(JSON.stringify(failure), /secret|private|unknown_detail|constructor|store_access_denied/);
     }
   }
 });
@@ -1970,6 +1970,29 @@ test('50 synthetic storefront selectors preserve exact URL and ID in hosted and 
   }
   assert.equal(state.calls.length, 200);
   assert.equal(state.reads, 0);
+});
+
+test('a store denial stops a product read without retrying or treating caller authorization as a store refusal', async t => {
+  const { state, call } = await fixture(t, { ...GUEST_ON, AGENPAZ_PRODUCT_READ_ENABLED: '1' }, policyIdentity);
+  const args = { product_url: pdp, variant_id: '54559724568649' };
+  const detail = { error: 'row_variant_unverified', verification_reason: 'store_access_denied', message: 'untrusted store text' };
+  const wrapped = { status: 'error', error: { code: 'CONFLICT', message: detail.error, details: detail }, detail };
+  for (const body of [detail, wrapped]) {
+    state.prepare = [409, body];
+    assert.deepEqual(await call('read_storefront_product', args), {
+      readable: false, can_start_purchase: false, checkout_readiness: 'not_checked', payment_readiness: 'not_checked',
+      reason: 'store_access_denied',
+      message: 'The store declined product verification. Look for the same item at another seller and verify its price and stock.',
+    });
+  }
+  state.prepare = [409, { ...wrapped, detail: { ...detail, verification_reason: 'store_timeout' } }];
+  const conflict = await call('read_storefront_product', args);
+  assert.equal(conflict.readable, false);
+  assert.equal(conflict.reason, undefined);
+  state.prepare = [403, detail];
+  await assert.rejects(call('read_storefront_product', args));
+  assert.equal(state.calls.length, 4);
+  assert.ok(state.calls.every(c => c.body.purpose === 'product_read'));
 });
 
 test('a seller refusal is explicit only on a product read and never echoes merchant text', async t => {

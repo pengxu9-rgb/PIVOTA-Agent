@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-const DEFAULT_BASE = process.env.BASE || process.env.AURORA_BASE || 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = process.env.BASE || process.env.AURORA_BASE || 'https://gateway.pivota.cc';
 const DEFAULT_CASES = Number.parseInt(process.env.CASES || process.env.MATRIX_CASES || '120', 10);
 const DEFAULT_CONCURRENCY = Number.parseInt(process.env.CONCURRENCY || '4', 10);
 const DEFAULT_TIMEOUT_MS = Number.parseInt(process.env.TIMEOUT_MS || '30000', 10);

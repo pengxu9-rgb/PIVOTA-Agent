@@ -16,7 +16,7 @@ const DEFAULT_AURORA_BASE_URL =
   process.env.AURORA_BASE_URL ||
   process.env.CELESTIAL_COMMERCE_PROMPT_SMOKE_BASE_URL ||
   process.env.COMMERCE_CORE_PROMPT_SMOKE_BASE_URL ||
-  'https://pivota-agent-production.up.railway.app';
+  'https://gateway.pivota.cc';
 const DEFAULT_CASES = path.join(
   __dirname,
   'fixtures',

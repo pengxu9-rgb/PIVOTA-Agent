@@ -97,7 +97,7 @@ const ASYM = /^(?:RS|PS|ES)\d{3}$|^EdDSA$/;
       MCP_OAUTH_ISSUERS_JSON: JSON.stringify([
         { iss: issuer, jwksUri: out.jwks_uri, algs: (out.jwks_algs && out.jwks_algs.filter((a) => ASYM.test(a))) || ['ES256', 'RS256'] },
       ]),
-      MCP_OAUTH_RESOURCE: expectedAud || 'https://pivota-agent-production.up.railway.app/mcp',
+      MCP_OAUTH_RESOURCE: expectedAud || 'https://commerce.mcp.pivota.cc/mcp',
     };
   }
 

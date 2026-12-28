@@ -52,7 +52,7 @@ on:
       backend_public_base_url:
         description: "Backend public base URL for version probing"
         required: false
-        default: "https://web-production-fedb.up.railway.app"
+        default: "https://api.pivota.cc"
       wait_for_commit:
         # Only has an effect here. After a hand deploy_gateway.sh run, leave this true to block
         # until the gateway actually serves this ref's commit before auditing it. Set it false to
@@ -275,12 +275,12 @@ jobs:
       # Gateway caller auth (#2038); absent -> header omitted, today's behaviour.
       AURORA_SURFACE_INTERNAL_KEY: ${{ secrets.AURORA_SURFACE_INTERNAL_KEY }}
       BASE_URL: ${{ inputs.base_url || vars.PIVOTA_AGENT_PUBLIC_BASE_URL || vars.AGENT_PUBLIC_BASE_URL || 'https://agent.pivota.cc' }}
-      BACKEND_PUBLIC_BASE_URL: ${{ inputs.backend_public_base_url || vars.PIVOTA_BACKEND_PUBLIC_BASE_URL || 'https://web-production-fedb.up.railway.app' }}
-      COMMERCE_CORE_PROD_SMOKE_BASE_URL: ${{ vars.PIVOTA_AGENT_PROD_INVOKE_BASE_URL || vars.COMMERCE_CORE_PROD_SMOKE_BASE_URL || 'https://pivota-agent-production.up.railway.app' }}
+      BACKEND_PUBLIC_BASE_URL: ${{ inputs.backend_public_base_url || vars.PIVOTA_BACKEND_PUBLIC_BASE_URL || 'https://api.pivota.cc' }}
+      COMMERCE_CORE_PROD_SMOKE_BASE_URL: ${{ vars.PIVOTA_AGENT_PROD_INVOKE_BASE_URL || vars.COMMERCE_CORE_PROD_SMOKE_BASE_URL || 'https://gateway.pivota.cc' }}
       COMMERCE_CORE_PROD_SMOKE_ENDPOINT: /agent/shop/v1/invoke
       COMMERCE_CORE_PROD_AUTH_TOKEN: ${{ secrets.COMMERCE_CORE_PROD_AUTH_TOKEN || secrets.PIVOTA_AGENT_PROD_AUTH_TOKEN || '' }}
       COMMERCE_CORE_PROD_AGENT_API_KEY: ${{ secrets.COMMERCE_CORE_PROD_AGENT_API_KEY || secrets.PIVOTA_AGENT_PROD_AGENT_API_KEY || '' }}
-      COMMERCE_CORE_PROMPT_SMOKE_BASE_URL: ${{ vars.PIVOTA_AGENT_PROD_INVOKE_BASE_URL || vars.COMMERCE_CORE_PROD_SMOKE_BASE_URL || 'https://pivota-agent-production.up.railway.app' }}
+      COMMERCE_CORE_PROMPT_SMOKE_BASE_URL: ${{ vars.PIVOTA_AGENT_PROD_INVOKE_BASE_URL || vars.COMMERCE_CORE_PROD_SMOKE_BASE_URL || 'https://gateway.pivota.cc' }}
       COMMERCE_CORE_PROMPT_SMOKE_ENDPOINT: /v1/chat
       COMMERCE_CORE_PROMPT_AUTH_TOKEN: ${{ secrets.COMMERCE_CORE_PROMPT_AUTH_TOKEN || secrets.COMMERCE_CORE_PROD_AUTH_TOKEN || secrets.PIVOTA_AGENT_PROD_AUTH_TOKEN || '' }}
       COMMERCE_CORE_PROMPT_AGENT_API_KEY: ${{ secrets.COMMERCE_CORE_PROMPT_AGENT_API_KEY || secrets.COMMERCE_CORE_PROD_AGENT_API_KEY || secrets.PIVOTA_AGENT_PROD_AGENT_API_KEY || '' }}

@@ -9,7 +9,7 @@
 // choose a colour or size (`?cid=...`). The caller's own link checks (purchaseLink.js) still run on the result.
 const { TRACKING_KEYS } = require('../selection/productUrl');
 const { linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
-const { NATIVE_ID, SHOPIFY_PATH, isStorefrontPath, isStorefrontSelection } = require('./storefrontProduct');
+const { NATIVE_ID, SHOPIFY_PATH, isStorefrontPath, isStorefrontSelection, isEncodedCatalogPath } = require('./storefrontProduct');
 
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const hostKey = host => host.replace(/^www\./, '');
@@ -124,4 +124,27 @@ function atMainHost(url, mainHost) {
   return { merchant_domain: hostKey(mainHost), product_url: `https://${mainHost}${page}` };
 }
 
-module.exports = { pastedProductLink, linkMessage, isTrackingKey, atMainHost };
+// A narrower parser for catalog observations only. Reuse the raw URL and host
+// checks above. No prefix, fragment, click tags, market overrides or ambiguous IDs.
+function pastedReadLink(raw, opts = {}) {
+  const link = pastedProductLink(raw, opts);
+  if (link.ok || link.reason !== 'link_unsupported_path') return link;
+  const parts = /^https:\/\/([^/?#]+)(\/products\/[A-Za-z0-9%-]+)(?:\?([^#]+))?$/.exec(raw);
+  if (!parts || !parts[2].includes('%')) return link;
+  const [, host, path, query] = parts;
+  if (!HOST.test(host)) return link;
+  let stated = null;
+  const seen = new Set();
+  for (const field of query ? query.split('&') : []) {
+    const match = /^(variant|_gsid|utm_source|utm_medium)=([A-Za-z0-9._~-]{1,512})$/.exec(field);
+    if (!match || seen.has(match[1])) return refuse('link_unknown_parameter');
+    seen.add(match[1]);
+    if (match[1] === 'variant') stated = match[2];
+  }
+  if (stated !== null && opts.variantId !== undefined && opts.variantId !== stated) return refuse('link_variant_conflict');
+  if (!isEncodedCatalogPath(path, stated ?? opts.variantId, opts.market)) return link;
+  return { ok: true, host, product_url: 'https://' + host + path, variant_id: stated,
+    moved: false, shopify_only: true, catalog_only: true };
+}
+
+module.exports = { pastedProductLink, pastedReadLink, linkMessage, isTrackingKey, atMainHost };

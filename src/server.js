@@ -152,6 +152,7 @@ const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./serv
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
 const searchOldPrice = require('./services/searchOldPrice');
+const lastPaidPrice = require('./services/lastPaidPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -165,6 +166,8 @@ const priceCacheHooks = require('./services/priceCache');
 // FIX_PLAN C-11: what the backend's order cancel answered (cancel_checkout_session, CHECKOUT_CANCEL_UPSTREAM_ENABLED).
 const checkoutCancelUpstream = require('./services/checkoutCancelUpstream');
 const kernelChargePendingReconcile = require('./services/kernelChargePendingReconcile');
+const beautySeedRecallMode = require('./services/beautySeedRecallMode');
+const backgroundJobLease = require('./services/backgroundJobLease');
 const {
   getExternalSeedImageCacheBootstrapStatus,
   scheduleExternalSeedImageCacheBootstrap,
@@ -24690,14 +24693,23 @@ async function searchBeautyExternalSeedProductsMainline({
       offerScope: primaryOfferScope,
     });
   const seedBudget = generalCatalogEnabled() && FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS;
-  const seedRead = seedBudget
-    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds) : readSeeds();
-  let creatorScopedRows, canonicalResult;
+  const runSeedRead = () => (seedBudget
+    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds)
+    : readSeeds());
+  const effectiveSeedRecallMode = beautySeedRecallMode.readBeautySeedRecallMode();
+  let creatorScopedRows, canonicalResult, seedSkipped = null;
   try {
-    [creatorScopedRows, canonicalResult] = await Promise.all([
-      seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
+    ({
+      creatorScopedRows,
+      canonicalResult,
+      seedElapsed,
+      seedSkipped,
+    } = await beautySeedRecallMode.executeBeautyPrimaryAndSeedRecall({
+      mode: effectiveSeedRecallMode,
       canonicalRowsPromise,
-    ]);
+      runSeedRead,
+      minCanonicalRows: safeLimit,
+    }));
   } catch (err) {
     checkpoint('reads_ms', { read_failures: 1 });
     throw err;
@@ -24710,6 +24722,9 @@ async function searchBeautyExternalSeedProductsMainline({
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
     seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
+    ...(effectiveSeedRecallMode !== beautySeedRecallMode.MODES.PARALLEL
+      ? { seed_recall_mode: effectiveSeedRecallMode, ...(seedSkipped ? { seed_skipped: seedSkipped } : {}) }
+      : {}),
   };
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
@@ -36307,7 +36322,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           if (profile?.isolated && req.body?.method === 'tools/call' && name === 'get_order') {
             execution = urlPilotDispatch.ownerLookup;
           } else if (pilotQuota && profile.isolated) {
-            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger);
+            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger, { toolName: name });
             if (isClientGone(req, res)) return res.end();
             if (execution.violation) {
               const failure = limitRejectionResponse(execution.violation, { rpcId: req.body.id ?? null, tier: 'partner' });
@@ -45126,6 +45141,24 @@ function seedAttributionMintMarket(search, _payload, metadata) {
   return typeof market === 'string' && market.trim() ? market.trim() : null;
 }
 
+function finalizeInvokeWithPriceHistory(body, ctx, req) {
+  const seedFinalize = process.env.DATABASE_URL
+    ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds })
+    : null;
+  if (!process.env.DATABASE_URL || !lastPaidPrice.shouldInspectInvokeSearchBody(body, ctx)) {
+    return seedFinalize;
+  }
+  const queryLastPaid = (sql, params, timeoutMs) =>
+    typeof dbModuleForLaneDeadlines.queryWithBudget === 'function'
+      ? dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs, stopOnServer: true })
+      : query(sql, params);
+  const attach = (targetBody) =>
+    lastPaidPrice.attachLastPaidPricesToSearchBody(targetBody, { req, queryFn: queryLastPaid });
+  return seedFinalize && typeof seedFinalize.then === 'function'
+    ? seedFinalize.then(attach)
+    : attach(body);
+}
+
 async function handleInvokeRequest(req, res, routeContext = {}) {
   INVOKE_NAMED_KIND_CONTEXT.enterWith(namedKindTime(req));
   const clientChannel = String(routeContext.client_channel || 'shop').trim().toLowerCase() || 'shop';
@@ -45154,8 +45187,7 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     {
       // D-06: on a search response, legacy seed rows no lane can open are dropped once the database says so.
       // With no database there is nothing to ask, so the response is sent synchronously as before.
-      finalize: (body, ctx) =>
-        process.env.DATABASE_URL ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds }) : null,
+      finalize: (body, ctx) => finalizeInvokeWithPriceHistory(body, ctx, req),
     },
   );
   const syntheticLogFieldsAtStart = syntheticInvokeLogFields(req);
@@ -58200,9 +58232,20 @@ if (require.main === module) {
             'CREATOR_CATALOG_AUTO_SYNC_INTERVAL_MINUTES exceeds ttl guardrail; clamping to safe interval',
           );
         }
+        const runLeasedCreatorCatalogAutoSync = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'creator_catalog_auto_sync',
+            intervalMs,
+            run: runCreatorCatalogAutoSync,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'Creator catalog auto sync tick failed');
+          });
         setTimeout(() => {
-          runCreatorCatalogAutoSync();
-          setInterval(runCreatorCatalogAutoSync, intervalMs);
+          runLeasedCreatorCatalogAutoSync();
+          setInterval(runLeasedCreatorCatalogAutoSync, intervalMs);
         }, initialDelayMs);
       }
 
@@ -58231,9 +58274,20 @@ if (require.main === module) {
       // newly onboarded seeds into depositable anchors. OFF by default (gated above);
       // initial delay then fixed interval, mirroring the auto-sync tick.
       if (PDP_IDENTITY_AUTO_RESOLVE_ENABLED) {
+        const runLeasedPdpIdentityAutoResolve = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'pdp_identity_auto_resolve',
+            intervalMs: PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS,
+            run: runPdpIdentityAutoResolve,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'pdp_identity_auto_resolve lease tick failed');
+          });
         setTimeout(() => {
-          runPdpIdentityAutoResolve();
-          setInterval(runPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
+          runLeasedPdpIdentityAutoResolve();
+          setInterval(runLeasedPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
         }, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
       }
 

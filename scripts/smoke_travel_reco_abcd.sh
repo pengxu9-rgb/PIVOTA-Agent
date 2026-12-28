@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_URL="${BASE_URL:-https://pivota-agent-production.up.railway.app}"
+BASE_URL="${BASE_URL:-https://gateway.pivota.cc}"
 
 # Attach X-Internal-Key to gateway requests (PIVOTA-Agent #2038). Sourced AFTER the base is set,
 # because the wrapper scopes the header to that host. No-op until AURORA_SURFACE_INTERNAL_KEY is set.

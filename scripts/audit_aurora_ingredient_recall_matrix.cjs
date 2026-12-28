@@ -26,7 +26,7 @@ if (nodePathCandidates.length) {
 
 const { __internal } = require('../src/auroraBff/routes');
 
-const DEFAULT_BASE_URL = process.env.AURORA_AUDIT_BASE_URL || 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE_URL = process.env.AURORA_AUDIT_BASE_URL || 'https://gateway.pivota.cc';
 const DEFAULT_LIMIT = 6;
 const DEFAULT_REQUEST_TIMEOUT_MS = Math.max(1000, Number.parseInt(process.env.AURORA_AUDIT_REQUEST_TIMEOUT_MS || '8000', 10) || 8000);
 const DEFAULT_OUTPUT_ROOT = path.join(process.cwd(), 'output', 'live-smoke');

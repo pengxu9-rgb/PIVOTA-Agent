@@ -36,7 +36,7 @@ const { GATEWAY_IDENTITY_HEADER, gatewayIdentityProvider, gatewayIdentityToken }
 const { guestBrowserGatewayEnabled, linkCurrencies } = require('../config/agenpazGuestBrowserGateway');
 const { isSandbox } = require('../config/platform');
 const compatibility = require('./checkoutCompatibility');
-const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId } = require('./storefrontProduct');
+const { NATIVE_ID, isStorefrontSelection, isReadablePath, isStorefrontId, isEncodedCatalogPath } = require('./storefrontProduct');
 const { LIMIT, readVerificationReason, readStoreCheckDelay } = require('./storefrontRefusal');
 const { promotionFields, productPromotionFields, cartCheckFields, CART_CHECK_HEADER, CART_CHECK_VERSION } = require('./agenpazPromotion');
 const { sanitizeFieldErrors } = require('../agenpas/shippingAddress');
@@ -176,8 +176,9 @@ function isStorefrontPurchaseLink(body, prepare) {
     || body.product_key !== undefined || body.magento_checkout !== undefined) return false;
   if (prepare && body.purpose === 'product_read') {
     const prefix = 'https://' + body.merchant_domain;
+    const path = body.product_url.slice(prefix.length);
     return body.quantity === 1 && Object.hasOwn(linkCurrencies, body.market_country)
-      && body.product_url.startsWith(prefix) && isReadablePath(body.product_url.slice(prefix.length))
+      && body.product_url.startsWith(prefix) && (isReadablePath(path) || isEncodedCatalogPath(path, body.variant_id, body.market_country))
       && (!Object.hasOwn(body, 'variant_id') || isStorefrontId(body.variant_id));
   }
   if (Object.hasOwn(body, 'variant_id') && !NATIVE_ID.test(body.variant_id)) {
@@ -448,7 +449,7 @@ function createAgentPurchaseCreateClient(deps = {}) {
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // Why the store's live read proved nothing (a fixed list of our own codes), for a link and a catalog item alike.
       if (reason === 'row_variant_unverified') {
-        const verification = readVerificationReason(parsed);
+        const verification = readVerificationReason(parsed, prepare && body.purpose === 'product_read');
         if (verification) refused.verification_reason = verification;
       }
       // The shop answered and named its own main address on the link's site (backend: shopify_link_evidence.py AtAnotherAddress).

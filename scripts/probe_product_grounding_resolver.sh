@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE="${BASE:-https://pivota-agent-production.up.railway.app}"
+BASE="${BASE:-https://gateway.pivota.cc}"
 LANG_CODE="${LANG_CODE:-en}"
 TIMEOUT_MS="${TIMEOUT_MS:-2200}"
 UPSTREAM_RETRIES="${UPSTREAM_RETRIES:-1}"
