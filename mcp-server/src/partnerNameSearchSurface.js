@@ -3,18 +3,22 @@
 //
 // Two default-empty allowlists, read per call from `env` (entries must match `agent_[0-9a-f]{8,64}`):
 //   - `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` (Step 4a): for unscoped queries only, calls the inner
-//     `search_catalog` first; ONLY when it returns a successful empty response (no locked decision,
-//     strict-empty verdict, withheld rows, error, or incomplete recall, and no third-party catalog rows),
-//     runs `searchCatalogByName` and clears any unlocked clarifying question on the resulting answer.
+//     `search_catalog` first; ONLY when it returns a clean, complete empty response admitted by
+//     `primaryAllowsSupplement(inner, { requireCompleteRead: true })` (no safety rules, search-quality
+//     or pivot contracts, warnings, clarifications, assumed markets, locked decisions, strict-empty
+//     verdicts, withheld rows, errors, nested 4xx/5xx statuses, incomplete recall, or third-party catalog rows),
+//     runs `searchCatalogByName`.
 //   - `NAME_SEARCH_PRIMARY_AGENT_IDS` (Step 4b): for unscoped queries only, answers `search_catalog`
 //     directly via `searchCatalogByName` without invoking the inner search. Takes precedence if listed in both.
 //
 // Scoped searches (e.g. `store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`,
-// or any unrecognised scope key) always stay on the wrapped surface in both modes.
+// natural-language budget constraints in `query`, or any unrecognised scope key) always stay on the wrapped
+// surface in both modes.
 // When both allowlists are empty (or the caller is unlisted / synthetic / calling another tool),
 // this wrapper returns the inner surface's response object untouched (100% pass-through).
 import buyerMarket from "../../src/services/buyerMarket.js";
-import discovery from "../../src/services/catalogDiscovery.js";
+import catalogIntent from "../../src/findProductsMulti/intent.js";
+import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
 import { AGENT_ID_RE, servedAgentIdOf } from "./globalCatalogServeDoor.js";
 
 export const NAME_SEARCH_EMPTY_FALLBACK_FLAG = "NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS";
@@ -31,7 +35,6 @@ const UNSCOPED_SEARCH_KEYS = new Set([
   "price_max",
   "in_stock_only",
 ]);
-const ALLOWED_FALLBACK_FINAL_DECISIONS = new Set(["empty", "no_candidates", "no_match", "clarify"]);
 const QUESTION_FIELDS = ["clarification", "follow_up_questions", "reply", "assistant_text", "assistant_message", "reason_codes"];
 const EMPTY = Object.freeze(new Set());
 
@@ -103,6 +106,13 @@ export function isUnscopedSearchArgs(toolArgs, env = process.env) {
   if (!Object.keys(toolArgs).every((k) => UNSCOPED_SEARCH_KEYS.has(k))) return false;
   if (typeof toolArgs.query !== "string" || !toolArgs.query.trim()) return false;
   if (/(?:^|\s)site:\S+|\bhttps?:\/\//i.test(toolArgs.query)) return false;
+  if (
+    catalogIntent.parseBudgetToPriceConstraint(toolArgs.query, {
+      requireMarker: catalogIntent.generalCatalogEnabled(),
+    })
+  ) {
+    return false;
+  }
   if (toolArgs.market !== undefined && (typeof toolArgs.market !== "string" || !toolArgs.market.trim())) return false;
   if (toolArgs.currency !== undefined) {
     const expectedCurrency = buyerMarket.resolveServingCurrency(toolArgs.market, env);
@@ -155,52 +165,30 @@ function extractSearchParams(toolArgs) {
 }
 
 /**
- * Fallback is restricted to a genuinely successful empty response. Never override locked decisions,
- * strict-empty verdicts, withheld rows, safety blocks, errors, failed/degraded statuses, or incomplete recall.
+ * Fallback is restricted to a genuinely clean, complete empty response admitted by the repository's
+ * canonical `primaryAllowsSupplement(inner, { requireCompleteRead: true })` check plus explicit
+ * withholding and nested HTTP status guards. Never override safety rules, search-quality or pivot
+ * contracts, non-info messages (warnings/errors), clarifications, assumed markets, locked decisions,
+ * strict-empty verdicts, withheld rows, errors, nested 4xx/5xx statuses, or incomplete recall.
  */
 export function canFallbackOnEmpty(inner) {
   if (!isObj(inner) || !Array.isArray(inner.products) || inner.products.length > 0) return false;
   if (Array.isArray(inner.results) && inner.results.length > 0) return false;
   if (inner.shopify_catalog_results?.length > 0 || inner.affiliate_catalog_results?.length > 0) return false;
-
-  if (
-    inner.success === false ||
-    inner.ok === false ||
-    inner.isError === true ||
-    inner.degraded === true ||
-    inner.partial === true ||
-    inner.incomplete === true
-  ) {
-    return false;
-  }
-  if (typeof inner.status === "string" && !["success", "ok"].includes(inner.status.trim().toLowerCase())) {
-    return false;
-  }
-  if (typeof inner.status === "number" && (inner.status < 200 || inner.status >= 300)) {
-    return false;
-  }
-  if (isObj(inner.ucp) && typeof inner.ucp.status === "string" && inner.ucp.status.trim().toLowerCase() !== "success") {
-    return false;
-  }
-  if (inner.empty_reason && inner.empty_reason !== "no_match") {
-    return false;
-  }
-  if (isObj(inner.safety)) {
-    if (Array.isArray(inner.safety.contraindications_blocked) && inner.safety.contraindications_blocked.length > 0) {
-      return false;
-    }
-    if (
-      typeof inner.safety.risk_level === "string" &&
-      !["info", "none", "low"].includes(inner.safety.risk_level.trim().toLowerCase())
-    ) {
-      return false;
-    }
-  }
+  if (inner.retriable === true || inner.degraded === true) return false;
+  if (inner.empty_reason && inner.empty_reason !== "no_match") return false;
+  if (!primaryAllowsSupplement(inner, { requireCompleteRead: true })) return false;
 
   const m = isObj(inner.metadata) ? inner.metadata : null;
-  if (m && discovery.seedStatus(m)) return false;
-
-  const containers = [inner, m, m?.route_health, m?.proxy_search_fallback, m?.search_decision, m?.discovery];
+  const containers = [
+    inner,
+    inner.data,
+    m,
+    m?.route_health,
+    m?.proxy_search_fallback,
+    m?.search_decision,
+    m?.discovery,
+  ];
   for (const f of containers) {
     if (!isObj(f)) continue;
     if (
@@ -214,49 +202,27 @@ export function canFallbackOnEmpty(inner) {
       f.incomplete === true ||
       f.degraded === true ||
       f.primary_recall_degraded === true ||
-      f.upstream_timeout === true ||
-      f.upstream_degraded === true ||
-      Boolean(f.upstream_error_code) ||
-      Boolean(f.degraded_reason) ||
-      Boolean(f.failure_class) ||
-      f.external_seed_incomplete === true ||
-      f.external_seed_query_timeout === true ||
-      Boolean(f.external_seed_skip_reason) ||
-      Boolean(f.external_seed_budget_reason) ||
-      f.external_seed_cache_status === "query_timeout"
-    ) {
-      return false;
-    }
-    if (
-      typeof f.status === "string" &&
-      ["error", "failed", "degraded", "partial", "incomplete"].includes(f.status.trim().toLowerCase())
-    ) {
-      return false;
-    }
-    for (const hs of [f.http_status, f.upstream_status]) {
-      if (hs !== undefined && hs !== null && hs !== "" && !(Number(hs) >= 200 && Number(hs) < 300)) {
-        return false;
-      }
-    }
-    if (
+      f.rows_withheld === true ||
+      f.serving_currency_guard?.dropped_count > 0 ||
+      f.contraindicated_product_filtered_count > 0 ||
       Boolean(f.decision_locked) ||
       Boolean(f.decision_lock_reason) ||
       Boolean(f.strict_empty) ||
       Boolean(f.strict_empty_triggered) ||
       Boolean(f.strict_empty_reason) ||
-      f.rows_withheld === true ||
-      f.serving_currency_guard?.dropped_count > 0 ||
-      f.contraindicated_product_filtered_count > 0 ||
-      f.low_quality_nonempty_detected === true
+      Boolean(f.search_quality_contract) ||
+      Boolean(f.semantic_contract) ||
+      f.upstream_timeout === true ||
+      f.upstream_degraded === true ||
+      Boolean(f.upstream_error_code)
     ) {
       return false;
     }
-    if (
-      typeof f.final_decision === "string" &&
-      f.final_decision.trim() &&
-      !ALLOWED_FALLBACK_FINAL_DECISIONS.has(f.final_decision.trim())
-    ) {
-      return false;
+    for (const st of [f.status, f.http_status, f.upstream_status, f.status_code, f.statusCode]) {
+      if (st !== undefined && st !== null && st !== "" && /^\s*\d{3}\s*$/.test(String(st))) {
+        const n = Number(st);
+        if (!(n >= 200 && n < 300)) return false;
+      }
     }
   }
   return true;

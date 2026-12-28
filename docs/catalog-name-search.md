@@ -39,10 +39,10 @@ Both flags accept comma-separated authenticated `agent_[0-9a-f]{8,64}` IDs and a
 
 | Env Flag | Step | Behavior when listed |
 |---|---|---|
-| `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` | 4a | For unscoped `search_catalog` calls only, runs the inner `search_catalog` first; only when it returns a **successful** empty response (no locked decision, strict-empty verdict, withheld rows, errors, failed/degraded status, incomplete recall, or third-party catalog items), calls `searchCatalogByName` and clears unlocked clarification fields. |
+| `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` | 4a | For unscoped `search_catalog` calls only, runs the inner `search_catalog` first; only when it returns a clean, complete empty response admitted by `primaryAllowsSupplement(inner, { requireCompleteRead: true })` (preserving safety rules, search-quality/pivot contracts, warnings, clarifications, assumed markets, locked decisions, strict-empty verdicts, withheld rows, errors, nested 4xx/5xx statuses, incomplete recall, and third-party catalog items), calls `searchCatalogByName`. |
 | `NAME_SEARCH_PRIMARY_AGENT_IDS` | 4b | For unscoped `search_catalog` calls only, answers `search_catalog` directly via `searchCatalogByName` without invoking the inner search (takes precedence over Step 4a if listed in both). |
 
-Scoped searches (`store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`, URL/`site:` restrictions, or any unrecognised scope key) always stay on the wrapped surface in both modes. When both flags are empty (default), `partnerNameSearchSurface` is a 100% pass-through returning the inner response object reference unchanged. The wrapper remains unmounted and default-off in this PR.
+Scoped searches (`store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`, natural-language price caps or URL/`site:` restrictions in `query`, or any unrecognised scope key) always stay on the wrapped surface in both modes. When both flags are empty (default), `partnerNameSearchSurface` is a 100% pass-through returning the inner response object reference unchanged. The wrapper remains unmounted and default-off in this PR.
 
 ## Post-Wave 1+2 Wiring Snippet
 

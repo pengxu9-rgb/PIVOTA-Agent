@@ -470,7 +470,7 @@ test('partnerNameSearchSurface passes through untouched when allowlists are empt
   assert.equal(warnings[0].fields.ignored, 2);
 });
 
-test('partnerNameSearchSurface empty_fallback fills empty pages and clears clarification without mutating inner', async () => {
+test('partnerNameSearchSurface empty_fallback fills eligible empty pages without mutating inner', async () => {
   const { partnerNameSearchSurface, resetNameSearchAllowlistsForTest } = await loadSurfaceModule();
   resetNameSearchAllowlistsForTest();
 
@@ -478,10 +478,8 @@ test('partnerNameSearchSurface empty_fallback fills empty pages and clears clari
     status: 'success',
     success: true,
     products: [],
-    clarification: { question: 'What kind?' },
-    reply: 'Could you tell me more?',
-    reason_codes: ['clarify_needed'],
-    metadata: { search_decision: { clarify_triggered: true } },
+    empty_reason: 'no_match',
+    metadata: { search_decision: { final_decision: 'no_match' } },
   };
   const nonEmptyInner = { status: 'success', products: [{ product_id: 'inner_1' }] };
   let searchCalls = 0;
@@ -533,26 +531,20 @@ test('partnerNameSearchSurface empty_fallback fills empty pages and clears clari
   assert.equal(kept, nonEmptyInner);
   assert.equal(searchCalls, 0);
 
-  // Empty inner with clarification gets filled and clarification is cleared.
+  // Clean ordinary empty inner gets filled without mutating inner.
   const filled = await wrapped.callTool('search_catalog', { query: 'repair shampoo', market: 'US' });
   assert.equal(searchCalls, 1);
   assert.equal(filled.status, 'success');
   assert.equal(filled.products[0].product_id, 'ns_1');
-  assert.equal(filled.clarification, undefined);
-  assert.equal(filled.reply, undefined);
-  assert.equal(filled.reason_codes, undefined);
-  assert.equal(filled.metadata.search_decision.clarify_triggered, false);
+  assert.equal(filled.empty_reason, undefined);
   assert.equal(filled.metadata.name_search.mode, 'empty_fallback');
-  // Inner object was not mutated.
-  assert.ok(emptyInner.clarification);
+  assert.equal(emptyInner.empty_reason, 'no_match');
+  assert.equal(emptyInner.products.length, 0);
 
-  // Still-empty fallback returns honest empty page with empty_reason and NO clarification.
+  // Still-empty fallback returns honest empty page with empty_reason.
   const honestEmpty = await wrapped.callTool('search_catalog', { query: 'still_empty', market: 'US' });
   assert.equal(honestEmpty.products.length, 0);
   assert.equal(honestEmpty.empty_reason, 'no_match');
-  assert.equal(honestEmpty.clarification, undefined);
-  assert.equal(honestEmpty.reply, undefined);
-  assert.equal(honestEmpty.metadata.failure_class, undefined);
   assert.equal(honestEmpty.metadata.search_decision.clarify_triggered, false);
 });
 
@@ -654,6 +646,7 @@ test('partnerNameSearchSurface leaves scoped searches on current surface in both
     ['UCP shops filter', { meta: {}, catalog: { query: 'camera', filters: { shops: ['one.example'] } } }],
     ['mismatched currency', { query: 'camera', market: 'US', currency: 'EUR' }],
     ['site operator in query', { query: 'camera site:one.example' }],
+    ['natural-language price cap in query', { query: 'camera under $50', market: 'US' }],
   ];
 
   for (const mode of ['EMPTY_FALLBACK', 'PRIMARY']) {
@@ -703,6 +696,18 @@ test('partnerNameSearchSurface empty_fallback preserves locked decisions, strict
     ['external seed incomplete', { metadata: { external_seed_incomplete: true } }, false],
     ['route_health seed timeout', { metadata: { route_health: { external_seed_query_timeout: true } } }, false],
     ['rows withheld', { empty_reason: 'filtered_out', metadata: { rows_withheld: true } }, false],
+    ['search quality contract applied', { metadata: { search_quality_contract_applied: true } }, false],
+    ['explicit safety rule applied', { safety: { risk_level: 'info', rules_applied: ['product_class_gate:avoid'], contraindications_blocked: [] } }, false],
+    ['pivot contract version', { metadata: { pivot_contract_version: 'pivot.agent.v1' } }, false],
+    ['warning message', { messages: [{ type: 'warning', content: 'Results withheld.' }] }, false],
+    ['numeric 403 inside route_health', { metadata: { route_health: { status: 403 } } }, false],
+    ['string 403 inside search_decision', { metadata: { search_decision: { status: '403' } } }, false],
+    ['numeric 503 inside proxy_search_fallback', { metadata: { proxy_search_fallback: { status: 503 } } }, false],
+    ['upstream 403 inside route_health', { metadata: { route_health: { upstream_status: 403 } } }, false],
+    ['nested data 503 status', { data: { status: 503 } }, false],
+    ['clarification present', { clarification: { question: 'Which brand?' } }, false],
+    ['assumed market flag', { market_assumed: true }, false],
+    ['info message control', { messages: [{ type: 'info', content: 'Note.' }] }, true],
     ['ordinary empty control', {}, true],
     ['ordinary empty with matched USD currency', {}, true, { market: 'US', currency: 'USD' }],
   ];
