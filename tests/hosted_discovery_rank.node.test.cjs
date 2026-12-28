@@ -173,3 +173,18 @@ test('a longer name without a supplied brand still belongs to exact comparison',
     assert.deepEqual(titles(answer), rows.map(p => p.title));
   }
 });
+
+test('an incomplete neighbor retains the warning and cannot provide a discovery suggestion', async () => {
+  const incomplete = product(1, 'White Sneakers');
+  incomplete.variant_count = 2;
+  const clean = product(2, 'Canvas Sneakers', ['White']);
+  const result = await search('white sneakers', [incomplete, clean]);
+  assert.match(result.shopify_catalog_note, /some Shopify data is incomplete/i);
+  assert.match(result.shopify_catalog_note, lead);
+  assert.match(result.shopify_catalog_note, /option coverage may be incomplete/i);
+  assert.deepEqual(titles(result), [clean.title, incomplete.title]);
+  assert.equal(result.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+  const noMatch = await search('white sneakers', [incomplete, product(3, 'Black Sneakers')]);
+  assert.doesNotMatch(noMatch.shopify_catalog_note, lead);
+  assert.match(noMatch.shopify_catalog_note, /some Shopify data is incomplete/i);
+});

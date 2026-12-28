@@ -80,13 +80,35 @@ describe.each(['true','false'])('beauty seed primary SQL contract, parallel=%s',
       expect(sql).toContain('ips_serving.serving_eligible = TRUE');
     }
   });
+  test('stored fields preserve all scope binds, filters and limits without a second JSON read',async()=>{
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    delete process.env.FPM_BEAUTY_SEED_STORED_FIELDS;
+    await run('concealer medium warm');
+    const original = calls;
+    calls = [];
+    process.env.FPM_BEAUTY_SEED_STORED_FIELDS = '1';
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    for(const {sql,params} of calls){
+      const old = original.find(c => c.params[1] === params[1]);
+      expect(params).toEqual(old.params);
+      expect(old.sql).not.toContain('beauty_recall_fields_v1');
+      expect(sql).not.toContain('seed_read.doc');
+      expect(sql).toContain('unnest((coalesce(beauty_recall_fields_v1,');
+      expect(sql).toContain('eps_beauty_recall_fields_v1(title, domain, seed_data)');
+      expect(sql).toContain('WHERE field.value LIKE ANY(ARRAY[$3');
+      expect(sql).toContain('ips_serving.serving_eligible = TRUE');
+      expect(sql.slice(sql.lastIndexOf('ORDER BY'))).toEqual(old.sql.slice(old.sql.lastIndexOf('ORDER BY')));
+    }
+  });
   test('the text optimization leaves category and brand-category queries alone',async()=>{
     process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    process.env.FPM_BEAUTY_SEED_STORED_FIELDS = '1';
     for (const q of ['gentle cleanser','MAC lipstick']) {
       calls = [];
       await run(q);
       expectOneQueryPerTool();
-      expect(calls.every(c => !c.sql.includes('seed_read.doc'))).toBe(true);
+      expect(calls.every(c => !c.sql.includes('seed_read.doc') && !c.sql.includes('beauty_recall_fields_v1'))).toBe(true);
     }
   });
   test('primary SQL timeout rejects rather than silently returning empty candidates',async()=>{

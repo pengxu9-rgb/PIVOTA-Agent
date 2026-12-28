@@ -18533,14 +18533,23 @@ async function queryBeautyExternalSeedRowsFast({
       // compare each field to the same list of bound patterns. Keep the
       // separate fields (search_text coalesces some of them), offer scope,
       // eligibility checks, limit and timeout unchanged.
-      const singleRead = process.env.FPM_BEAUTY_SEED_SINGLE_READ === '1';
+      const storedFields = process.env.FPM_BEAUTY_SEED_STORED_FIELDS === '1';
+      const singleRead = !storedFields && process.env.FPM_BEAUTY_SEED_SINGLE_READ === '1';
       const seedJson = singleRead ? 'seed_read.doc' : 'seed_data';
       const payloadJoin = singleRead
         ? " CROSS JOIN LATERAL (SELECT jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0) seed_read"
         : '';
       const patterns = safePatterns.map((_, index) => `$${index + 3}`);
-      const comparisons = singleRead ? [`ANY(ARRAY[${patterns.join(', ')}]::text[])`] : patterns;
-      const patternClauses = comparisons.map((bind) => {
+      const anyPattern = `ANY(ARRAY[${patterns.join(', ')}]::text[])`;
+      const comparisons = singleRead ? [anyPattern] : patterns;
+      // Migration 069 preserves each searchable field separately. Match a
+      // single element at a time, including the two token fields only in
+      // active-aware mode. NULL during backfill uses the same expression.
+      const patternClauses = storedFields ? [`EXISTS (
+        SELECT 1 FROM unnest((coalesce(beauty_recall_fields_v1,
+          eps_beauty_recall_fields_v1(title, domain, seed_data)))[1:${PIVOT_BEAUTY_ACTIVE_AWARE_RECALL_ENABLED ? 16 : 14}]) AS field(value)
+        WHERE field.value LIKE ${anyPattern}
+      )`] : comparisons.map((bind) => {
         return `(
           lower(coalesce(title, '')) LIKE ${bind}
           OR lower(coalesce(domain, '')) LIKE ${bind}
