@@ -82,7 +82,45 @@ function qualifierFits(clause, terms, split, primary = false) {
   return terms[split] === "for" && terms.length === split + 2 && /^[a-z]{3,}ing$/.test(terms[split + 1]);
 }
 
-function titleSupports({ required, noun, axes, clause }, title, primary = false) {
+// Only consume a complete, recognized suffix of the product being sold.
+// Retain the original title for attribute, conflict and option checks.
+function itemPhrase({ noun, clause, required }, title) {
+  const split = title.findIndex(w => w === "with" || w === "for");
+  const head = split < 0 ? title : title.slice(0, split);
+  const at = head.findLastIndex(w => subject.same(w, noun));
+  if (at < 0 || at === title.length - 1) return title;
+  const tail = title.slice(at + 1);
+  const suffix = tail.join(" ");
+  const item = title.slice(0, at + 1);
+  if (subject.same(noun, "lipstick") && tail.length === 2 && color.test(tail[0]) &&
+      required.includes(tail[0]) && /^(?:potion|dream|haze|glow|mist)$/.test(tail[1])) {
+    return [...item, tail[0]];
+  }
+  // A capacity followed by a surface finish still describes the vessel.
+  if (subject.same(noun, "mug") &&
+      /^[1-9]\d{0,3} ?(?:ml|oz|fl oz)(?: (?:flecked|speckled|glazed|matte|glossy))?$/.test(suffix)) return item;
+  if (subject.same(noun, "mask") && title[at - 1] === "sheet" &&
+      /^(?:exosomes?|collagen|ceramide|peptide|niacinamide|hyaluronic acid) for /.test(suffix)) {
+    return [...item, ...tail.slice(tail.indexOf("for"))];
+  }
+  if (clause) {
+    // A joint family/adult audience includes adults. Accept only explicit
+    // game metadata after it, never an arbitrary continuation or accessory.
+    if (subject.same(noun, "game") && title[at - 1] === "board" && clause.join(" ") === "for adults" &&
+        /^for (?:famil(?:y|ies) and adults|adults and famil(?:y|ies))(?: \d{1,2} \d{1,2} players? ages? (?:[1-9]|1[0-8])(?: [a-z]+ games)?)?$/.test(suffix)) {
+      return [...item, ...clause];
+    }
+    return title;
+  }
+  // Require "with" and a metal specification. "Watch bracelet" on
+  // its own names a part and must never qualify as a watch.
+  if (subject.same(noun, "watch") &&
+      /^with (?:(?:silver|gold|black|rose gold) )?(?:stainless steel|titanium|steel) bracelet$/.test(suffix)) return item;
+  return title;
+}
+
+function titleSupports(requested, title, primary = false) {
+  const { required, noun, axes, clause } = requested;
   const label = title.join(" ");
   if (axes.some(({ terms, asked }) => title.some(w => terms.test(w)) && !containsAll(asked, title))) return false;
   const extra = title.filter(w => !required.some(q => subject.same(q, w)));
@@ -101,9 +139,10 @@ function titleSupports({ required, noun, axes, clause }, title, primary = false)
   // A title may repeat the entire query as a modifier of a different
   // item. Require the requested noun to finish the item phrase. A trailing
   // option such as a color can follow it, but an unexplained noun cannot.
-  const split = title.findIndex(w => w === "for" || w === "with");
-  if (!qualifierFits(clause, title, split, primary)) return false;
-  const sold = split < 0 ? title : title.slice(0, split);
+  const phrase = itemPhrase(requested, title);
+  const split = phrase.findIndex(w => w === "for" || w === "with");
+  if (!qualifierFits(clause, phrase, split, primary)) return false;
+  const sold = split < 0 ? phrase : phrase.slice(0, split);
   if (!sold.length || subject.accessoryOnly(required, sold)) return false;
   let end = sold.length;
   while (end > 1 && !subject.same(noun, sold[end - 1]) &&
@@ -125,7 +164,10 @@ function supportsOption(requested, title, row, option, raw) {
       (row.matched_shopify_variant_id && row.matched_shopify_variant_id !== option.shopify_variant_id)) return false;
   const label = words(option.title);
   if (option.title && !label.length) return false;
-  for (const value of [label, ...(raw.options || []).map(field => words(field.label))]) {
+  // The adapter can repeat the entire product title on its sole option.
+  // An independent option label still needs its own qualifier check.
+  const qualifier = option.title === row.title ? itemPhrase(requested, label) : label;
+  for (const value of [qualifier, ...(raw.options || []).map(field => words(field.label))]) {
     if (excluded.test(value.join(" ")) ||
         !qualifierFits(requested.clause, value, value.findIndex(w => w === "for" || w === "with"))) return false;
   }

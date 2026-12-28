@@ -316,3 +316,47 @@ test('an incomplete neighbor retains the warning and cannot provide a discovery 
   assert.doesNotMatch(noMatch.shopify_catalog_note, lead);
   assert.match(noMatch.shopify_catalog_note, /some Shopify data is incomplete/i);
 });
+
+test('bounded product details can follow the noun without changing the requested item', async () => {
+  for (const [query, wrong, right] of [
+    ['long lasting liquid lipstick nude', 'Long lasting liquid lipstick nude swatch card', 'Long lasting liquid lipstick – Nude Potion'],
+    ['minimalist watch', 'Minimalist watch stainless steel bracelet', 'Minimalist dial watch with silver stainless steel bracelet'],
+    ['ceramic coffee mug', 'Ceramic coffee mug 200ml lid', 'Ceramic coffee mug 200ml (flecked)'],
+    ['sheet mask for dull skin', 'Sheet mask collagen for dry skin', 'Sheet mask exosome – for dull skin'],
+    ['board game for adults', 'Board game for kids', 'Party board game for family and adults | 2-6 players | age 12+ | Example Games'],
+    ['red lipstick', 'Red lipstick refills', 'Velvet lipstick Red Glow'],
+    ['coffee mug', 'Coffee mug 12oz filter', 'Coffee mug 12 oz speckled'],
+    ['watch', 'Watch with steel bracelet clasp', 'Analog watch with titanium bracelet'],
+    ['sheet mask for hydration', 'Sheet mask case for hydration', 'Sheet mask collagen for hydration'],
+    ['board game for adults', 'Board game for families', 'Board game for adults and families'],
+  ]) {
+    const rows = [product(1, wrong), product(2, right, [right])];
+    const response = await search(query, rows);
+    assert.deepEqual(titles(response), [right, wrong], query);
+    assert.match(response.shopify_catalog_note, lead);
+    assert.equal(response.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+    assert.deepEqual(titles(await search(query, rows, {flags: {[flag]: '0'}})), [wrong, right]);
+    assert.doesNotMatch((await search(query, rows, {primary:[{title:right}]})).shopify_catalog_note, lead);
+  }
+});
+
+test('unrequested products and conflicting qualifiers cannot borrow a recognized ending', async () => {
+  for (const [query, title, option = 'Default Title'] of [
+    ['minimalist watch', 'Minimalist watch with stainless steel bracelet links'],
+    ['minimalist watch', 'Minimalist watch with steel bracelet', 'For dolls'],
+    ['ceramic coffee mug', 'Ceramic coffee mug 12 oz speckled saucer'],
+    ['coffee mug', 'Coffee mug 12 oz for dolls'],
+    ['sheet mask for dull skin', 'Sheet mask exosome for dull skin applicator'],
+    ['sheet mask for dull skin', 'Sheet mask exosome for dry skin', 'For dull skin'],
+    ['red lipstick', 'Lipstick red glow', 'Blue'],
+    ['red lipstick', 'Red lipstick color chart'],
+    ['board game for adults', 'Board game for family and adults expansion'],
+    ['board game for adults', 'Board game for adults and families', 'For children'],
+    ['board game for adults', 'Board game for family and adults 2-6 players age 12+ score pads'],
+    ['board game for adults', 'Board game for family or adults'],
+  ]) {
+    const response = await search(query, [product(1, 'Other'), product(2, title, [option])]);
+    assert.doesNotMatch(response.shopify_catalog_note, lead, title);
+    assert.deepEqual(titles(response), ['Other', title]);
+  }
+});
