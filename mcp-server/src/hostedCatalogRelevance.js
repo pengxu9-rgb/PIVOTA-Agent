@@ -63,12 +63,16 @@ function hasCode(text, code) {
   });
 }
 
+export function deniesCompatibility(name) {
+  return /\b(?:not|no|non|without|except|excluding|incompatible)\b/u.test(name);
+}
+
 function conflict(words, name) {
   const title = terms(name);
   if (subject.accessoryOnly(words, title)) return true;
   if (title.some((w, i) => subject.accessory.test(w) && title[i-1] !== "with" &&
     !words.some(q => subject.same(w, q)))) return true;
-  if (/\b(?:not|no|non|without|except|excluding|incompatible)\b/u.test(name)) return true;
+  if (deniesCompatibility(name)) return true;
   if (title.some((w, i) => w === "free" && title[i+1] !== "shipping") && !words.includes("free")) return true;
   // The query may describe the target of an accessory rather than the item.
   const split = title.indexOf("for");

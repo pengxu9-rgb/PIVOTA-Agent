@@ -1,4 +1,5 @@
 import discovery from "../../src/services/catalogDiscovery.js";
+import { deniesCompatibility } from "./hostedCatalogRelevance.js";
 
 // Negative evidence for an explicit model search, never an assertion that
 // a listing is right, an option is available, or the catalog is exhausted.
@@ -122,8 +123,11 @@ function unsupportedSeed(row, evidence, acceptName = true) {
   // A short or mixed-script title can explicitly mention a model too.
   // Keep the listing, but never let another field turn a denied or
   // extended identifier in the title into evidence of a good match.
-  if (!acceptName && evidence.model.test(fold(row.title))) return !evidence.confirms(row.title, true);
-  if (!/[a-z]{3}/i.test(row.title) || /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title)) return false;
+  const mentions = !acceptName && evidence.model.test(fold(row.title));
+  if (!mentions && (!/[a-z]{3}/i.test(row.title) ||
+      /[^\p{sc=Latin}\p{M}\p{N}\p{P}\p{S}\s]/u.test(row.title))) return false;
+  let confirmed = mentions && evidence.confirms(row.title, true);
+  if (mentions && !confirmed) return true;
   // A truncated option list cannot exclude a model. Withhold only when
   // the parent names a different brand and all visible evidence is unrelated.
   const incomplete = row.variants_incomplete || row.offers_incomplete ||
@@ -132,21 +136,31 @@ function unsupportedSeed(row, evidence, acceptName = true) {
   if (incomplete && (!acceptName || typeof row.brand !== "string" || !/^[a-z][a-z .-]{2,48}$/i.test(row.brand))) return false;
   const allowName = acceptName && (incomplete || !evidence.series?.test(fold(row.title)));
   let visits = 512, chars = 32768;
-  function possible(value, depth, offer = false, keyName = "") {
+  // A positive model field cannot end the inspection. A later seller
+  // description or nested offer may contradict that very same identifier.
+  let denied = false;
+  function possible(value, depth, offer = false, keyName = "", compatibility = false) {
     if (--visits < 0 || depth > 6) return true;
-    if (typeof value === "string") return (chars -= value.length) < 0 ||
-      (acceptName ? evidence.supports(value, allowName) :
-        (keyName === "model" || keyName === "model_number") && evidence.confirms(value));
+    if (typeof value === "string") {
+      if ((chars -= value.length) < 0) return true;
+      if (acceptName) return evidence.supports(value, allowName);
+      const text = fold(value);
+      if (deniesCompatibility(text) && (compatibility || keyName === "title" || evidence.model.test(text))) denied = true;
+      if ((keyName === "model" || keyName === "model_number") && evidence.confirms(value)) confirmed = true;
+      return false;
+    }
+    if (compatibility && value === false) denied = true;
     if (!value || typeof value !== "object") return false;
     for (const key in value) {
       if (!Object.hasOwn(value, key) || key === "pivota" || (offer && depth === 1 && commercial.has(key))) continue;
-      if (possible(value[key], depth + 1, offer, key)) return true;
+      if (possible(value[key], depth + 1, offer, key, compatibility || key === "compatibility")) return true;
     }
     return false;
   }
   const details = row.attributes?.pivota;
-  return !possible(details?.compat, 0) && !possible(details?.visible_option_labels, 0) &&
-    !fields.some(field => possible(row[field], 0, field === "offers", field));
+  const kept = possible(details?.compat, 0, false, "", true) || possible(details?.visible_option_labels, 0) ||
+    fields.some(field => possible(row[field], 0, field === "offers", field, field === "compatibility"));
+  return acceptName ? !kept : denied || (!kept && !confirmed);
 }
 
 // Applied to the hosted response only, after the original primary has

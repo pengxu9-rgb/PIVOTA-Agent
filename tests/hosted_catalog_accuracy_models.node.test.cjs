@@ -404,6 +404,39 @@ test('a model mentioned in a denial or as a prefix preserves listings without a 
   }
 });
 
+test('contradictory seller evidence overrides exact title, model, or offer evidence on that row', async () => {
+  const description = 'Not compatible with Canon EOS R50';
+  const title = 'Canon EOS R50 camera body';
+  const conflicts = [
+    seed('Canon EOS R50 incompatible lens'),
+    seed(title, { description }),
+    seed('Camera', { model: 'R50', description }),
+    seed('Camera', { model: 'R50', offers: [{ description }] }),
+    seed(title, { compatibility: { supported: false } }),
+    seed(title, { variants: [{ model: 'R50', description }] }),
+    seed(title, { summary: 'Not for the R50' }),
+  ];
+  for (const query of [canon, title, 'Canon EOS R50 ミラーレスカメラ ボディのみ',
+    'Canon EOS R50 미러리스 카메라 바디 단품']) {
+    for (const row of conflicts) {
+      const primary = page([row]);
+      const cached = structuredClone(primary);
+      const { raw, out, calls } = await run({ query, primary });
+      assert.equal(raw.products, primary.products);
+      assert.equal(out.has_good_match, undefined, row.title);
+      assert.equal(out.match_confidence, undefined);
+      assert.equal(out.reply, undefined);
+      assert.match(out.note, /unconfirmed/i);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(primary, cached);
+    }
+    const positive = seed(title, { description: 'Canon EOS R50 with charger' });
+    const { raw } = await run({ query, primary: page([...conflicts, positive]) });
+    assert.equal(raw.has_good_match, true);
+    assert.equal(raw.match_confidence, 1);
+  }
+});
+
 test('retain model evidence, uncertain reads, and all existing hosted scope controls', async () => {
   const brand = seed('Camera body', { brand: 'Canon' });
   const primary = page([brand]);
