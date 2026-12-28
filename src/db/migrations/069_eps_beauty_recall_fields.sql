@@ -23,7 +23,20 @@ RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     lower(coalesce(doc#>>'{derived,recall,category}', '')),
     -- Only positions 15 and 16 require active-aware recall.
     lower(coalesce(doc#>>'{derived,recall,ingredient_tokens}', '')),
-    lower(coalesce(doc#>>'{derived,recall,alias_tokens}', ''))
+    lower(coalesce(doc#>>'{derived,recall,alias_tokens}', '')),
+    -- Outside both text slices. Match SEED_OWN_BRAND_SQL precedence.
+    coalesce(
+      nullif(trim(doc->>'brand_name'), ''),
+      nullif(trim(doc#>>'{snapshot,brand_name}'), ''),
+      nullif(trim(doc#>>'{snapshot,brand}'), ''),
+      nullif(trim(doc#>>'{snapshot,vendor_name}'), ''),
+      nullif(trim(doc#>>'{snapshot,vendor}'), ''),
+      nullif(trim(doc->>'brand'), ''),
+      nullif(trim(doc->>'vendor_name'), ''),
+      nullif(trim(doc->>'vendor'), ''),
+      nullif(trim(doc#>>'{derived,recall,brand_name}'), ''),
+      nullif(trim(doc#>>'{derived,recall,brand}'), ''),
+      '')
   ];
 $$;
 

@@ -4,6 +4,7 @@ if (process.env.GATEWAY_STORED_CATALOG_REHEARSAL != null) {
   require('dotenv').config();
   require('./config/storedCatalogRehearsal').assertStoredCatalogRehearsal();
 }
+const { brandIdentityBindKeys, normalizedBrandIdentitySql } = require('./services/canonicalSearchQualitySql');
 const { buildSeedSearchOfferScope, seedHasPriceCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./services/seedSearchOfferScope');
 const { classifyBeautyCoarseCandidate } = require('./shared/beautyRecoCoarseClassifier');
 const vertexGemini = require('./llm/vertexGemini');
@@ -18576,6 +18577,16 @@ async function queryBeautyExternalSeedRowsFast({
       const limitBind = `$${safePatterns.length + 3}`;
       const params = [mkt.value, tool, ...safePatterns, perScopeRowLimit];
       const scopedOfferWhere = buildSeedSearchOfferScope(seedScope, params);
+      const textMatch = patternClauses.join('\n          OR ');
+      // A brand lookup can read the large JSON document repeatedly even on
+      // rows that cannot match the text. CASE keeps the exact brand, stock
+      // and price checks mandatory, but only runs them for matching rows.
+      const gateOffer = storedFields && Boolean(seedScope.brand);
+      // Field 17 can only exclude candidates. A positive match still has
+      // to pass the original full maker comparison against the source.
+      const makerGate = gateOffer
+        ? `(beauty_recall_fields_v1[17] IS NULL OR ${normalizedBrandIdentitySql('beauty_recall_fields_v1[17]')} = ANY($${params.push(brandIdentityBindKeys(seedScope.brand))}::text[]))`
+        : '';
       const sql = `
         SELECT
           id,
@@ -18597,10 +18608,12 @@ async function queryBeautyExternalSeedRowsFast({
         FROM external_product_seeds${payloadJoin}
         WHERE status = 'active'
           ${attachedServingSeedFilterSql}
-          ${scopedOfferWhere}
+          ${gateOffer ? '' : scopedOfferWhere}
           AND ${mkt.sql}
           AND tool = $2
-          AND (${patternClauses.join('\n          OR ')})
+          AND (${gateOffer
+            ? `CASE WHEN ${makerGate} AND (${textMatch}) THEN (TRUE ${scopedOfferWhere}) ELSE FALSE END`
+            : textMatch})
 
         ORDER BY
           updated_at DESC NULLS LAST,

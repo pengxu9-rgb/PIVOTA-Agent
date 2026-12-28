@@ -67,12 +67,26 @@ const migration = fs.readFileSync(path.join(__dirname, '../../src/db/migrations/
     for (const term of ['niacinamide','alias']) expect(await matches(term)).toEqual(active?[2]:[]);
   });
 
+  test('the maker prefilter uses the same precedence as the authoritative comparison',async()=>{
+    const { SEED_OWN_BRAND_SQL } = require('../../src/services/seedSearchOfferScope');
+    for (const doc of [
+      {brand_name:'Top',brand:'Other',snapshot:{brand_name:'Snapshot'}},
+      {brand_name:' ',snapshot:{brand_name:'Snap',vendor:'Other'}},
+      {brand:'Other',snapshot:{brand:'Snap',vendor_name:'Vendor'}},
+      {vendor_name:'Vendor',vendor:'Other'}, {derived:{recall:{brand:'Derived'}}}, {},
+    ]) {
+      const {rows}=await client.query(`UPDATE external_product_seeds SET seed_data=$1 WHERE id=2
+        RETURNING beauty_recall_fields_v1[17] AS stored, ${SEED_OWN_BRAND_SQL} AS live`,[doc]);
+      expect(rows[0].stored).toEqual(rows[0].live);
+    }
+  });
+
   test('backfill and subsequent writes recompute even when a writer supplies stale fields',async()=>{
     const run=async text=>(await client.query(text+' RETURNING beauty_recall_fields_v1 AS fields')).rows[0].fields;
     expect(await run('UPDATE external_product_seeds SET beauty_recall_fields_v1 = NULL WHERE id=1'))
-      .toEqual(['old','example.test',...Array(14).fill('')]);
+      .toEqual(['old','example.test',...Array(15).fill('')]);
     const updated=await run(`UPDATE external_product_seeds SET title='New', domain=NULL,
       seed_data='{"vendor":"Revised"}', beauty_recall_fields_v1=ARRAY['stale'] WHERE id=1`);
-    expect(updated).toEqual(['new','','','revised',...Array(12).fill('')]);
+    expect(updated).toEqual(['new','','','revised',...Array(12).fill(''),'Revised']);
   });
 });

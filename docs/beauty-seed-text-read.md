@@ -12,7 +12,7 @@ Run `npx jest --runInBand --runTestsByPath tests/beauty_seed_primary_query_contr
 
 ## Stored fields for broad text searches
 
-`FPM_BEAUTY_SEED_STORED_FIELDS=1` takes precedence over the single-read switch on the generic text branch. Both switches default off. Category and brand-category queries stay unchanged. Each requested pattern must match within one field. The first fourteen fields always participate. Positions 15 and 16 carry ingredient and alias tokens only for active-aware recall. The general `search_text` document coalesces vendor, snapshot and product-type evidence and is unsuitable as a mandatory filter here.
+`FPM_BEAUTY_SEED_STORED_FIELDS=1` takes precedence over the single-read switch on the generic text branch. Both switches default off. Category and brand-category queries stay unchanged. Each requested pattern must match within one field. The first fourteen fields always participate. Positions 15 and 16 carry ingredient and alias tokens only for active-aware recall. Position 17 holds the own brand for early exclusion only. The original brand check must still accept the raw record. A missing projection cannot exclude a candidate. The general `search_text` document coalesces vendor, snapshot and product-type evidence and is unsuitable as a mandatory filter here.
 
 Migration 069 adds a nullable array and a trigger on insert and on updates of the source or projected columns. It leaves existing rows untouched. A null array is computed from the same expression within the original statement. This protects membership during a backfill but still incurs JSON reads, so enable only after backfill and checks. The query uses the existing market and tool indexes. No extra supplier request, scope, retry or timeout increase is needed. The tradeoffs are extra storage and trigger work on catalog writes.
 
@@ -31,7 +31,7 @@ SET beauty_recall_fields_v1 = NULL
 FROM batch WHERE batch.id = s.id;
 ```
 
-Verify that the trigger is enabled, that the function returns sixteen fields, and that both counts below are zero. The comparison reads the raw documents, so run it outside the serving path. An update of the array itself is included in the trigger so a stale value cannot override the projection.
+Verify that the trigger is enabled, that the function returns seventeen fields, and that both counts below are zero. The comparison reads the raw documents, so run it outside the serving path. An update of the array itself is included in the trigger so a stale value cannot override the projection.
 
 ```sql
 SELECT count(*) FILTER (WHERE beauty_recall_fields_v1 IS NULL) AS missing,
