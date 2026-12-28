@@ -78,7 +78,12 @@ export function observeRankOptions(row, visible, query, product, complete = fals
       const axis = typeof o?.name === "string" ? o.name.normalize("NFKC").trim() : "";
       const label = name(o?.label ?? o?.value);
       if (!label) return true;
-      const model = /\bmodel\b|모델|기종/iu.test(axis);
+      // A field identifier and its display label describe the same axis.
+      // Split snake case, camel case and acronym boundaries on the axis
+      // alone. Never rewrite the product, query or selected value.
+      const words = axis.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+      const model = /\bmodel\b|모델|기종/iu.test(words);
       const measure = !model && axis && (/^\d+(?:\.\d+)?(?:mm|cm|m|ml|l|g|kg|oz)$/.test(label) ||
         (/^(?:year|quantity)$/i.test(axis) && /^\d+$/.test(label)));
       if (measure) measurements.add(label);
