@@ -6,7 +6,7 @@ const path = require('node:path');
 function parseArgs(argv) {
   const out = {
     frontend: 'https://aurora.pivota.cc',
-    backend: 'https://pivota-agent-production.up.railway.app',
+    backend: 'https://gateway.pivota.cc',
     productUrl: '',
     out: 'artifacts/aurora_acceptance_report.md',
     lang: 'EN',

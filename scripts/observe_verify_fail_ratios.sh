@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE="${BASE:-https://pivota-agent-production.up.railway.app}"
+BASE="${BASE:-https://gateway.pivota.cc}"
 INTERVAL_SEC="${INTERVAL_SEC:-60}"
 DURATION_MIN="${DURATION_MIN:-30}"
 SAMPLES="${SAMPLES:-$(( (DURATION_MIN * 60 + INTERVAL_SEC - 1) / INTERVAL_SEC ))}"

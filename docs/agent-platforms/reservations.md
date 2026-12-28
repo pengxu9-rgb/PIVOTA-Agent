@@ -26,11 +26,26 @@ Watch 429 and 503 responses, admission latency, pool waiters and the private `ur
 * Only an authorized operator with that evidence may complete a stranded row using the procedure's `release` action. Bind the exact reservation ID, stored agent key and recorded limits. Require the matching receipt and `released` decision, then re-read the row or verify its eligible cleanup. A conflicting or missing receipt requires investigation. Never blanket-delete rows, clear counters on deploy or auto-expire active work.
 * Before changing limits, pause new work, drain every outstanding slot, let the last admitted minute elapse and align all serving revisions. Different caps on a recent or active row cause a refusal. An old revision could otherwise establish its previous limits again once those rows are gone. Keep a pilot paused across failover or restore if acknowledged state may be missing. Reconstruct outstanding work independently before reopening.
 
+## Crash recovery and opt-in read-only TTL (migration 068)
+
+[Gateway migration 068](../../src/db/migrations/068_gateway_url_pilot_reservation_recovery.sql) is strictly additive and leaves migration 067 and `public.gateway_url_pilot_reserve_v1` intact. It adds:
+
+* `operation_kind` (`'read_only'`, `'write'`, `'unknown'`, defaulting to `'unknown'` so every legacy 067 and `v1` row fails closed)
+* `released_reason` (`'completed'`, `'operator_recovered'`, `'read_ttl_expired'`, nullable for legacy rows)
+* `public.gateway_url_pilot_reserve_v2`, sharing the `v1` per-agent advisory lock space and preserving `read committed`, logged-table, non-RLS, `lock_timeout = '100ms'` and `synchronous_commit = on` checks
+
+Default behavior is unchanged while `MCP_URL_PILOT_READ_LEASE_TTL_SECONDS` is unset or empty: reservations still call `gateway_url_pilot_reserve_v1` and open rows never expire.
+
+After migration 068 is verified applied and approved separately:
+
+* **Opt-in read-only stale-lease expiry**: Setting `MCP_URL_PILOT_READ_LEASE_TTL_SECONDS` to a canonical base-10 integer string in `600..86400` (at least 2x the gateway's 300 s Cloud Run HTTP request timeout, matching `inflightMaxAgeMs`) switches admission to `gateway_url_pilot_reserve_v2`. Invalid values fail closed (`503` + `url_pilot_reservation_fault` with `stage: 'invalid_read_ttl'`). Only `operation_kind = 'read_only'` rows (`read_storefront_product` and `prepare_purchase`) older than the TTL may be marked `released_reason = 'read_ttl_expired'`, and only after checking for `limits_changed` first. `write` (`start_purchase`) and `unknown` rows (including all `v1`/067 rows) are **never** auto-expired. Expired rows emit `url_pilot_reservation_expired` with only the random `reservation_id` and remain in the ledger for 24 hours before eligible bounded cleanup.
+* **Operator inspection and recovery**: `createUrlPilotReservations()` exposes `inspectStale({ staleAfterSeconds, limit })` (read-only list of open rows older than `600..86400` seconds), `sweepReadExpired({ agentKey, staleAfterSeconds })` (expires only stale `read_only` rows for one agent key, returning and logging `expiredIds`), and `operatorRelease({ reservationId, agentKey, rpm, concurrency, evidenceConfirmed: true })` (binds the exact reservation ID, 32-byte agent key and recorded limits, requires explicit evidence confirmation, marks `released_reason = 'operator_recovered'`, and emits `url_pilot_reservation_recovered`). Audit rows marked `'read_ttl_expired'` or `'operator_recovered'` are retained for 24 hours before eligible cleanup; normal `'completed'` rows remain eligible after the 60-second minute window.
+
 ## Reproduction
 
-Use a disposable local PostgreSQL 17 instance and a local-only `CANONICAL_MAINLINE_TEST_DATABASE_URL`. The integration suite creates and drops a private schema. It exercises twenty independent gateway pools, cap conflicts, lost acknowledgements, restarts, pool exhaustion, lock contention, recovery and an unavailable ledger. Report the local cold and warm samples separately from production measurements.
+Use a disposable local PostgreSQL 17 instance and a local-only `CANONICAL_MAINLINE_TEST_DATABASE_URL`. The integration suite creates and drops a private schema. It exercises twenty independent gateway pools, cap conflicts, lost acknowledgements, restarts, pool exhaustion, lock contention, recovery, opt-in read-only TTL expiry (migration 068) and an unavailable ledger. Report the local cold and warm samples separately from production measurements.
 
 ```sh
-node --test tests/url_pilot_reservations.node.test.cjs
+node --test tests/url_pilot_reservations.node.test.cjs tests/url_pilot_reservations_recovery.node.test.cjs
 node_modules/.bin/jest --runInBand --runTestsByPath tests/integration/url_pilot_reservations_postgres.test.js
 ```

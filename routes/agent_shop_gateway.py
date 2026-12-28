@@ -34,7 +34,7 @@ from services.similarity_service import (
 from services.similarity_config import get_similarity_scoring_weights
 from models.standard_product import StandardProduct, ProductStatus
 
-AGENT_API_BASE = os.getenv("AGENT_API_BASE", "https://web-production-fedb.up.railway.app").rstrip("/")
+AGENT_API_BASE = os.getenv("AGENT_API_BASE", "https://api.pivota.cc").rstrip("/")
 SHOP_MAINLINE_INVOKE_BASE = os.getenv(
     "SHOP_MAINLINE_INVOKE_BASE",
     os.getenv("PIVOTA_MAINLINE_INVOKE_BASE", "https://gateway.pivota.cc"),

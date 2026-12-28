@@ -3,7 +3,7 @@ set -euo pipefail
 
 RAIL_MODE="${RAIL_MODE:-authoritative_commerce}"
 DEFAULT_PUBLIC_BASE_URL="${DEFAULT_PUBLIC_BASE_URL:-https://agent.pivota.cc}"
-DEFAULT_INVOKE_BASE_URL="${DEFAULT_INVOKE_BASE_URL:-https://pivota-agent-production.up.railway.app}"
+DEFAULT_INVOKE_BASE_URL="${DEFAULT_INVOKE_BASE_URL:-https://gateway.pivota.cc}"
 BASE_URL="${BASE_URL:-}"
 INVOKE_BASE_URL="${INVOKE_BASE_URL:-${COMMERCE_CORE_PROD_SMOKE_BASE_URL:-${DEFAULT_INVOKE_BASE_URL}}}"
 TARGET_COMMIT="${TARGET_COMMIT:-$(git rev-parse --short=12 HEAD)}"

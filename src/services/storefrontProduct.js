@@ -55,4 +55,19 @@ function isReadablePath(path) {
     || (typeof path === 'string' && path.length <= 200 && /^\/products\/[a-z0-9_-]+\/?$/.test(path) && isStorefrontPath(plainNames(path)));
 }
 
-module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage, isReadablePath };
+// Only an identifier for an exact US Shopify catalog lookup. Never a fetchable page,
+// purchase selector, alias or redirect. Only Han characters may be escaped. The
+// ASCII projection reuses our length and action checks without changing the URL.
+function isEncodedCatalogPath(path, variant, market) {
+  if (market !== 'US' || typeof variant !== 'string' || !NATIVE_ID.test(variant)
+      || typeof path !== 'string' || !/^\/products\/[A-Za-z0-9%-]{1,512}$/.test(path)) return false;
+  const handle = path.slice('/products/'.length);
+  let decoded;
+  try { decoded = decodeURIComponent(handle); } catch { return false; }
+  return /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(decoded)
+    && /^[a-zA-Z0-9\u3400-\u4dbf\u4e00-\u9fff-]+$/u.test(decoded)
+    && encodeURIComponent(decoded) === handle
+    && isStorefrontPath('/products/' + decoded.replace(/[\u3400-\u4dbf\u4e00-\u9fff]/gu, 'x'));
+}
+
+module.exports = { STOREFRONT_ID, NATIVE_ID, SHOPIFY_PATH, RESERVED, isStorefrontId, isStorefrontPath, isStorefrontSelection, isSharedProductPage, isReadablePath, isEncodedCatalogPath };

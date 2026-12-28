@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://pivota-agent-production.up.railway.app').replace(/\/+$/, '');
+const BASE_URL = String(process.env.AURORA_BASE_URL || 'https://gateway.pivota.cc').replace(/\/+$/, '');
 const LANG = String(process.env.AURORA_LANG || 'EN').toUpperCase() === 'CN' ? 'CN' : 'EN';
 const DEBUG = !['0', 'false', 'off', 'no'].includes(String(process.env.AURORA_DEBUG || '1').trim().toLowerCase());
 const REPORT_DIR = String(process.env.AURORA_REPORT_DIR || path.join(process.cwd(), 'reports'));

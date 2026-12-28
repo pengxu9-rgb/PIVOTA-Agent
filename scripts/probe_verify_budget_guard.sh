@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/_utils/photo_fixture_defaults.sh
 source "${SCRIPT_DIR}/_utils/photo_fixture_defaults.sh"
 
-BASE="${BASE:-https://pivota-agent-production.up.railway.app}"
+BASE="${BASE:-https://gateway.pivota.cc}"
 LANG_HEADER="${LANG_HEADER:-EN}"
 CALLS="${CALLS:-3}"
 WAIT_AFTER_SEC="${WAIT_AFTER_SEC:-12}"

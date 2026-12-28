@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/_utils/photo_fixture_defaults.sh
 source "${SCRIPT_DIR}/_utils/photo_fixture_defaults.sh"
 
-BASE="${BASE:-https://pivota-agent-production.up.railway.app}"
+BASE="${BASE:-https://gateway.pivota.cc}"
 
 # Attach X-Internal-Key to gateway requests (PIVOTA-Agent #2038). Sourced AFTER BASE is set, because
 # the wrapper scopes the header to that host. No-op until AURORA_SURFACE_INTERNAL_KEY is present.

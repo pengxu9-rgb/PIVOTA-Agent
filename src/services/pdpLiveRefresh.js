@@ -425,6 +425,7 @@ function createPdpLiveRefresh(deps = {}) {
         isCardOffer: isCardOfferFor(claims.lid),
         presentationFields,
         now,
+        oldPriceMode: 'off',
       });
       if (!out) return respond('no_answer', reasonOfRead(result && result.read));
 

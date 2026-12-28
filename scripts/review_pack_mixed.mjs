@@ -27,7 +27,7 @@ const { buildPhotoModulesCard } = require('../src/auroraBff/photoModulesV1');
 const { ensureModulesForPayload, PRED_MODULES_MISSING_REASON_DETAILS } = require('./eval_circle_local_fallback.cjs');
 
 const HOME_DIR = process.env.HOME || '';
-const DEFAULT_BASE = 'https://pivota-agent-production.up.railway.app';
+const DEFAULT_BASE = 'https://gateway.pivota.cc';
 const DEFAULT_REPORT_DIR = 'reports';
 const DEFAULT_CACHE_DIR = path.join('datasets_cache', 'external');
 const DEFAULT_EVAL_TIMEOUT_MS = 30000;

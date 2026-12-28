@@ -8,7 +8,7 @@ on:
       base_url:
         description: "Aurora BFF base URL"
         required: false
-        default: "https://pivota-agent-production.up.railway.app"
+        default: "https://gateway.pivota.cc"
 
 concurrency:
   group: chat-followup-canary
@@ -18,7 +18,7 @@ jobs:
   canary:
     runs-on: ubuntu-latest
     env:
-      BASE_URL: ${{ inputs.base_url || vars.AURORA_BFF_BASE_URL || 'https://pivota-agent-production.up.railway.app' }}
+      BASE_URL: ${{ inputs.base_url || vars.AURORA_BFF_BASE_URL || 'https://gateway.pivota.cc' }}
       # Gateway caller auth (#2038). Absent -> the header is simply omitted, which is today's behaviour.
       AURORA_SURFACE_INTERNAL_KEY: ${{ secrets.AURORA_SURFACE_INTERNAL_KEY }}
     steps:
