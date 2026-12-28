@@ -152,6 +152,7 @@ const { catalogDenial, catalogErrorCode, rejectCatalogAccess } = require('./serv
 const { overlayLiveMerchantSearchPrices, searchTopKSettings } = require('./services/liveMerchantSearchPrice');
 const { overdueReadEnabled, readOverdueRows, isOverdue } = require('./services/searchOverdueRead');
 const searchOldPrice = require('./services/searchOldPrice');
+const lastPaidPrice = require('./services/lastPaidPrice');
 // Cafe24 Global Catalog, search-only and shadow-only (CAFE24_CATALOG_SEARCH, default off): counts, never served.
 const cafe24GlobalCatalog = require('./services/cafe24GlobalCatalog');
 // Recommendation price tiers on list rows (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off).
@@ -45168,8 +45169,23 @@ async function handleInvokeRequest(req, res, routeContext = {}) {
     {
       // D-06: on a search response, legacy seed rows no lane can open are dropped once the database says so.
       // With no database there is nothing to ask, so the response is sent synchronously as before.
-      finalize: (body, ctx) =>
-        process.env.DATABASE_URL ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds }) : null,
+      finalize: (body, ctx) => {
+        const seedFinalize = process.env.DATABASE_URL
+          ? finalizeInvokeSearchBody(body, ctx, { noActiveSeeds: legacySeedNoActiveSeeds })
+          : null;
+        if (!process.env.DATABASE_URL || !lastPaidPrice.shouldInspectInvokeSearchBody(body, ctx)) {
+          return seedFinalize;
+        }
+        const queryLastPaid = (sql, params, timeoutMs) =>
+          typeof dbModuleForLaneDeadlines.queryWithBudget === 'function'
+            ? dbModuleForLaneDeadlines.queryWithBudget(sql, params, { timeoutMs, stopOnServer: true })
+            : query(sql, params);
+        const attach = (targetBody) =>
+          lastPaidPrice.attachLastPaidPricesToSearchBody(targetBody, { req, queryFn: queryLastPaid });
+        return seedFinalize && typeof seedFinalize.then === 'function'
+          ? seedFinalize.then(attach)
+          : attach(body);
+      },
     },
   );
   const syntheticLogFieldsAtStart = syntheticInvokeLogFields(req);
