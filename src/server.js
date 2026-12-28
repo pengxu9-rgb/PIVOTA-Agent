@@ -36307,7 +36307,7 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
           if (profile?.isolated && req.body?.method === 'tools/call' && name === 'get_order') {
             execution = urlPilotDispatch.ownerLookup;
           } else if (pilotQuota && profile.isolated) {
-            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger);
+            execution = await urlPilotDispatch.acquire(profile.atomicQuota, logger, { toolName: name });
             if (isClientGone(req, res)) return res.end();
             if (execution.violation) {
               const failure = limitRejectionResponse(execution.violation, { rpcId: req.body.id ?? null, tier: 'partner' });
