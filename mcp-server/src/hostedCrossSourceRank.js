@@ -17,15 +17,18 @@ function name(value) {
 
 function held(row) {
   if (!row || live.searchCardHeld(row)) return true;
-  const trust = row.commerce_verification, read = row.live_read;
+  const trust = row.commerce_verification;
   if (trust?.required || trust?.price_trusted === false || trust?.availability_trusted === false ||
-      row.current_own_offer_status === "unavailable" || (read?.status != null && read.status !== "verified") ||
+      row.current_own_offer_status === "unavailable" ||
       row.suppressed_at || row.suppression_reason || row.excluded_by_admission_id || row.serving_eligible === false) return true;
-  // A failed or unfamiliar read cannot support a lead. A verified read
-  // can still report negative stock for the exact option.
-  if (read && stockConflict({ in_stock: read.in_stock, available: read.available,
-    availability: read.availability, inventory: read.inventory })) return true;
-  return stockConflict(row);
+  try {
+    const read = row.live_read;
+    if ((read !== undefined || Object.hasOwn(row, "live_read")) && stockConflict(read, { liveRead: true })) return true;
+    return stockConflict(row);
+  } catch {
+    // Unreadable inventory cannot support a lead.
+    return true;
+  }
 }
 
 // A variant label may disprove a complete title. It never supplies missing
