@@ -1,5 +1,6 @@
 'use strict';
 
+const { measuring } = require('../config/measurementWindow');
 const { recordAuroraRecoAnswerPath } = require('../auroraBff/visionMetrics');
 const { recommendationIdentityConflict } = require('../shared/recoProductIdentity');
 const { readIngredientExclusions, assessIngredientExclusions } = require('./recommendIngredientExclusions');
@@ -19,6 +20,7 @@ function recoOldPriceMode(env = process.env) {
   // PARTNER SANDBOX: copied catalog prices are fresh there (src/config/sandbox.js), so none is old.
   // eslint-disable-next-line global-require
   if (require('../config/sandbox').copiedPricesAreFresh(env)) return 'off';
+  if (measuring('recommendation-prices', env)) return 'shadow';
   const value = String((env && env[RECO_OLD_PRICE_FLAG]) ?? '').trim().toLowerCase();
   return value === 'shadow' || value === 'on' ? value : 'off';
 }
@@ -1443,7 +1445,13 @@ function makeRecommendProducts(deps = {}) {
         else counts.unchecked += 1;
         counts.lose_price += 1;
       }
-      logger?.info?.({ event: 'recommend_old_price', mode: logMode, ...counts }, 'recommend_old_price');
+      const emit = () => logger?.info?.({ event: 'recommend_old_price', mode: logMode, ...counts }, 'recommend_old_price');
+      if (logMode === 'shadow') {
+        // Optional telemetry cannot fail an otherwise valid recommendation.
+        try { Promise.resolve(emit()).catch(() => {}); } catch { /* logger unavailable */ }
+      } else {
+        emit();
+      }
     }
     // OUTCOME-GRAPH JOIN KEYS. Everything the card rail needs to measure — did the agent complete,
     // at what actual total, and if not then why — has to join back to the specific recommendation it

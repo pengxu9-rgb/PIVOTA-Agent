@@ -79,6 +79,7 @@
 // reason code, counts and a latency, and for a search with limits the NAMES of the inputs that narrow it
 // (`narrowed_by`). Never the query, a title, a URL, a host, an id or a price.
 
+import measurementWindow from "../../src/config/measurementWindow.js";
 import malay from "../../src/services/sgMalayQuery.js";
 import { commonParent, confirmsOption, incompleteCatalog, incompleteCatalogCounts, observedCoverage, optionNumber, optionProof, optionReads, observedListing, soleListing, requestedOption, unconfirmedRequest } from "./catalogOptionProof.js";
 import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
@@ -804,6 +805,10 @@ export function createGlobalCatalogServe({
   search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld, getHostedReader, shadowOff,
 } = {}) {
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
+  const compareRelevance = () => {
+    const settings = envOf();
+    return settings[RELEVANCE_SHADOW_FLAG] === "1" || measurementWindow.measuring("hosted-relevance", settings);
+  };
   const storeEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ === "1" && typeof getHostedReader === "function";
   const koreanEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN === "1";
   const languages = () => ({ korean: koreanEnabled(),
@@ -1146,7 +1151,7 @@ export function createGlobalCatalogServe({
       }
       if (p.hostedAgentId) timing.projection_ms = Math.max(0, now() - joined);
       // A broker that defers dedupe will still change the list. Only compare a finished projection.
-      if (p.hostedAgentId && appended.length && !beside.deferDedupe && envOf()[RELEVANCE_SHADOW_FLAG] === "1") {
+      if (p.hostedAgentId && appended.length && !beside.deferDedupe && compareRelevance()) {
         const started = now();
         timing.relevance_shadow = relevanceShadow(p.query, appended);
         timing.relevance_shadow_ms = Math.max(0, now() - started);
