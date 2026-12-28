@@ -746,8 +746,12 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
     '../../src/findProductsMulti/queryLengthLimit.js', '../../src/services/catalogSearchQuery.js', '../../src/services/sgMalayQuery.js',
-    './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedCatalogRelevance.js', './hostedCrossSourceRank.js', './hostedPrimaryModel.js', './hostedSearchAccuracy.js', './hostedStoreCheck.js', './ucpCheckoutEscalation.js',
+    './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedCatalogRelevance.js', './hostedCrossSourceRank.js', './hostedDiscoveryRank.js', './hostedPrimaryModel.js', './hostedSearchAccuracy.js', './hostedStoreCheck.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+  const ordering = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedDiscoveryRank.js'), 'utf8');
+  assert.deepEqual([...ordering.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]).sort(),
+    ['../../src/services/catalogDiscovery.js', '../../src/services/catalogSubject.js', './catalogOptionProof.js']);
+  assert.doesNotMatch(ordering, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|createWriteStream|localStorage|setex)/);
   const comparison = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCatalogRelevance.js'), 'utf8');
   assert.match(comparison, /^import subject from "\.\.\/\.\.\/src\/services\/catalogSubject\.js";/m);
   assert.doesNotMatch(comparison.replace(/^import subject .+$/m, '') + fs.readFileSync(path.join(ROOT, 'src/services/catalogSubject.js'), 'utf8'),
@@ -758,7 +762,9 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const guidance = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedSearchAccuracy.js'), 'utf8');
   const rank = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCrossSourceRank.js'), 'utf8');
   assert.deepEqual([...rank.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]).sort(),
-    ['../../src/services/catalogDiscovery.js', '../../src/services/ucpLiveOfferRead.js', './catalogOptionProof.js']);
+    ['../../src/services/catalogDiscovery.js', '../../src/services/ucpLiveOfferRead.js', './catalogOptionProof.js', './hostedTitleCandidate.js']);
+  const titles = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedTitleCandidate.js'), 'utf8');
+  assert.doesNotMatch(titles, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|createWriteStream|localStorage|setex)/);
   assert.doesNotMatch(rank, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const guard = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedPrimaryModel.js'), 'utf8');
   assert.match(guard, /^import discovery from "\.\.\/\.\.\/src\/services\/catalogDiscovery\.js";/);

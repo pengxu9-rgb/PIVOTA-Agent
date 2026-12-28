@@ -1,0 +1,171 @@
+// Listing relevance for broad searches only. No price/stock authority, option
+// selection, merchant read priority, or change to the primary result contract.
+import subject from "../../src/services/catalogSubject.js";
+import catalog from "../../src/services/catalogDiscovery.js";
+import { discoveryEvidence } from "./catalogOptionProof.js";
+
+const excluded = /\b(?:unsuitable|incompatible|not|no|without|non|excluding|except|instead|avoid|vs|versus|or|compare|free of|replacement|refill|compatible|inspired|alternative|dupe|sample|replica|imitation|faux)\b/;
+const accessory = /^(?:kits?|bundles?|holders?|organizers?|brush(?:es)?|applicators?|removers?|pouches|pouch|charms?|stickers?|decals?|stands?|straps?|laces?|insoles?|protectors?|cleaners?|liners?|cases?|covers?|refills?|sleeves?|mounts?|scoops?|containers?)$/;
+const color = /^(?:black|blue|brown|burgundy|clear|coral|gold|green|grey|gray|ivory|mauve|navy|nude|orange|pink|purple|red|silver|white|yellow)$/;
+const material = /^(?:leather|linen|silk|cotton|wool|steel|ceramic|polyester|nylon|denim|velvet|suede|cashmere)$/;
+const gender = /^(?:man|woman|kid|boy|girl)$/;
+const conflicts = [
+  { name: /^(?:color|colour|shade)$/, terms: color },
+  { name: /^material$/, terms: material },
+  { name: /^gender$/, terms: gender },
+  { name: /^(?:finish|texture)$/, terms: /^(?:matte|glossy|satin|shimmer|metallic)$/ },
+  { name: /^(?:shade|undertone)$/, terms: /^(?:cool|warm|neutral)$/ },
+];
+
+function words(value) {
+  if (typeof value !== "string" || value.length > 300 || /\p{C}/u.test(value)) return [];
+  return value.toLowerCase().replace(/\b(women|men|kid|child|baby)['’]?s\b/g, "$1")
+    .replace(/\b(?:women|ladies)\b/g, "woman").replace(/\bmen\b/g, "man")
+    .replace(/\bmoisturiser/g, "moisturizer").replace(/\bhooded sweatshirt(s?)\b/g, "hoodie$1")
+    .replace(/\btee shirts?\b/g, "t shirt").replace(/\bwaisted\b/g, "waist")
+    .replace(/\bfacial oil(s?)\b/g, "face oil$1").replace(/\bface cream(s?)\b/g, "moisturizer$1")
+    .replace(/\b(?:dehydrated skin|dehydration)\b/g, "dehydration")
+    .replace(/\b(?:oily skin|oil control)\b/g, "oilcontrol")
+    .replace(/\b(?:hydration|hydrating)\b/g, "hydrating")
+    .replace(/\b(?:dry|sensitive|combination) skin\b/g, s => s.split(" ")[0])
+    .replace(/\bgrey\b/g, "gray").replace(/\blong[- ]?wear(?:ing)?\b/g, "long lasting")
+    .replace(/\b(?:deep|dark) (?:skin tones?|complexions?)\b/g, "dark skin")
+    .replace(/\b(?:without (?:a )?white cast|white cast free|no white cast)\b/g, "nowhitecast")
+    .match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+}
+
+function containsAll(required, tokens) {
+  const rest = tokens.slice();
+  for (const term of required) {
+    const at = rest.findIndex(word => subject.same(term, word));
+    if (at < 0) return false;
+    rest.splice(at, 1);
+  }
+  return true;
+}
+
+// Never use a variant, brand, or description to establish the thing being
+// sold. The suffix after "for" can instead name what the accessory fits.
+function request(query) {
+  if (!catalog.productSearchText(query) || !/^[a-zA-Z'’ -]{3,120}$/.test(query) ||
+      /(?:^| )-|-(?: |$)/.test(query)) return null;
+  const tokens = words(query);
+  if (!tokens.length || tokens.length > 10 || excluded.test(tokens.join(" ")) ||
+      tokens.some(w => /^(?:and|but|only|under|over|cheapest|cheaper|between|plus|minus|free)$/.test(w))) return null;
+  const split = tokens.findIndex(w => w === "for" || w === "with");
+  const head = split < 0 ? tokens : tokens.slice(0, split);
+  if (!head.length || split === tokens.length - 1) return null;
+  const required = tokens.filter(w => w !== "for" && w !== "with");
+  // Three or more unexplained terms can be a product name, even
+  // when the supplier omits its brand. Leave them to exact comparison.
+  // Count the head only. A "for" clause can hold a longer use case.
+  const descriptors = /^(?:long|lasting|waterproof|stainless|high|waist|low|rise|cast|iron|liquid|tinted|shimmer|ribbed|wireless|usb|throw|lightweight|oversized|organic|scented|whole|bean|miniature)$/;
+  const unclassified = head.filter(w => !descriptors.test(w) && !conflicts.some(axis => axis.terms.test(w)));
+  if (unclassified.length > 2) return null;
+  // Shades and textures can follow a product noun, e.g. "blush rose".
+  const noun = head.find(w => /^(?:concealers?|foundations?|blush(?:es)?|lipsticks?|eyeliners?|eyeshadows?)$/.test(w)) || head.at(-1);
+  if (color.test(noun) || material.test(noun) || gender.test(noun)) return null;
+  const axes = conflicts.map(axis => ({ ...axis, asked: required.filter(w => axis.terms.test(w)) }))
+    .filter(axis => axis.asked.length);
+  return { required, noun, axes, clause: split >= 0 ? tokens.slice(split) : null };
+}
+
+// "For" can specify a different recipient. Preserve the relationship and
+// the whole qualifier. A single gerund can name a use such as hiking.
+function qualifierFits(clause, terms, split, primary = false) {
+  if (split < 0) return true;
+  if (clause) return terms.length === split + clause.length &&
+    clause.every((word, i) => subject.same(word, terms[split + i]));
+  // Give an existing primary item the benefit of ambiguous extras.
+  // Those same extras cannot earn a supplemental promotion.
+  if (primary && terms[split] === "with" && !terms.includes("for")) return true;
+  return terms[split] === "for" && terms.length === split + 2 && /^[a-z]{3,}ing$/.test(terms[split + 1]);
+}
+
+function titleSupports({ required, noun, axes, clause }, title, primary = false) {
+  const label = title.join(" ");
+  if (axes.some(({ terms, asked }) => title.some(w => terms.test(w)) && !containsAll(asked, title))) return false;
+  const extra = title.filter(w => !required.some(q => subject.same(q, w)));
+  if (excluded.test(label) || extra.some(w => accessory.test(w) || w === "free")) return false;
+  // Distinguish ingredient and format mentions from the product being sold.
+  if (required.includes("protein") && required.includes("powder") &&
+      (!/\bprotein powders?\b/.test(label) || /\b(?:hair|mask|cream|conditioner|shampoo|serum|skin|ready to drink)\b/.test(label))) return false;
+  if (subject.same(noun, "tea")) {
+    if (/\b(?:mask|skin|cleanser|extract|serum|toner|cream|perfume|soap|lotion|oil|scent|balm)\b/.test(label)) return false;
+    // Keep the packaged form only for the entire requested phrase in
+    // order. A general bag suffix would mistake accessories for products.
+    if (title.at(-1) === "bags" && title.length === required.length + 1 &&
+        required.at(-1) === noun && required.every((term, i) => term === title[i])) return true;
+  }
+  if (subject.same(noun, "oil") && /\b(?:cleanser|cleansing|wash)\b/.test(label)) return false;
+  // A title may repeat the entire query as a modifier of a different
+  // item. Require the requested noun to finish the item phrase. A trailing
+  // option such as a color can follow it, but an unexplained noun cannot.
+  const split = title.findIndex(w => w === "for" || w === "with");
+  if (!qualifierFits(clause, title, split, primary)) return false;
+  const sold = split < 0 ? title : title.slice(0, split);
+  if (!sold.length || subject.accessoryOnly(required, sold)) return false;
+  let end = sold.length;
+  while (end > 1 && !subject.same(noun, sold[end - 1]) &&
+      conflicts.some(axis => axis.terms.test(sold[end - 1]))) end--;
+  if (subject.same(noun, sold[end - 1])) return true;
+  if (!primary) return false;
+  const at = sold.slice(0, end).findLastIndex(word => subject.same(noun, word));
+  return at >= 0 && /^(?:size )?(?:x{0,4}[sml]|small|medium|large|\d+(?: ?(?:ml|l|fl oz|oz|g|kg|cm|mm|in))?)$/.test(
+    sold.slice(at + 1, end).join(" "));
+}
+
+// Only tokens from ONE displayed option may complement the title. A
+// contradictory value on a color/material axis outweighs the parent title.
+function supportsOption(requested, title, row, option, raw) {
+  const { required } = requested;
+  if (option.catalog_available !== true || option.catalog_list_price?.currency !== "USD" ||
+      !(option.catalog_list_price.amount_minor > 0) || raw.url !== option.product_url ||
+      (raw.source_id ?? raw.id) !== option.shopify_variant_id ||
+      (row.matched_shopify_variant_id && row.matched_shopify_variant_id !== option.shopify_variant_id)) return false;
+  const label = words(option.title);
+  if (option.title && !label.length) return false;
+  for (const value of [label, ...(raw.options || []).map(field => words(field.label))]) {
+    if (excluded.test(value.join(" ")) ||
+        !qualifierFits(requested.clause, value, value.findIndex(w => w === "for" || w === "with"))) return false;
+  }
+  for (const { terms, name, asked } of requested.axes) {
+    if (label.some(w => terms.test(w)) && !containsAll(asked, label)) return false;
+    for (const field of raw.options || []) {
+      if (name.test(field.name.trim().toLowerCase()) && !containsAll(asked, words(field.label))) return false;
+    }
+  }
+  return containsAll(required, [...title, ...label]);
+}
+
+// Built for one response, before any store checks. The set is keyed by
+// projected object identity. Neither client input nor JSON can create a hit.
+export function discoveryMatches(query) {
+  const requested = request(query);
+  if (!requested) return null;
+  const matches = new WeakSet();
+  return {
+    observe(row, product, visible) {
+      if (row.title !== product.title || row.requested_option_confirmed === false ||
+          row.catalog_available === false || row.variant_coverage === "unknown") return;
+      const title = words(row.title);
+      if (!titleSupports(requested, title)) return;
+      if (visible.some((raw, i) => discoveryEvidence(product, raw) &&
+          supportsOption(requested, title, row, row.catalog_variants[i], raw))) matches.add(row);
+    },
+    compare(primary, rows) {
+      const index = rows.findIndex(row => matches.has(row));
+      if (index < 0 || (index && rows[0].matched_shopify_variant_id) || primary.length > 50 || rows.length > 10 ||
+          catalog.specificProductText(query, [...primary, ...rows].map(row => row?.brand).filter(Boolean))) return null;
+      // A relevant primary card is already visible. Resolve ties in its
+      // favor. Do not imply a primary offer is available for purchase.
+      if (primary.some(row => {
+        const title = words(row?.title);
+        return titleSupports(requested, title, true) && containsAll(requested.required, title);
+      })) return null;
+      const ordered = index ? [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)] : rows;
+      return { ordered, note: "Compare shopify_catalog_results row 1 first (counting from 1). Listing wording only. " +
+        "Option coverage may be incomplete. Check the requested attributes, price and stock. No option is selected." };
+    },
+  };
+}

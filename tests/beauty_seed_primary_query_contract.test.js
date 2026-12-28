@@ -57,6 +57,84 @@ describe.each(['true','false'])('beauty seed primary SQL contract, parallel=%s',
     expect(calls.every(call=>JSON.stringify(call.params[0]).includes('KR'))).toBe(true);
     expect(calls.some(call=>JSON.stringify(call.params[0]).includes('US'))).toBe(false);
   });
+  test('single payload read keeps the same fields, parameters and tool scopes', async () => {
+    delete process.env.FPM_BEAUTY_SEED_SINGLE_READ;
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    const original = calls;
+    calls = [];
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    for (const {sql,params} of calls) {
+      const old = original.find(c => c.params[1] === params[1]);
+      expect(params).toEqual(old.params);
+      expect(old.sql).not.toContain('seed_read.doc');
+      expect(sql).toContain("jsonb_path_query_first(external_product_seeds.seed_data, '$') AS doc OFFSET 0");
+      // Expand LIKE ANY back into the same (pattern, field) pairs.
+      const pairs = text => [...text.matchAll(/lower\(coalesce\((.+?), ''\)\) LIKE (\$\d+|ANY\(ARRAY\[.*?\]::text\[\]\))/g)]
+        .flatMap(([,field,bind]) => bind.match(/\$\d+/g).map(b => [field.replace('seed_read.doc','seed_data'),b])).sort();
+      expect(pairs(sql).length).toBeGreaterThan(14);
+      expect(pairs(sql)).toEqual(pairs(old.sql));
+      expect(sql.slice(sql.lastIndexOf('ORDER BY'))).toEqual(old.sql.slice(old.sql.lastIndexOf('ORDER BY')));
+      expect(sql).toContain('ips_serving.serving_eligible = TRUE');
+    }
+  });
+  test('stored fields preserve all scope binds, filters and limits without a second JSON read',async()=>{
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    delete process.env.FPM_BEAUTY_SEED_STORED_FIELDS;
+    await run('concealer medium warm');
+    const original = calls;
+    calls = [];
+    process.env.FPM_BEAUTY_SEED_STORED_FIELDS = '1';
+    await run('concealer medium warm');
+    expectOneQueryPerTool();
+    for(const {sql,params} of calls){
+      const old = original.find(c => c.params[1] === params[1]);
+      expect(params).toEqual(old.params);
+      expect(old.sql).not.toContain('beauty_recall_fields_v1');
+      expect(sql).not.toContain('seed_read.doc');
+      expect(sql).toContain('unnest((coalesce(beauty_recall_fields_v1,');
+      expect(sql).toContain('eps_beauty_recall_fields_v1(title, domain, seed_data)');
+      expect(sql).toContain('WHERE field.value LIKE ANY(ARRAY[$3');
+      expect(sql).toContain('ips_serving.serving_eligible = TRUE');
+      expect(sql.slice(sql.lastIndexOf('ORDER BY'))).toEqual(old.sql.slice(old.sql.lastIndexOf('ORDER BY')));
+    }
+  });
+  test('the stored brand search tests the text before applying exact maker and offer checks',async()=>{
+    const query = 'Kylie Cosmetics Power Plush Longwear Foundation Sample';
+    delete process.env.FPM_BEAUTY_SEED_STORED_FIELDS;
+    await run(query);
+    const original = calls;
+    calls = [];
+    process.env.FPM_BEAUTY_SEED_STORED_FIELDS = '1';
+    await run(query);
+    expectOneQueryPerTool();
+    for(const {sql,params} of calls){
+      const old = original.find(c => c.params[1] === params[1]);
+      expect(params.slice(0,-1)).toEqual(old.params);
+      expect(params.at(-1)).toEqual(params.at(-3));
+      expect(sql).toContain('CASE WHEN (beauty_recall_fields_v1[17] IS NULL OR');
+      expect(sql).toContain('AND (EXISTS (');
+      const offer = sql.slice(sql.indexOf('THEN (TRUE AND'),sql.indexOf('ELSE FALSE END'));
+      expect(offer).toContain('price_amount::text');
+      expect(offer).toContain('availability');
+      expect(offer).toContain('brand_name');
+      expect(offer).toMatch(/= ANY\(\$\d+::text\[\]\)/);
+      expect(sql).toContain('AND tool = $2');
+      expect(sql.slice(sql.lastIndexOf('ORDER BY'))).toEqual(old.sql.slice(old.sql.lastIndexOf('ORDER BY')));
+    }
+  });
+  test('the text optimization leaves category and brand-category queries alone',async()=>{
+    process.env.FPM_BEAUTY_SEED_SINGLE_READ = '1';
+    process.env.FPM_BEAUTY_SEED_STORED_FIELDS = '1';
+    for (const q of ['gentle cleanser','MAC lipstick']) {
+      calls = [];
+      await run(q);
+      expectOneQueryPerTool();
+      expect(calls.every(c => !c.sql.includes('seed_read.doc') && !c.sql.includes('beauty_recall_fields_v1'))).toBe(true);
+    }
+  });
   test('primary SQL timeout rejects rather than silently returning empty candidates',async()=>{
     fail=true;await expect(run('MAC lipstick')).rejects.toMatchObject({code:'57014'});
     expect(calls.length).toBeGreaterThan(0);
