@@ -2049,3 +2049,30 @@ test('SHOPLINE evidence stays on the exact long ID and merchant without exposing
     assert.deepEqual(compatibilityFields({ ...state.prepare[1], selection: { ...selected, ...bad } }), {});
   }
 });
+
+test('typed merchant actions require the exact form POST selection and grant no execution', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const { compatibilityFields } = require('../src/services/checkoutCompatibility');
+  for (const [native_evidence, variant_id, path] of [
+    ['shoplazza_ajax', '22222222-0000-0000-0000-000000000002', '/products/tray'],
+    ['multipart_form', '123', '/product/123'],
+  ]) {
+    const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
+    const selected = { ...selection, variant_id, product_key };
+    const proof = { ...compatibility, native_evidence, ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+    const answer = { selection: selected, execution_rail: 'a2a', checkout_compatibility: proof };
+    state.prepare = [200, answer];
+    const result = await call('prepare_purchase', { ...prepare, variant_id, product_url: 'https://shop.example' + path });
+    assert.deepEqual(result.checkout_compatibility, proof);
+    assert.doesNotMatch(JSON.stringify(result), /session_id|storefront_live|\/api\/cart|\/cart\/add/);
+    for (const bad of [{ quantity: 2 }, { product_key: product_key.replace('formpost', 'formget') },
+      { currency: 'JPY' }, { market: 'MY' }, { variant_id: '124' }]) {
+      assert.deepEqual(compatibilityFields({ ...answer, selection: { ...selected, ...bad } }), {});
+    }
+    for (const bad of [{ native_evidence: native_evidence === 'shoplazza_ajax' ? 'multipart_form' : 'shoplazza_ajax' },
+      { session_id: 'PRIVATE' }, { guest_checkout: 'verified' }, { payment: 'verified' }]) {
+      assert.deepEqual(compatibilityFields({ ...answer, checkout_compatibility: { ...proof, ...bad } }), {});
+    }
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});

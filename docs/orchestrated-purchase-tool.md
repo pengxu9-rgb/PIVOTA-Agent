@@ -603,7 +603,7 @@ live `selection`. Each value describes the selected product link only.
 
 | Field | How to read it |
 | --- | --- |
-| `native_evidence` | The store evidence used to verify the item. Values are `shopify`, `shopline`, `woocommerce`, `bigcommerce`, `structured`, `form` or `browser`. The last three describe a method and do not identify a platform. |
+| `native_evidence` | The store evidence used to verify the item. Values are `shopify`, `shopline`, `woocommerce`, `bigcommerce`, `structured`, `form` or `browser`. V2 also accepts `shoplazza_ajax` for a matching UUID and `multipart_form` for a numeric item on an exact form POST selection. These identify the merchant add control only. No form content or session value is exposed. |
 | `ucp_catalog` | `match` means the exact item agreed on price, currency and availability. `conflict` means price or availability disagreed in the same currency. `unverified` means there was no conclusive comparison. |
 | `ucp_checkout` | `advertised` means the supported UCP profile declared a checkout capability. `profile_only` means a different version declared checkout without a usable catalog or negotiated route. `unverified` leaves the capability unknown. No declaration establishes order acceptance. |
 | `guest_checkout`, `payment` | Both remain `unverified` throughout preview. |
