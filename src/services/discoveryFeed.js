@@ -17,6 +17,7 @@ const {
   marketPricesFreshSql,
   resolveBuyerMarketOfferScope,
 } = require('./buyerMarketOfferScope');
+const { PRICE_READ_AT, priceStanding } = require('./searchOldPrice');
 const {
   observeDiscoveryCandidateCount,
   observeDiscoveryFeedLatency,
@@ -9660,7 +9661,7 @@ function mapCanonicalIndexRowToProduct(row) {
   const productKey = isFirstParty
     ? (row.first_party_product_key ? String(row.first_party_product_key) : null)
     : (row.external_product_key ? String(row.external_product_key) : null);
-  return {
+  const product = {
     id: productId,
     product_id: productId,
     merchant_id: merchantId,
@@ -9720,6 +9721,13 @@ function mapCanonicalIndexRowToProduct(row) {
       : {}),
     source: 'commerce_index',
   };
+  if (Object.prototype.hasOwnProperty.call(row, 'price_checked_at')) {
+    const checked = row.price_checked_at;
+    product[PRICE_READ_AT] = checked instanceof Date
+      ? checked.toISOString()
+      : (typeof checked === 'string' && checked.trim() ? checked.trim() : null);
+  }
+  return product;
 }
 
 // The own offers the strict-public readers price a card from. Unscoped: market 'US' and currency
@@ -9740,7 +9748,99 @@ function strictOwnOfferMarket(marketScope) {
 // few SGD rows that happened to be among the newest. Relies on catalog_products(content_key),
 // catalog_row_trust(subject_type, subject_key) and catalog_offers(product_key), the lateral's own
 // lookups.
-function scopedOwnOfferExistsSql(marketScope) {
+const DISCOVERY_OLD_PRICE_WITHHOLD_FLAG = 'DISCOVERY_FEED_OLD_PRICE_WITHHOLD';
+const DISCOVERY_PRICE_CHECKED_AT_MISSING_RETRY_MS = 10 * 60 * 1000;
+let discoveryPriceCheckedAtMissingUntil = 0;
+
+function getDiscoveryOldPriceWithholdMode(env = process.env) {
+  // Partner sandbox: copied catalog prices are fresh there (src/config/sandbox.js).
+  // eslint-disable-next-line global-require
+  if (require('../config/sandbox').copiedPricesAreFresh(env)) return 'off';
+  const value = String(env?.[DISCOVERY_OLD_PRICE_WITHHOLD_FLAG] ?? '').trim().toLowerCase();
+  return value === 'shadow' || value === 'on' ? value : 'off';
+}
+
+function isDiscoveryPriceCheckedAtColumnKnownMissing(now = Date.now()) {
+  return now < discoveryPriceCheckedAtMissingUntil;
+}
+
+function isMissingDiscoveryPriceCheckedAtColumnError(err) {
+  const message = String(err?.message || err || '');
+  return String(err?.code || '') === '42703' && message.includes('price_checked_at');
+}
+
+function markDiscoveryPriceCheckedAtColumnMissing(now = Date.now()) {
+  discoveryPriceCheckedAtMissingUntil = now + DISCOVERY_PRICE_CHECKED_AT_MISSING_RETRY_MS;
+}
+
+function resetDiscoveryPriceCheckedAtColumnMissingForTest() {
+  discoveryPriceCheckedAtMissingUntil = 0;
+}
+
+/**
+ * Standing of one discovery/pool row's price: 'unpriced' | 'answered' | 'fresh' | 'old' | 'undated'.
+ * Reuses searchOldPrice.priceStanding (7-day window + merchant_live/merchant_cache). Unlike
+ * searchOldPrice (which leaves unasked rows priced on the public search bridge), discovery feed
+ * and buyer-market pool rows with no price check date classify as 'undated' so shadow counts
+ * them and on leaves them out.
+ */
+function discoveryPriceStanding(row, nowMs = Date.now()) {
+  const standing = priceStanding(row, nowMs);
+  return standing === 'unasked' ? 'undated' : standing;
+}
+
+function evaluateDiscoveryOldPrices(
+  rows,
+  {
+    mode = getDiscoveryOldPriceWithholdMode(),
+    nowMs = Date.now(),
+    lane = 'browse_feed',
+    surface = null,
+    market = null,
+    candidateSource = null,
+    log = logger,
+  } = {},
+) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (mode === 'off') return { rows: list, mode, counts: null };
+  const standings = list.map((row) => discoveryPriceStanding(row?.raw || row, nowMs));
+  const loses = (standing) => standing === 'old' || standing === 'undated';
+  const counts = { rows: list.length, answered: 0, fresh: 0, old: 0, undated: 0, unpriced: 0, lose_price: 0 };
+  for (const standing of standings) {
+    if (Object.prototype.hasOwnProperty.call(counts, standing)) counts[standing] += 1;
+    if (loses(standing)) counts.lose_price += 1;
+  }
+  if (log && typeof log.info === 'function') {
+    try {
+      log.info(
+        {
+          mode,
+          lane,
+          ...(surface ? { surface } : {}),
+          ...(market ? { market } : {}),
+          ...(candidateSource ? { candidate_source: candidateSource } : {}),
+          ...counts,
+        },
+        'discovery_feed_old_price',
+      );
+    } catch (_) {
+      // Telemetry never breaks serving.
+    }
+  }
+  const filtered = mode === 'on' && counts.lose_price > 0
+    ? list.filter((_row, index) => !loses(standings[index]))
+    : list;
+  return { rows: filtered, mode, counts };
+}
+
+function freshOfferPriceSql(enabled) {
+  if (!enabled) return '';
+  return `
+              AND co.price_checked_at IS NOT NULL
+              AND co.price_checked_at >= NOW() - INTERVAL '7 days'`;
+}
+
+function scopedOwnOfferExistsSql(marketScope, { requireFreshPrice = false } = {}) {
   if (!marketScope) return '';
   return `AND EXISTS (
             SELECT 1
@@ -9753,7 +9853,7 @@ function scopedOwnOfferExistsSql(marketScope) {
               AND ${buildCanonicalOwnOfferSellerSql({ currency: marketScope.currency })}
               AND co.currency = '${marketScope.currency}' AND co.availability = 'in_stock'
               AND co.suppressed_at IS NULL AND co.suppression_reason IS NULL
-              AND coalesce(co.merchant_effective_price, co.list_price) > 0
+              AND coalesce(co.merchant_effective_price, co.list_price) > 0${freshOfferPriceSql(requireFreshPrice)}
           )`;
 }
 
@@ -9766,6 +9866,8 @@ async function fetchBrandScopedCanonicalCandidates({
   withListingCategory = false,
   marketScope = null,
   marketPricesColumn = true,
+  oldPriceMode = getDiscoveryOldPriceWithholdMode(),
+  priceCheckedAtColumn = true,
 } = {}) {
   if (!process.env.DATABASE_URL) return [];
   const own = strictOwnOfferMarket(marketScope);
@@ -9773,6 +9875,9 @@ async function fetchBrandScopedCanonicalCandidates({
   // per-market summary (pivota-backend migration 263) -- unless that column is known to be absent.
   const readMarketPrices = Boolean(marketScope) && !strictPublicSource && marketPricesColumn &&
     !isMarketPricesColumnKnownMissing();
+  const readPriceCheckedAt = strictPublicSource && oldPriceMode !== 'off' && priceCheckedAtColumn &&
+    !isDiscoveryPriceCheckedAtColumnKnownMissing();
+  const requireFreshOfferPrice = readPriceCheckedAt && oldPriceMode === 'on';
   const normalizedAliases = uniqStrings(
     brandAliases.map((alias) => exactBrandQuery
       ? String(alias || '').trim().toLowerCase()
@@ -9812,7 +9917,7 @@ async function fetchBrandScopedCanonicalCandidates({
           ${gateJoinSql}
           WHERE apv.pivota_signature_id IS NOT NULL
             ${gateWhereSql}${strictPublicSource && marketScope ? `
-            ${scopedOwnOfferExistsSql(marketScope)}` : ''}
+            ${scopedOwnOfferExistsSql(marketScope, { requireFreshPrice: requireFreshOfferPrice })}` : ''}
             ${exactBrandQuery ? 'AND lower(apv.brand) = ANY($1::text[])' : ''}
           ORDER BY apv.refreshed_at DESC NULLS LAST${strictPublicSource ? ', apv.pivota_signature_id ASC' : ''}
           LIMIT $3
@@ -9839,7 +9944,8 @@ async function fetchBrandScopedCanonicalCandidates({
           ${strictPublicSource ? 'own_offers.price_min' : 'apv.price_min'} AS price_min,
           ${strictPublicSource ? 'own_offers.price_max' : 'apv.price_max'} AS price_max,
           ${strictPublicSource ? 'own_offers.offer_count' : 'apv.offer_count'} AS offer_count,
-          ${strictPublicSource ? 'own_offers.offers' : 'apv.offers'} AS offers,${readMarketPrices ? `
+          ${strictPublicSource ? 'own_offers.offers' : 'apv.offers'} AS offers,${readPriceCheckedAt ? `
+          own_offers.price_checked_at AS price_checked_at,` : ''}${readMarketPrices ? `
           ${marketPricesFreshSql('apv')} AS market_prices,` : ''}
           apv.category_path${withListingCategory ? `,
           -- The listing's own taxonomy (catalog_products.category_path): the
@@ -9972,7 +10078,8 @@ async function fetchBrandScopedCanonicalCandidates({
             ORDER BY co.offer_id) AS offers,
             min(coalesce(co.merchant_effective_price, co.list_price)) AS price_min,
             max(coalesce(co.merchant_effective_price, co.list_price)) AS price_max,
-            count(*) AS offer_count
+            count(*) AS offer_count${readPriceCheckedAt ? `,
+            (array_agg(co.price_checked_at ORDER BY coalesce(co.merchant_effective_price, co.list_price) ASC, co.offer_id ASC))[1] AS price_checked_at` : ''}
           FROM catalog_offers co
           JOIN catalog_products own_cp ON own_cp.product_key = co.product_key
           JOIN catalog_row_trust own_trust ON own_trust.subject_type = 'product'
@@ -9982,7 +10089,7 @@ async function fetchBrandScopedCanonicalCandidates({
             AND ${buildCanonicalOwnOfferSellerSql({ currency: own.currency })}
             AND ${own.marketSql}co.currency = '${own.currency}' AND co.availability = 'in_stock'
             AND co.suppressed_at IS NULL AND co.suppression_reason IS NULL
-            AND coalesce(co.merchant_effective_price, co.list_price) > 0
+            AND coalesce(co.merchant_effective_price, co.list_price) > 0${freshOfferPriceSql(requireFreshOfferPrice)}
         ) own_offers ON TRUE` : ''}
 
         ORDER BY picked.refreshed_at DESC NULLS LAST${strictPublicSource ? ', apv.pivota_signature_id ASC' : ''}
@@ -10003,7 +10110,14 @@ async function fetchBrandScopedCanonicalCandidates({
       markMarketPricesColumnMissing();
       return fetchBrandScopedCanonicalCandidates({
         brandAliases, limit, failures, strictPublicSource, exactBrandQuery, withListingCategory,
-        marketScope, marketPricesColumn: false,
+        marketScope, marketPricesColumn: false, oldPriceMode, priceCheckedAtColumn,
+      });
+    }
+    if (readPriceCheckedAt && isMissingDiscoveryPriceCheckedAtColumnError(err)) {
+      markDiscoveryPriceCheckedAtColumnMissing();
+      return fetchBrandScopedCanonicalCandidates({
+        brandAliases, limit, failures, strictPublicSource, exactBrandQuery, withListingCategory,
+        marketScope, marketPricesColumn, oldPriceMode, priceCheckedAtColumn: false,
       });
     }
     const message = String(err?.message || err || '');
@@ -10069,9 +10183,18 @@ function browseUsesCanonicalSig() {
 // The request carries no category scope in practice: the only call site is
 // gated on isGenericNoSignalDiscoveryRequest, which is false whenever a category
 // scope is set. No category branch is built here for that reason.
-async function fetchCanonicalSigBrowseCandidates({ limit = 120, signatureIds = null, marketScope = null } = {}) {
+async function fetchCanonicalSigBrowseCandidates({
+  limit = 120,
+  signatureIds = null,
+  marketScope = null,
+  oldPriceMode = getDiscoveryOldPriceWithholdMode(),
+  priceCheckedAtColumn = true,
+} = {}) {
   if (!process.env.DATABASE_URL) return null;
   const own = strictOwnOfferMarket(marketScope);
+  const readPriceCheckedAt = !signatureIds && oldPriceMode !== 'off' && priceCheckedAtColumn &&
+    !isDiscoveryPriceCheckedAtColumnKnownMissing();
+  const requireFreshOfferPrice = readPriceCheckedAt && oldPriceMode === 'on';
   const safeLimit = clampInt(limit, Math.max(limit, 120), 24, 400);
   const params = signatureIds ? [safeLimit, signatureIds] : [safeLimit];
   if (signatureIds && (!Array.isArray(signatureIds) || !signatureIds.length || signatureIds.some((id) => !/^sig_[a-f0-9]{32}$/.test(id)))) throw new DiscoveryValidationError('Invalid canonical history signature');
@@ -10101,7 +10224,8 @@ async function fetchCanonicalSigBrowseCandidates({ limit = 120, signatureIds = n
           own_offers.price_min,
           own_offers.price_max,
           own_offers.offer_count,
-          own_offers.offers,
+          own_offers.offers,${readPriceCheckedAt ? `
+          own_offers.price_checked_at AS price_checked_at,` : ''}
           apv.category_path
           ${signatureIds ? `,
           -- History subject identity: every merchant whose PUBLIC, live,
@@ -10247,7 +10371,8 @@ async function fetchCanonicalSigBrowseCandidates({ limit = 120, signatureIds = n
             ORDER BY co.offer_id) AS offers,
             min(coalesce(co.merchant_effective_price, co.list_price)) AS price_min,
             max(coalesce(co.merchant_effective_price, co.list_price)) AS price_max,
-            count(*) AS offer_count
+            count(*) AS offer_count${readPriceCheckedAt ? `,
+            (array_agg(co.price_checked_at ORDER BY coalesce(co.merchant_effective_price, co.list_price) ASC, co.offer_id ASC))[1] AS price_checked_at` : ''}
           FROM catalog_offers co
           JOIN catalog_products own_cp ON own_cp.product_key = co.product_key
           JOIN catalog_row_trust own_trust ON own_trust.subject_type = 'product'
@@ -10257,12 +10382,12 @@ async function fetchCanonicalSigBrowseCandidates({ limit = 120, signatureIds = n
             AND ${buildCanonicalOwnOfferSellerSql({ currency: own.currency })}
             AND ${own.marketSql}co.currency = '${own.currency}' AND co.availability = 'in_stock'
             AND co.suppressed_at IS NULL AND co.suppression_reason IS NULL
-            AND coalesce(co.merchant_effective_price, co.list_price) > 0
+            AND coalesce(co.merchant_effective_price, co.list_price) > 0${freshOfferPriceSql(requireFreshOfferPrice)}
          ) own_offers ON TRUE
 
         WHERE apv.pivota_signature_id IS NOT NULL
           ${signatureIds ? 'AND apv.pivota_signature_id = ANY($2::text[])' : ''}${marketScope && !signatureIds ? `
-          ${scopedOwnOfferExistsSql(marketScope)}` : ''}
+          ${scopedOwnOfferExistsSql(marketScope, { requireFreshPrice: requireFreshOfferPrice })}` : ''}
           AND EXISTS (
             SELECT 1
             FROM catalog_products cp_trust
@@ -10294,6 +10419,12 @@ async function fetchCanonicalSigBrowseCandidates({ limit = 120, signatureIds = n
       })
       .filter(Boolean);
   } catch (err) {
+    if (readPriceCheckedAt && isMissingDiscoveryPriceCheckedAtColumnError(err)) {
+      markDiscoveryPriceCheckedAtColumnMissing();
+      return fetchCanonicalSigBrowseCandidates({
+        limit, signatureIds, marketScope, oldPriceMode, priceCheckedAtColumn: false,
+      });
+    }
     const message = String(err?.message || err || '');
     if (
       err?.code === 'NO_DATABASE' ||
@@ -12992,6 +13123,20 @@ async function buildDiscoveryFeedOnce(payload = {}, options = {}) {
         // observation only: it can never fail the build
       }
     }
+    const oldPriceMode = getDiscoveryOldPriceWithholdMode();
+    const oldPriceEval = oldPriceMode === 'off'
+      ? null
+      : evaluateDiscoveryOldPrices(scopedCandidates, {
+          mode: oldPriceMode,
+          nowMs: Number.isFinite(options.nowMs) ? options.nowMs : Date.now(),
+          lane: 'browse_feed',
+          surface: request.surface,
+          market: request.buyer_market || null,
+          candidateSource: effectiveCandidateSource,
+        });
+    if (oldPriceEval && oldPriceEval.mode === 'on') {
+      scopedCandidates = oldPriceEval.rows;
+    }
     const identityGraphDedupe = await applyIdentityGraphDiscoveryDedupe(scopedCandidates, {
       request,
       identityGraphRowsResolverFn: options.identityGraphRowsResolverFn,
@@ -13134,7 +13279,10 @@ async function buildDiscoveryFeedOnce(payload = {}, options = {}) {
           : stableBrowseCatalogCountPromise
       );
       phaseTimer.mark('stable_count_wait');
-      total = stableBrowseCatalogCount?.total ?? runtimeCorpusCount;
+      const oldPriceWithheldCount = oldPriceEval?.mode === 'on' ? Number(oldPriceEval.counts?.lose_price || 0) : 0;
+      total = oldPriceWithheldCount > 0
+        ? runtimeCorpusCount
+        : (stableBrowseCatalogCount?.total ?? runtimeCorpusCount);
       corpusTotalCount = total;
       countSource = canonicalHistorySelected ? 'runtime_canonical_history_pool' :
         canonicalBrandQuerySelected ? 'runtime_canonical_brand_query_pool' :
@@ -13568,7 +13716,17 @@ function isBuyerMarketBreakerOpen(market) {
 // page reads. A market the gateway cannot price, or the deployment's own, has nothing to warm.
 // Never throws, never blocks boot (server.js schedules it after listen).
 // ---------------------------------------------------------------------------------------------
+const DISCOVERY_BOOT_WARMUP_MODE_FLAG = 'DISCOVERY_FEED_BOOT_WARMUP_MODE';
+const DISCOVERY_BOOT_WARMUP_MODES = new Set(['eager', 'lazy', 'off']);
+
+function getDiscoveryBootWarmupMode(env = process.env) {
+  const raw = String(env?.[DISCOVERY_BOOT_WARMUP_MODE_FLAG] ?? '').trim().toLowerCase();
+  return DISCOVERY_BOOT_WARMUP_MODES.has(raw) ? raw : 'eager';
+}
+
 function getBuyerMarketWarmMarkets(env = process.env) {
+  const mode = getDiscoveryBootWarmupMode(env);
+  if (mode === 'lazy' || mode === 'off') return [];
   const seen = new Set();
   for (const raw of String(env.DISCOVERY_BUYER_MARKET_WARM_MARKETS || '').split(/[|,\s]+/)) {
     const code = String(raw || '').trim().toUpperCase();
@@ -13600,7 +13758,17 @@ const BUYER_MARKET_WARM_PAYLOAD = Object.freeze({
   surface: 'browse_products', page: 1, page_size: 24, limit: 24,
   context: { auth_state: 'anonymous', locale: 'en-US', recent_views: [], recent_queries: [] },
 });
-async function warmBuyerMarketPools({ markets = getBuyerMarketWarmMarkets(), now = Date.now, fetchRows = fetchBuyerMarketSearchRows, log = logger, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+async function warmBuyerMarketPools({ markets = getBuyerMarketWarmMarkets(), now = Date.now, fetchRows = fetchBuyerMarketSearchRows, log = logger, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), env = process.env } = {}) {
+  const warmupMode = getDiscoveryBootWarmupMode(env);
+  if (warmupMode === 'lazy' || warmupMode === 'off') {
+    if (log && typeof log.info === 'function') {
+      log.info({ mode: warmupMode, markets_count: Array.isArray(markets) ? markets.length : 0 }, 'discovery buyer-market pool warm skipped');
+    }
+    return (Array.isArray(markets) ? markets : []).map((market) => ({
+      market,
+      skipped: `boot_warmup_${warmupMode}`,
+    }));
+  }
   const deploymentCurrency = resolveServingCurrency('');
   const request = normalizeDiscoveryRequest(BUYER_MARKET_WARM_PAYLOAD);
   const outcomes = [];
@@ -13673,7 +13841,11 @@ function resetBuyerMarketPoolCacheForTest() {
  * that then served nothing (GB, SG 'niacinamide serum', live 2026-10-09). An unpriced row is a card
  * with no price on a page whose every price is foreign (JP: 3 of 9 cards).
  */
-function isBuyerMarketPoolRow(product, servingCurrency) {
+function isBuyerMarketPoolRow(
+  product,
+  servingCurrency,
+  { oldPriceMode = getDiscoveryOldPriceWithholdMode(), nowMs = Date.now() } = {},
+) {
   if (!product || typeof product !== 'object') return false;
   if (!isCandidateSellable(product)) return false;
   // THE PRICE THE CARD SHOWS, not a price the row cites. The card reads `price` (the row's served
@@ -13684,10 +13856,29 @@ function isBuyerMarketPoolRow(product, servingCurrency) {
   if (product.price_absent_reason) return false;
   const servedAmount = product.price == null ? null : parseCandidatePriceAmount(product.price);
   if (!Number.isFinite(servedAmount)) return false; // > 0 is the resolver's rule, checked next
-  return isPricedInServingCurrency(product, servingCurrency);
+  if (!isPricedInServingCurrency(product, servingCurrency)) return false;
+  if (oldPriceMode === 'on') {
+    const standing = discoveryPriceStanding(product, nowMs);
+    if (standing === 'old' || standing === 'undated') return false;
+  }
+  return true;
 }
-function filterBuyerMarketPoolRows(products, servingCurrency) {
-  return (Array.isArray(products) ? products : []).filter((product) => isBuyerMarketPoolRow(product, servingCurrency));
+function filterBuyerMarketPoolRows(
+  products,
+  servingCurrency,
+  { oldPriceMode = getDiscoveryOldPriceWithholdMode(), nowMs = Date.now(), market = null, log = logger } = {},
+) {
+  const currencyMatched = (Array.isArray(products) ? products : []).filter((product) =>
+    isBuyerMarketPoolRow(product, servingCurrency, { oldPriceMode: 'off', nowMs }),
+  );
+  if (oldPriceMode === 'off') return currencyMatched;
+  return evaluateDiscoveryOldPrices(currencyMatched, {
+    mode: oldPriceMode,
+    nowMs,
+    lane: 'buyer_market_pool',
+    market,
+    log,
+  }).rows;
 }
 
 /** The page has at least one row the buyer's currency allows (the guard's own rule for this surface). */
@@ -13706,16 +13897,28 @@ async function fetchBuyerMarketSearchRows({ request, market, servingCurrency, fe
   // `refresh`: the warm's retry of a PARTIAL pool. A fresh entry is not an answer then; a round runs
   // (or the one in flight is joined) and the page-shaped return below reports it.
   const cached = readBuyerMarketPoolCache(cacheKey, now());
-  const cacheAnswer = (entry) => ({
-    products: entry.products,
-    recallSummary: [
-      { provider: 'products_search', label: 'buyer_market_pool_cache', market, status: 200, returned: entry.products.length, latency_ms: 0, cache_hit: true, cache_age_ms: Math.max(0, now() - entry.storedAt), ...(entry.stale ? { stale: true } : {}) },
-    ],
-    skipped: null,
-    cached: true,
-    complete: entry.complete !== false,
-    ...(entry.stale ? { stale: true } : {}),
-  });
+  const cacheAnswer = (entry) => {
+    const mode = getDiscoveryOldPriceWithholdMode();
+    const products = mode === 'off'
+      ? entry.products
+      : evaluateDiscoveryOldPrices(entry.products, {
+          mode,
+          nowMs: now(),
+          lane: 'buyer_market_pool_cache',
+          market,
+          log: logger,
+        }).rows;
+    return {
+      products,
+      recallSummary: [
+        { provider: 'products_search', label: 'buyer_market_pool_cache', market, status: 200, returned: products.length, latency_ms: 0, cache_hit: true, cache_age_ms: Math.max(0, now() - entry.storedAt), ...(entry.stale ? { stale: true } : {}) },
+      ],
+      skipped: null,
+      cached: true,
+      complete: entry.complete !== false,
+      ...(entry.stale ? { stale: true } : {}),
+    };
+  };
   if (cached && !cached.stale && !refresh) return cacheAnswer(cached);
   const baseUrlConfig = resolveDiscoveryProductsSearchBaseUrlConfig();
   const apiKeyConfig = resolveDiscoveryProductsSearchApiKeyConfig();
@@ -13754,7 +13957,7 @@ async function fetchBuyerMarketSearchRows({ request, market, servingCurrency, fe
     );
     round = Promise.all(hops).then((results) => {
       for (const result of results) recordProductsSearchResult(result, { breaker });
-      const pool = mergeBuyerMarketPool(results, { market, servingCurrency });
+      const pool = mergeBuyerMarketPool(results, { market, servingCurrency, nowMs: now() });
       // What a round may claim. Every hop answered: the pool is the market's (positive TTL), or the
       // market is empty (negative TTL). A hop failed: rows from the others are served but re-tried
       // soon (partial TTL), and NO rows is not "the market is empty" -- not cached. All failed: not
@@ -13797,22 +14000,40 @@ async function fetchBuyerMarketSearchRows({ request, market, servingCurrency, fe
     success: false,
     products: [],
     summary: { provider: 'products_search', label: steps[index].label, query: steps[index].query, offset: 0, limit: safeLimit, status: null, returned: 0, latency_ms: budgetMs, cache_hit: false, failure_reason: 'pending', pending: true },
-  }), { market, servingCurrency });
+  }), { market, servingCurrency, nowMs: now() });
   return { ...partial, complete: false, skipped: null, cached: false, hops_pending: settled.filter((result) => !result).length };
 }
 
 /** The round's rows, merged across hops, KEPT ONLY WHEN SELLABLE AND PRICED IN THE MARKET'S CURRENCY. */
-function mergeBuyerMarketPool(results, { market, servingCurrency }) {
+function mergeBuyerMarketPool(
+  results,
+  {
+    market,
+    servingCurrency,
+    oldPriceMode = getDiscoveryOldPriceWithholdMode(),
+    nowMs = Date.now(),
+    log = logger,
+  } = {},
+) {
   const merged = new Map();
   const recallSummary = [];
   for (const result of results) {
     recallSummary.push({ ...result.summary, market });
-    for (const product of filterBuyerMarketPoolRows(result.products, servingCurrency)) {
+    for (const product of filterBuyerMarketPoolRows(result.products, servingCurrency, { oldPriceMode: 'off', nowMs })) {
       const key = buildDiscoveryProviderMergeKey(product) || `${merged.size}:${Math.random()}`;
       if (!merged.has(key)) merged.set(key, product);
     }
   }
-  return { products: [...merged.values()], recallSummary };
+  const poolRows = [...merged.values()];
+  if (oldPriceMode === 'off') return { products: poolRows, recallSummary };
+  const evaluated = evaluateDiscoveryOldPrices(poolRows, {
+    mode: oldPriceMode,
+    nowMs,
+    lane: 'buyer_market_pool',
+    market,
+    log,
+  });
+  return { products: evaluated.rows, recallSummary };
 }
 
 /**
@@ -14225,6 +14446,8 @@ module.exports = {
   buildDiscoveryProfile,
   getDiscoveryHealthSnapshot,
   getDiscoveryFeed,
+  getDiscoveryBootWarmupMode,
+  getDiscoveryOldPriceWithholdMode,
   getBuyerMarketWarmMarkets,
   getBuyerMarketWarmDelayMs,
   resolveBuyerMarketWarmStartDelayMs,
@@ -14242,6 +14465,10 @@ module.exports = {
     scopedSequenceCacheKey,
     scopedWindowErrored,
     awaitBuyerMarketRoundsForTest,
+    discoveryPriceStanding,
+    evaluateDiscoveryOldPrices,
+    filterBuyerMarketPoolRows,
+    resetDiscoveryPriceCheckedAtColumnMissingForTest,
     isBuyerMarketPoolRow,
     isBuyerMarketBreakerOpen,
     isProductsSearchBreakerOpen,
