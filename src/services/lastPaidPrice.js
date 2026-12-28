@@ -360,7 +360,6 @@ function withWallClockBudget(promise, budgetMs) {
       err.code = 'LAST_PAID_PRICE_TIMEOUT';
       reject(err);
     }, budgetMs);
-    if (timer && typeof timer.unref === 'function') timer.unref();
   });
   return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
     if (timer) clearTimeout(timer);
