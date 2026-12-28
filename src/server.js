@@ -165,6 +165,8 @@ const priceCacheHooks = require('./services/priceCache');
 // FIX_PLAN C-11: what the backend's order cancel answered (cancel_checkout_session, CHECKOUT_CANCEL_UPSTREAM_ENABLED).
 const checkoutCancelUpstream = require('./services/checkoutCancelUpstream');
 const kernelChargePendingReconcile = require('./services/kernelChargePendingReconcile');
+const beautySeedRecallMode = require('./services/beautySeedRecallMode');
+const backgroundJobLease = require('./services/backgroundJobLease');
 const {
   getExternalSeedImageCacheBootstrapStatus,
   scheduleExternalSeedImageCacheBootstrap,
@@ -24690,14 +24692,23 @@ async function searchBeautyExternalSeedProductsMainline({
       offerScope: primaryOfferScope,
     });
   const seedBudget = generalCatalogEnabled() && FPM_BEAUTY_CANONICAL_DB_DEADLINE_MS;
-  const seedRead = seedBudget
-    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds) : readSeeds();
-  let creatorScopedRows, canonicalResult;
+  const runSeedRead = () => (seedBudget
+    ? runWithDbDeadline({ budgetMs: seedBudget, label: 'beauty_seed_recall' }, readSeeds)
+    : readSeeds());
+  const effectiveSeedRecallMode = beautySeedRecallMode.readBeautySeedRecallMode();
+  let creatorScopedRows, canonicalResult, seedSkipped = null;
   try {
-    [creatorScopedRows, canonicalResult] = await Promise.all([
-      seedRead.finally(() => { seedElapsed = Math.max(0, Date.now() - seedStartedAt); }),
+    ({
+      creatorScopedRows,
+      canonicalResult,
+      seedElapsed,
+      seedSkipped,
+    } = await beautySeedRecallMode.executeBeautyPrimaryAndSeedRecall({
+      mode: effectiveSeedRecallMode,
       canonicalRowsPromise,
-    ]);
+      runSeedRead,
+      minCanonicalRows: safeLimit,
+    }));
   } catch (err) {
     checkpoint('reads_ms', { read_failures: 1 });
     throw err;
@@ -24710,6 +24721,9 @@ async function searchBeautyExternalSeedProductsMainline({
     canonical_ms: canonicalResult.duration_ms, seeds_ms: seedElapsed,
     canonical_timeout: canonicalResult.timeout === true,
     seed_partial: Boolean(creatorScopedRows?.timedOutToolScopes?.length),
+    ...(effectiveSeedRecallMode !== beautySeedRecallMode.MODES.PARALLEL
+      ? { seed_recall_mode: effectiveSeedRecallMode, ...(seedSkipped ? { seed_skipped: seedSkipped } : {}) }
+      : {}),
   };
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
     .map((row) => buildCanonicalChainMainlineProduct(row))
@@ -58200,9 +58214,20 @@ if (require.main === module) {
             'CREATOR_CATALOG_AUTO_SYNC_INTERVAL_MINUTES exceeds ttl guardrail; clamping to safe interval',
           );
         }
+        const runLeasedCreatorCatalogAutoSync = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'creator_catalog_auto_sync',
+            intervalMs,
+            run: runCreatorCatalogAutoSync,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'Creator catalog auto sync tick failed');
+          });
         setTimeout(() => {
-          runCreatorCatalogAutoSync();
-          setInterval(runCreatorCatalogAutoSync, intervalMs);
+          runLeasedCreatorCatalogAutoSync();
+          setInterval(runLeasedCreatorCatalogAutoSync, intervalMs);
         }, initialDelayMs);
       }
 
@@ -58231,9 +58256,20 @@ if (require.main === module) {
       // newly onboarded seeds into depositable anchors. OFF by default (gated above);
       // initial delay then fixed interval, mirroring the auto-sync tick.
       if (PDP_IDENTITY_AUTO_RESOLVE_ENABLED) {
+        const runLeasedPdpIdentityAutoResolve = () =>
+          backgroundJobLease.runWithBackgroundJobLease({
+            jobKey: 'pdp_identity_auto_resolve',
+            intervalMs: PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS,
+            run: runPdpIdentityAutoResolve,
+            db: process.env.DATABASE_URL ? { query } : null,
+            peekPool: dbModuleForLaneDeadlines.peekPool,
+            logger,
+          }).catch((err) => {
+            logger.warn({ err: err?.message || String(err) }, 'pdp_identity_auto_resolve lease tick failed');
+          });
         setTimeout(() => {
-          runPdpIdentityAutoResolve();
-          setInterval(runPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
+          runLeasedPdpIdentityAutoResolve();
+          setInterval(runLeasedPdpIdentityAutoResolve, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
         }, PDP_IDENTITY_AUTO_RESOLVE_INTERVAL_MS);
       }
 
