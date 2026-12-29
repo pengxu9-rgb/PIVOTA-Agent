@@ -453,3 +453,55 @@ test('raw option and seller aliases must veto supplier guidance before projectio
     }
   }
 });
+
+test('incomplete offers never lead even when the comparison is disabled or withdrawn', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const catalog = [product(11, '15 mm brass snap buttons'), product(12, 'Snap setting tool')];
+  const revoke = env => { delete env[flag]; };
+  for (const phase of [{}, { enabled: false }, { change: revoke }, { log: revoke }]) {
+    const intact = { offers: [{ available: true }], offer_count: 1, offersCount: 1, offers_complete: true,
+      variantsComplete: true, has_more_offers: false, hasMoreVariants: false };
+    const read = fields => run({ args, catalog, primary: [offer({ title: args.query, ...fields })], ...phase });
+    assert.match((await read(intact)).note, /Inspect products row 1 first/);
+    for (const patch of [
+      { offers_complete: false }, { variants_complete: false }, { has_more_offers: true },
+      { hasMoreVariants: true }, { offer_count: 2 }, { variantsCount: 1 },
+      { ...intact, offerCount: 2 }, { ...intact, offers_count: 2 }, { ...intact, offersComplete: false },
+      { offers: [{ seller: { hasMoreOffers: true } }] }, { variants: [{ offers_incomplete: true }] },
+      { metadata: { variantsPageInfo: { hasNextPage: true } } },
+    ]) {
+      const { note } = await read(patch);
+      assert.doesNotMatch(note, /Inspect products row 1 first/, JSON.stringify(patch));
+      if (!Object.keys(phase).length) assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+    }
+  }
+});
+
+test('option boundaries apply to every count alias and malformed lists fail closed', () => {
+  const { incompleteCatalogOffers } = require('../src/services/catalogOfferCompleteness');
+  const list = [{}];
+  for (const row of [{}, { variantCount: 0 }, { variants: list, variant_count: 1, variantsCount: 1 },
+    { offers: list, offerCount: 1, offers_count: 1 }, { catalogVariants: list, catalog_variant_count: 1 }]) {
+    assert.equal(incompleteCatalogOffers(row), false);
+  }
+  for (const row of [{ offers: 'a', offers_count: 1 }, { variants: [null] }, { offers: Array(1) },
+    { variants: Array(101).fill({}) }, { offers: list, offersCount: '1' }, { variantCount: null },
+    { catalog_variants: list, catalogVariants: [{}] }, { catalog_variants: list, catalogVariantsCount: 2 },
+    { variantsComplete: 'true' }, { offers_complete: true, hasMoreOffers: true },
+    { variant_count: 1, variants: list, variantsPageInfo: { nextCursor: 'pending' } }]) {
+    assert.equal(incompleteCatalogOffers(row), true, JSON.stringify(row));
+  }
+});
+
+test('an incomplete raw option is withheld before its supplier metadata disappears', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  for (const patch of [{ offersCount: 1 }, { has_more_offers: true }, { variantsComplete: false }]) {
+    const catalog = [product(11, args.query), product(12, 'Snap setting tool')];
+    Object.assign(catalog[0].variants[0], patch);
+    for (const enabled of [true, false]) {
+      const { note, rows } = await run({ args, catalog, enabled });
+      assert.equal(rows.shopify_catalog_results.length, 2);
+      assert.doesNotMatch(note, /Inspect shopify_catalog_results row 1 first/);
+    }
+  }
+});

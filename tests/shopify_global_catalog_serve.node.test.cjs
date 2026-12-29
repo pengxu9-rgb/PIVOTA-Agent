@@ -799,8 +799,13 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   assert.deepEqual([...intent.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"]([^'"]+)['"]/g)].map(m => m[1]), ['zod']);
   const proof = fs.readFileSync(path.join(ROOT, 'mcp-server/src/catalogOptionProof.js'), 'utf8');
   const matcher = fs.readFileSync(path.join(ROOT, 'src/services/catalogOptionEvidence.js'), 'utf8');
-  assert.match(proof, /^import evidence from "\.\.\/\.\.\/src\/services\/catalogOptionEvidence\.js";/);
-  assert.doesNotMatch(proof.slice(proof.indexOf('\n')) + matcher, /\b(?:require\(|import\s|import\()/);
+  const offerChecks = fs.readFileSync(path.join(ROOT, 'src/services/catalogOfferCompleteness.js'), 'utf8');
+  assert.deepEqual(proof.split('\n', 2), [
+    'import offerChecks from "../../src/services/catalogOfferCompleteness.js";',
+    'import evidence from "../../src/services/catalogOptionEvidence.js";',
+  ]);
+  assert.doesNotMatch(proof.split('\n').slice(2).join('\n') + matcher + offerChecks, /\b(?:require\(|import\s|import\()/);
+  assert.doesNotMatch(offerChecks, /\b(?:node:|fetch\(|axios|query\(|console\.|process\.|writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\()/i);
   assert.equal(/\b(writeFile|appendFile|createWriteStream|INSERT\s+INTO|localStorage|setex|\.set\(\s*['"`]?cache)/i.test(src + intent + proof + matcher + named + guidance), false);
   const { view, serve } = buildView();
   await view.callTool('search_catalog', nativeSearch);

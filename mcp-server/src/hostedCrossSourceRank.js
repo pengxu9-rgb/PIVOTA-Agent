@@ -307,12 +307,10 @@ function compatible(query, row) {
 }
 
 function primaryScore(query, row) {
-  if (!discovery.eligibleCatalogRow(row) || row.variants_incomplete || !compatible(query, row) ||
+  if (!discovery.eligibleCatalogRow(row) || !compatible(query, row) ||
       row.catalog_variants || row.store_check) return 0;
   const variants = row.variants ?? [], offers = row.offers ?? [];
-  if (!Array.isArray(variants) || !Array.isArray(offers) || variants.length > 1 || offers.length > 1 ||
-      [row.variant_count, row.variants_count].some(n => n != null && n !== variants.length) ||
-      (row.offers_count != null && row.offers_count !== offers.length)) return 0;
+  if (variants.length > 1 || offers.length > 1) return 0;
   // Title and transaction hints survive a disabled or withdrawn comparison.
   // Check each primary offer here, before its position can enter either hint.
   if (rankingHold(row, "US", "USD", ["variants", "offers"], { allowVerifiedRead: true })) return 0;
