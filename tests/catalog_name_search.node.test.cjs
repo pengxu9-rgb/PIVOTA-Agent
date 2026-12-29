@@ -45,14 +45,17 @@ function makeCatalogRow(overrides = {}) {
 }
 
 function makeSeedRow(overrides = {}) {
+  const canonicalUrl = overrides.canonical_url !== undefined
+    ? overrides.canonical_url
+    : 'https://www.seedshop.com/products/everyday-mineral-sunscreen';
   return {
     source_table: 'external_product_seeds',
     id: `seed_${Math.random().toString(16).slice(2, 10)}`,
     external_product_id: `ep_${Math.random().toString(16).slice(2, 10)}`,
     title: 'Everyday Mineral Sunscreen',
     domain: 'seedshop.com',
-    canonical_url: 'https://www.seedshop.com/products/everyday-mineral-sunscreen',
-    destination_url: 'https://www.seedshop.com/products/everyday-mineral-sunscreen',
+    canonical_url: canonicalUrl,
+    destination_url: overrides.destination_url !== undefined ? overrides.destination_url : canonicalUrl,
     image_url: 'https://cdn.seedshop.com/img.jpg',
     price_amount: '24.00',
     price: 24,

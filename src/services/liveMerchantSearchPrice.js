@@ -126,6 +126,121 @@ function noteHostAnswer(host, startedAt) {
   if (entry && startedAt >= entry.setAt) hostBackoff.delete(host);
 }
 
+function normalizeVariantCompareToken(raw, productKey, sourceProductId) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (
+    isRestatedProductId(s, productKey)
+    || isRestatedProductId(s, sourceProductId)
+    || s === 'default'
+    || s.endsWith('-default')
+    || s.endsWith('::canonical')
+  ) {
+    return '';
+  }
+  const gid = /^gid:\/\/shopify\/ProductVariant\/(\d+)$/.exec(s);
+  return gid ? gid[1] : s;
+}
+
+function isPivotaWrapperHost(host) {
+  return host === 'pivota.cc' || host.endsWith('.pivota.cc');
+}
+
+function isLiveVariantUnavailable(v) {
+  if (!v || typeof v !== 'object') return false;
+  if (
+    v.available === false
+    || v.in_stock === false
+    || v.inStock === false
+    || v.availableForSale === false
+    || v.available_for_sale === false
+    || v.purchasable === false
+    || v.is_available === false
+    || v.currentlyNotInStock === true
+    || v.currently_not_in_stock === true
+    || v.out_of_stock === true
+    || v.outOfStock === true
+    || v.sold_out === true
+    || v.soldOut === true
+  ) {
+    return true;
+  }
+  if (typeof v.availability === 'string' && v.availability.trim()) {
+    const norm = v.availability.trim().toLowerCase().replace(/^https?:\/\/schema\.org\//, '').replace(/[^a-z0-9]/g, '');
+    if (
+      norm === 'outofstock'
+      || norm === 'oos'
+      || norm === 'soldout'
+      || norm === 'unavailable'
+      || norm === 'false'
+      || norm === 'discontinued'
+      || norm === 'backorder'
+      || norm === 'backordered'
+      || norm === 'preorder'
+      || norm === 'presale'
+    ) {
+      return true;
+    }
+  } else if (v.availability && typeof v.availability === 'object') {
+    if (
+      v.availability.available === false
+      || v.availability.in_stock === false
+      || v.availability.inStock === false
+      || v.availability.availableForSale === false
+      || v.availability.available_for_sale === false
+    ) {
+      return true;
+    }
+    if (typeof v.availability.status === 'string') {
+      const st = v.availability.status.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (st === 'outofstock' || st === 'oos' || st === 'soldout' || st === 'unavailable' || st === 'discontinued') {
+        return true;
+      }
+    }
+  }
+  const invObj = v.inventory && typeof v.inventory === 'object' ? v.inventory : null;
+  for (const rawQty of [
+    v.inventory_quantity,
+    v.inventoryQuantity,
+    v.quantityAvailable,
+    v.quantity_available,
+    v.available_quantity,
+    v.stock_quantity,
+    invObj && invObj.quantityAvailable,
+    invObj && invObj.quantity_available,
+    invObj && invObj.inventory_quantity,
+    invObj && invObj.available,
+  ]) {
+    if (rawQty === null || rawQty === undefined || typeof rawQty === 'boolean') continue;
+    if (typeof rawQty === 'string' && !rawQty.trim()) continue;
+    const qty = Number(rawQty);
+    if (Number.isFinite(qty) && qty <= 0) return true;
+  }
+  return false;
+}
+
+function liveMatchedVariantsForTarget(product, expectedHandle, variantId) {
+  if (!product || typeof product !== 'object') return [];
+  if (product.handle != null && String(product.handle).trim() && expectedHandle) {
+    if (String(product.handle).trim().toLowerCase() !== expectedHandle) return [];
+  }
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (!variants.length) return [];
+  const matching = variantId
+    ? variants.filter((v) => String(v?.id || '') === variantId || String(v?.admin_graphql_api_id || '') === variantId)
+    : variants;
+  if (variantId && matching.length !== 1) return [];
+  for (const v of matching) {
+    if (v?.id != null && v?.admin_graphql_api_id != null) {
+      if (String(v.admin_graphql_api_id) !== `gid://shopify/ProductVariant/${String(v.id)}`) return [];
+    }
+    if (variantId && !String(variantId).startsWith('gid://') && v?.id != null && String(v.id) !== String(variantId)) {
+      return [];
+    }
+  }
+  return matching;
+}
+
 function targetOf(card) {
   const raw = card?.destination_url || card?.merchant_canonical_url || card?.source_url;
   try {
@@ -133,6 +248,9 @@ function targetOf(card) {
     if (url.protocol !== 'https:' || url.username || url.password) return null;
     const match = url.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
     if (!match) return null;
+    const primaryHost = hostKey(url.href);
+    const primaryPort = url.port || '';
+    const primaryHandle = match[1].toLowerCase();
     // A variant id that only restates the product (the synthetic `<pk>::canonical` sku carries the product
     // key) or a derived placeholder (`default`, `<id>-default`) names no variant the store sells: treat it
     // as absent, so the price is verified by the URL's ?variant= or by every variant agreeing, instead of
@@ -145,8 +263,50 @@ function targetOf(card) {
     const productKey = String(card.product_key || card.catalog_product_key || '').trim();
     const sourceProductId = String(card.source_product_id || '').trim();
     if (own && (isRestatedProductId(own, productKey) || isRestatedProductId(own, sourceProductId)
-      || own === 'default' || own.endsWith('-default'))) own = '';
-    const variant = String(own || url.searchParams.get('variant') || '').trim();
+      || own === 'default' || own.endsWith('-default') || own.endsWith('::canonical'))) own = '';
+
+    // Every merchant URL field on the card must agree on storefront host, port, product handle, and any ?variant=.
+    const urlVariantNorms = new Set();
+    let rawUrlVariant = '';
+    for (const candidateRaw of [
+      card?.destination_url,
+      card?.canonical_url,
+      card?.product_url,
+      card?.merchant_canonical_url,
+      card?.source_url,
+    ]) {
+      if (typeof candidateRaw !== 'string' || !candidateRaw.trim()) continue;
+      let cu;
+      try {
+        cu = new URL(candidateRaw.trim());
+      } catch {
+        return null;
+      }
+      const candHost = hostKey(cu.href);
+      if (isPivotaWrapperHost(candHost)) continue;
+      if (cu.protocol !== 'https:' || cu.username || cu.password) return null;
+      if (candHost !== primaryHost || (cu.port || '') !== primaryPort) return null;
+      for (const [k] of cu.searchParams.entries()) {
+        if (k.trim().toLowerCase() === 'selling_plan') return null;
+      }
+      const vParams = [];
+      for (const [k, v] of cu.searchParams.entries()) {
+        if (k.trim().toLowerCase() !== 'variant') continue;
+        const normTok = normalizeVariantCompareToken(v, productKey, sourceProductId);
+        if (!normTok) return null;
+        vParams.push({ raw: String(v).trim(), norm: normTok });
+      }
+      const uniqNorm = [...new Set(vParams.map((x) => x.norm))];
+      if (uniqNorm.length > 1) return null;
+      if (uniqNorm.length === 1) {
+        urlVariantNorms.add(uniqNorm[0]);
+        if (!rawUrlVariant) rawUrlVariant = vParams[0].raw;
+      }
+      const candMatch = cu.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
+      if (candMatch && candMatch[1].toLowerCase() !== primaryHandle) return null;
+    }
+    if (urlVariantNorms.size > 1) return null;
+    const variant = String(own || rawUrlVariant || '').trim();
     return { url: `${url.origin}/products/${match[1]}.json`, variant };
   } catch {
     return null;
@@ -172,7 +332,7 @@ function recordJsonAnswer(priceCache, target, body, market, readAt) {
       priceCache.recordVerifiedPrice({
         host, market, variant_id: String(v?.id || ''), currency: String(v?.price_currency || '').trim().toUpperCase(),
         amount: Number(v?.price), compare_at: v?.compare_at_price != null && v.compare_at_price !== '' ? Number(v.compare_at_price) : null,
-        available: typeof v?.available === 'boolean' ? v.available : null,
+        available: isLiveVariantUnavailable(v) ? false : (typeof v?.available === 'boolean' ? v.available : null),
         handle, source: 'merchant_storefront', writer: 'search', read_at: readAt,
       });
     }
@@ -487,8 +647,21 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
               (selected.admin_graphql_api_id != null && selected.admin_graphql_api_id !== `gid://shopify/ProductVariant/${target.variant}`) ||
               (product.handle != null && product.handle !== expectedHandle)) price = null;
         }
+        const liveMatched = liveMatchedVariantsForTarget(product, expectedHandle, target.variant);
+        const provenOutOfStock = liveMatched.length > 0 && liveMatched.every(isLiveVariantUnavailable);
         if (!price || price.currency !== String(card.currency).toUpperCase()) {
-          cards[index] = { ...card, price_source: card.price_source || 'catalog_offer' };
+          cards[index] = {
+            ...card,
+            price_source: card.price_source || 'catalog_offer',
+            ...(!recallLive && provenOutOfStock
+              ? {
+                  in_stock: false,
+                  availability: 'out_of_stock',
+                  ...(typeof card.available === 'boolean' ? { available: false } : {}),
+                  ...(Object.prototype.hasOwnProperty.call(card, 'inventory_quantity') ? { inventory_quantity: 0 } : {}),
+                }
+              : {}),
+          };
           const failure = fetched.reason || (price ? 'currency_mismatch' : unverifiedPriceReason(fetched.body, target.variant));
           readFailure.set(index, failure);
           countFailure(failure);
@@ -502,18 +675,13 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         liveSettled.add(index);
         if (fetched.cacheHit && !fetched.ownRead) cachedAnswerStamps.push(fetched.asOf);
         if (priceCache && !fetched.cacheHit) recordJsonAnswer(priceCache, target, fetched.body, options.market, fetched.asOf);
-        const matchedVariants = Array.isArray(product?.variants)
-          ? (target.variant
-              ? product.variants.filter((v) => String(v?.id || '') === target.variant || String(v?.admin_graphql_api_id || '') === target.variant)
-              : product.variants)
-          : [];
-        const provenOutOfStock = matchedVariants.length > 0 && matchedVariants.every((v) => v?.available === false);
         // Matching prices across variants are insufficient to establish the selected variant's stock.
         let live_read;
         if (recallLive && !fetched.cacheHit) {
-          if (typeof selected.available === 'boolean') {
+          const selectedUnavail = isLiveVariantUnavailable(selected);
+          if (selectedUnavail || typeof selected.available === 'boolean') {
             live_read = { status: 'verified', source: 'merchant_storefront', market: options.market,
-              variant_id: String(selected.id), variant_in_stock: selected.available,
+              variant_id: String(selected.id), variant_in_stock: selectedUnavail ? false : selected.available,
               currency: price.currency, checked_at: fetched.asOf };
           }
         }

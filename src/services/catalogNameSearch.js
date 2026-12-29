@@ -710,6 +710,7 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       eps.price_currency,
       eps.availability,
       eps.attached_product_key,
+      to_jsonb(eps)->>'attached_variant_id' AS attached_variant_id,
       eps.seed_data,${seedExtractedAtSql}
       ${numericPrice} AS price,
       ${seedCurrencySql('eps')} AS currency,
@@ -725,6 +726,11 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       AND lower(coalesce(eps.seed_data#>>'{source_unavailable_v1,status}', '')) <> 'source_unavailable'
       AND coalesce(eps.seed_data#>>'{source_unavailable_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
       AND lower(coalesce(eps.seed_data#>>'{transaction_readiness_blocker_v1,status}', '')) <> 'source_unavailable'
+      AND coalesce(eps.seed_data#>>'{transaction_readiness_blocker_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
+      AND lower(coalesce(eps.seed_data#>>'{snapshot,source_unavailable_v1,status}', '')) <> 'source_unavailable'
+      AND coalesce(eps.seed_data#>>'{snapshot,source_unavailable_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
+      AND lower(coalesce(eps.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,status}', '')) <> 'source_unavailable'
+      AND coalesce(eps.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
       AND (
         eps.attached_product_key IS NULL
         OR NOT EXISTS (
@@ -800,67 +806,220 @@ function parseUrlVariantSelector(rawUrl, restateIds = []) {
   return { variantId: uniq[0], conflict: false };
 }
 
-function parseVariantEntryPrice(v, fallbackCurrency) {
-  if (!v || typeof v !== 'object') return null;
-  let rawAmt = v.price_amount ?? v.price ?? v.amount ?? null;
-  let rawCur = v.price_currency ?? v.currency ?? v.currency_code ?? v.currencyCode ?? null;
-  if (rawAmt && typeof rawAmt === 'object' && !Array.isArray(rawAmt)) {
-    if (rawAmt.current && typeof rawAmt.current === 'object') {
-      rawCur = rawAmt.current.currency ?? rawAmt.current.currencyCode ?? rawAmt.current.currency_code ?? rawAmt.current.price_currency ?? rawCur;
-      rawAmt = rawAmt.current.amount;
-    } else {
-      rawCur = rawAmt.currency ?? rawAmt.currencyCode ?? rawAmt.currency_code ?? rawAmt.price_currency ?? rawCur;
-      rawAmt = rawAmt.amount;
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isUnavailableSeedBlocker(obj) {
+  if (!isPlainObject(obj)) return false;
+  const sourceUnavail = isPlainObject(obj.source_unavailable_v1) ? obj.source_unavailable_v1 : null;
+  const blocker = isPlainObject(obj.transaction_readiness_blocker_v1) ? obj.transaction_readiness_blocker_v1 : null;
+  if (
+    sourceUnavail
+    && (String(sourceUnavail.status || '').trim().toLowerCase() === 'source_unavailable'
+      || String(sourceUnavail.contract_version || '').trim() === 'external_seed.source_unavailable.v1')
+  ) {
+    return true;
+  }
+  if (
+    blocker
+    && (String(blocker.status || '').trim().toLowerCase() === 'source_unavailable'
+      || String(blocker.contract_version || '').trim() === 'external_seed.source_unavailable.v1')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isSeedRowBlockedOrSuppressed(seedData, snapshot) {
+  const topFlag = seedData?.suppression_flags?.exclude_from_recall;
+  const recallFlag = seedData?.derived?.recall?.suppression_flags?.exclude_from_recall;
+  if (String(topFlag ?? '').trim().toLowerCase() === 'true' || topFlag === true) return true;
+  if (String(recallFlag ?? '').trim().toLowerCase() === 'true' || recallFlag === true) return true;
+  if (isUnavailableSeedBlocker(seedData) || isUnavailableSeedBlocker(snapshot)) return true;
+  return false;
+}
+
+function hasConflictingStorefrontUrls(urls = []) {
+  const hosts = new Set();
+  const handles = new Set();
+  for (const raw of urls) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return true;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
     }
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+    if (host === 'pivota.cc' || host.endsWith('.pivota.cc')) continue;
+    if (u.username || u.password) return true;
+    hosts.add(`${host}:${u.port || ''}`);
+    const m = u.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
+    if (m) handles.add(`${host}:${u.port || ''}/products/${m[1].toLowerCase()}`);
   }
-  if (rawCur == null || (typeof rawCur === 'string' && !rawCur.trim())) {
-    rawCur = fallbackCurrency ?? null;
+  return hosts.size > 1 || handles.size > 1;
+}
+
+function parseVariantEntryPrice(v, fallbackCurrency) {
+  if (!isPlainObject(v)) return { ok: false, conflict: false };
+  const priceObj = isPlainObject(v.price) ? v.price : null;
+  const currentObj = priceObj && isPlainObject(priceObj.current) ? priceObj.current : null;
+
+  const currencies = new Set();
+  for (const rawCur of [
+    v.price_currency,
+    v.currency,
+    v.currency_code,
+    v.currencyCode,
+    priceObj && priceObj.currency,
+    priceObj && priceObj.currencyCode,
+    priceObj && priceObj.currency_code,
+    priceObj && priceObj.price_currency,
+    currentObj && currentObj.currency,
+    currentObj && currentObj.currencyCode,
+    currentObj && currentObj.currency_code,
+    currentObj && currentObj.price_currency,
+  ]) {
+    if (rawCur === null || rawCur === undefined) continue;
+    if (typeof rawCur !== 'string') return { ok: false, conflict: true };
+    const trimmed = rawCur.trim().toUpperCase();
+    if (!trimmed) continue;
+    if (!/^[A-Z]{3}$/.test(trimmed)) return { ok: false, conflict: true };
+    currencies.add(trimmed);
   }
-  if (rawAmt === null || rawAmt === undefined || rawAmt === '') return null;
-  const num = Number(rawAmt);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  const cur = typeof rawCur === 'string' && rawCur.trim() ? rawCur.trim().toUpperCase() : null;
-  return { price: num, currency: cur };
+  if (currencies.size > 1) return { ok: false, conflict: true };
+
+  const amounts = [];
+  for (const rawAmt of [
+    v.price_amount,
+    !priceObj ? v.price : null,
+    priceObj ? priceObj.amount : null,
+    currentObj ? currentObj.amount : null,
+    v.amount,
+  ]) {
+    if (rawAmt === null || rawAmt === undefined || rawAmt === '') continue;
+    if (typeof rawAmt === 'boolean' || typeof rawAmt === 'object') return { ok: false, conflict: true };
+    const num = Number(rawAmt);
+    if (!Number.isFinite(num) || num <= 0) return { ok: false, conflict: true };
+    amounts.push(num);
+  }
+  if (amounts.length === 0) return { ok: false, conflict: false };
+  for (let i = 1; i < amounts.length; i += 1) {
+    if (Math.abs(amounts[i] - amounts[0]) > 0.001) return { ok: false, conflict: true };
+  }
+
+  const fbCur = typeof fallbackCurrency === 'string' && fallbackCurrency.trim()
+    ? fallbackCurrency.trim().toUpperCase()
+    : null;
+  const cur = currencies.size === 1 ? [...currencies][0] : fbCur;
+  return { ok: true, conflict: false, price: amounts[0], currency: cur };
 }
 
 function parseVariantEntryAvailability(v) {
-  if (!v || typeof v !== 'object') return { availability: null, inventoryQuantity: null, isUnavailable: false };
-  const inv = v.inventory_quantity !== undefined && v.inventory_quantity !== null && String(v.inventory_quantity).trim() !== ''
-    ? Number(v.inventory_quantity)
-    : null;
-  if (
-    v.available === false ||
-    v.in_stock === false ||
-    v.inStock === false ||
-    v.availableForSale === false ||
-    v.available_for_sale === false
-  ) {
-    return { availability: 'out_of_stock', inventoryQuantity: inv, isUnavailable: true };
+  if (!isPlainObject(v)) return { availability: null, inventoryQuantity: null, isUnavailable: false };
+  const invObj = isPlainObject(v.inventory) ? v.inventory : null;
+  let parsedInv = null;
+  let zeroOrNegQty = false;
+  let posQty = false;
+  for (const rawQty of [
+    v.inventory_quantity,
+    v.inventoryQuantity,
+    v.quantityAvailable,
+    v.quantity_available,
+    v.available_quantity,
+    v.stock_quantity,
+    invObj && invObj.quantityAvailable,
+    invObj && invObj.quantity_available,
+    invObj && invObj.inventory_quantity,
+    invObj && invObj.available,
+  ]) {
+    if (rawQty === null || rawQty === undefined || typeof rawQty === 'boolean') continue;
+    if (typeof rawQty === 'string' && !rawQty.trim()) continue;
+    const qty = Number(rawQty);
+    if (!Number.isFinite(qty)) continue;
+    if (parsedInv === null) parsedInv = qty;
+    if (qty <= 0) zeroOrNegQty = true;
+    else posQty = true;
   }
+
+  let denied = zeroOrNegQty;
+  if (
+    v.available === false
+    || v.in_stock === false
+    || v.inStock === false
+    || v.availableForSale === false
+    || v.available_for_sale === false
+    || v.purchasable === false
+    || v.is_available === false
+    || v.currentlyNotInStock === true
+    || v.currently_not_in_stock === true
+    || v.out_of_stock === true
+    || v.outOfStock === true
+    || v.sold_out === true
+    || v.soldOut === true
+  ) {
+    denied = true;
+  }
+
+  let stringAvail = null;
   if (typeof v.availability === 'string' && v.availability.trim()) {
-    const unavail = isUnavailableAvailabilityText(v.availability);
-    return { availability: v.availability.trim(), inventoryQuantity: inv, isUnavailable: unavail };
+    stringAvail = v.availability.trim();
+    if (isUnavailableAvailabilityText(stringAvail)) denied = true;
+  } else if (isPlainObject(v.availability)) {
+    if (
+      v.availability.available === false
+      || v.availability.in_stock === false
+      || v.availability.inStock === false
+      || v.availability.availableForSale === false
+      || v.availability.available_for_sale === false
+    ) {
+      denied = true;
+    }
+    if (typeof v.availability.status === 'string' && v.availability.status.trim()) {
+      stringAvail = v.availability.status.trim();
+      if (isUnavailableAvailabilityText(stringAvail)) denied = true;
+    }
   }
-  if (inv !== null && Number.isFinite(inv) && inv <= 0) {
-    return { availability: 'out_of_stock', inventoryQuantity: inv, isUnavailable: true };
+
+  if (denied) {
+    return {
+      availability: 'out_of_stock',
+      inventoryQuantity: zeroOrNegQty ? (parsedInv !== null && parsedInv <= 0 ? parsedInv : 0) : parsedInv,
+      isUnavailable: true,
+    };
+  }
+  if (stringAvail) {
+    return { availability: stringAvail, inventoryQuantity: parsedInv, isUnavailable: false };
   }
   if (
-    v.available === true ||
-    v.in_stock === true ||
-    v.inStock === true ||
-    v.availableForSale === true ||
-    v.available_for_sale === true ||
-    (inv !== null && Number.isFinite(inv) && inv > 0)
+    v.available === true
+    || v.in_stock === true
+    || v.inStock === true
+    || v.availableForSale === true
+    || v.available_for_sale === true
+    || posQty
   ) {
-    return { availability: 'in_stock', inventoryQuantity: inv, isUnavailable: false };
+    return { availability: 'in_stock', inventoryQuantity: parsedInv, isUnavailable: false };
   }
-  return { availability: null, inventoryQuantity: inv, isUnavailable: false };
+  return { availability: null, inventoryQuantity: parsedInv, isUnavailable: false };
 }
 
 function extractVariantEntryIdentity(v, restateIds = []) {
-  if (!v || typeof v !== 'object') return { token: null, conflict: false };
+  if (!isPlainObject(v)) return { token: null, conflict: false };
   const tokens = new Set();
-  for (const cand of [v.variant_id, v.id, v.shopify_variant_id, v.source_variant_id, v.admin_graphql_api_id]) {
+  for (const cand of [
+    v.variant_id,
+    v.variantId,
+    v.id,
+    v.shopify_variant_id,
+    v.shopifyVariantId,
+    v.source_variant_id,
+    v.sourceVariantId,
+    v.admin_graphql_api_id,
+    v.adminGraphqlApiId,
+  ]) {
     if (cand === null || cand === undefined || (typeof cand === 'string' && !cand.trim())) continue;
     const tok = canonicalCardVariantToken(cand, restateIds);
     if (!tok) return { token: null, conflict: true };
@@ -879,6 +1038,7 @@ function resolveVariantScopedPricing({
   urls = [],
   explicitPins = [],
   variants = [],
+  secondaryVariants = null,
   incompleteVariants = false,
   declaredVariantCount = 0,
   restateIds = [],
@@ -888,6 +1048,52 @@ function resolveVariantScopedPricing({
   fallbackAvailability = null,
   fallbackInventoryQuantity = null,
 }) {
+  if (hasConflictingStorefrontUrls(urls)) return { conflict: true };
+  if (Array.isArray(secondaryVariants) && secondaryVariants.length > 0 && Array.isArray(variants) && variants.length > 0) {
+    const primaryRes = resolveVariantScopedPricing({
+      urls,
+      explicitPins,
+      variants,
+      secondaryVariants: null,
+      incompleteVariants,
+      declaredVariantCount,
+      restateIds,
+      title,
+      fallbackPrice,
+      fallbackCurrency,
+      fallbackAvailability,
+      fallbackInventoryQuantity,
+    });
+    const secondaryRes = resolveVariantScopedPricing({
+      urls,
+      explicitPins,
+      variants: secondaryVariants,
+      secondaryVariants: null,
+      incompleteVariants,
+      declaredVariantCount,
+      restateIds,
+      title,
+      fallbackPrice,
+      fallbackCurrency,
+      fallbackAvailability,
+      fallbackInventoryQuantity,
+    });
+    if (primaryRes.conflict || secondaryRes.conflict) return { conflict: true };
+    const pUnavailable = (typeof primaryRes.availability === 'string' && isUnavailableAvailabilityText(primaryRes.availability))
+      || (primaryRes.inventoryQuantity != null && Number(primaryRes.inventoryQuantity) <= 0);
+    const sUnavailable = (typeof secondaryRes.availability === 'string' && isUnavailableAvailabilityText(secondaryRes.availability))
+      || (secondaryRes.inventoryQuantity != null && Number(secondaryRes.inventoryQuantity) <= 0);
+    if (
+      primaryRes.sourceVariantId !== secondaryRes.sourceVariantId
+      || Math.abs(Number(primaryRes.price || 0) - Number(secondaryRes.price || 0)) > 0.001
+      || String(primaryRes.currency || '').toUpperCase() !== String(secondaryRes.currency || '').toUpperCase()
+      || pUnavailable !== sUnavailable
+    ) {
+      return { conflict: true };
+    }
+    return primaryRes;
+  }
+
   const pins = new Set();
   for (const u of urls) {
     const parsed = parseUrlVariantSelector(u, restateIds);
@@ -903,9 +1109,32 @@ function resolveVariantScopedPricing({
   if (pins.size > 1) return { conflict: true };
   let pinnedId = pins.size === 1 ? [...pins][0] : null;
 
-  const cleanVariants = Array.isArray(variants) ? variants.filter((v) => v && typeof v === 'object') : [];
+  const cleanVariants = Array.isArray(variants) ? variants.filter(isPlainObject) : [];
+  const normFallbackCur = typeof fallbackCurrency === 'string' && fallbackCurrency.trim()
+    ? fallbackCurrency.trim().toUpperCase()
+    : null;
+  const byToken = new Map();
   for (const v of cleanVariants) {
-    if (extractVariantEntryIdentity(v, restateIds).conflict) return { conflict: true };
+    const ident = extractVariantEntryIdentity(v, restateIds);
+    if (ident.conflict) return { conflict: true };
+    const money = parseVariantEntryPrice(v, fallbackCurrency);
+    if (money.conflict) return { conflict: true };
+    const av = parseVariantEntryAvailability(v);
+    if (ident.token) {
+      const prev = byToken.get(ident.token);
+      if (prev) {
+        if (prev.money.ok !== money.ok || prev.av.isUnavailable !== av.isUnavailable) return { conflict: true };
+        if (
+          money.ok
+          && (Math.abs(prev.money.price - money.price) > 0.001
+            || String(prev.money.currency || '') !== String(money.currency || ''))
+        ) {
+          return { conflict: true };
+        }
+      } else {
+        byToken.set(ident.token, { money, av });
+      }
+    }
   }
   // Check if the listing title explicitly suffixes a single variant's option title (e.g. "Pro Dryer - Full Size").
   if (!pinnedId && cleanVariants.length > 1 && typeof title === 'string' && title.trim()) {
@@ -927,8 +1156,9 @@ function resolveVariantScopedPricing({
       const matches = cleanVariants.filter((v) => extractVariantEntryIdentity(v, restateIds).token === pinnedId);
       if (matches.length === 0) return { conflict: true }; // pinned variant missing from variants[] -> never take sibling price
       const parsedPrices = matches.map((m) => parseVariantEntryPrice(m, fallbackCurrency));
-      if (parsedPrices.some((p) => !p)) return { conflict: true };
+      if (parsedPrices.some((p) => !p.ok)) return { conflict: true };
       const p0 = parsedPrices[0];
+      if (normFallbackCur && p0.currency && p0.currency !== normFallbackCur) return { conflict: true };
       if (parsedPrices.some((p) => Math.abs(p.price - p0.price) > 0.001 || p.currency !== p0.currency)) {
         return { conflict: true };
       }
@@ -964,7 +1194,7 @@ function resolveVariantScopedPricing({
     const candidates = [];
     for (const v of cleanVariants) {
       const money = parseVariantEntryPrice(v, fallbackCurrency);
-      if (!money || (fallbackCurrency && money.currency && money.currency !== String(fallbackCurrency).trim().toUpperCase())) continue;
+      if (!money.ok || (normFallbackCur && money.currency && money.currency !== normFallbackCur)) continue;
       const av = parseVariantEntryAvailability(v);
       const ident = extractVariantEntryIdentity(v, restateIds);
       candidates.push({
@@ -976,22 +1206,21 @@ function resolveVariantScopedPricing({
         sourceVariantId: ident.token || null,
       });
     }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => {
-        if (a.tier !== b.tier) return a.tier - b.tier;
-        if (a.price !== b.price) return a.price - b.price;
-        return (a.sourceVariantId ? 0 : 1) - (b.sourceVariantId ? 0 : 1);
-      });
-      const chosen = candidates[0];
-      return {
-        conflict: false,
-        sourceVariantId: chosen.sourceVariantId,
-        price: chosen.price,
-        currency: chosen.currency,
-        availability: chosen.availability ?? (chosen.tier === 1 ? 'out_of_stock' : fallbackAvailability),
-        inventoryQuantity: chosen.inventoryQuantity ?? fallbackInventoryQuantity,
-      };
-    }
+    if (candidates.length === 0) return { conflict: true };
+    candidates.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.price !== b.price) return a.price - b.price;
+      return (a.sourceVariantId ? 0 : 1) - (b.sourceVariantId ? 0 : 1);
+    });
+    const chosen = candidates[0];
+    return {
+      conflict: false,
+      sourceVariantId: chosen.sourceVariantId,
+      price: chosen.price,
+      currency: chosen.currency,
+      availability: chosen.availability ?? (chosen.tier === 1 ? 'out_of_stock' : fallbackAvailability),
+      inventoryQuantity: chosen.inventoryQuantity ?? fallbackInventoryQuantity,
+    };
   }
 
   return {
@@ -1007,29 +1236,42 @@ function resolveVariantScopedPricing({
 function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, nowMs = Date.now() } = {}) {
   const table = row.source_table || sourceTable;
   if (table === 'external_product_seeds') {
-    const seedData = row.seed_data && typeof row.seed_data === 'object' ? row.seed_data : {};
-    const snapshot = seedData.snapshot && typeof seedData.snapshot === 'object' ? seedData.snapshot : {};
+    const seedData = isPlainObject(row.seed_data) ? row.seed_data : {};
+    const snapshot = isPlainObject(seedData.snapshot) ? seedData.snapshot : {};
+    const seedBlocked = isSeedRowBlockedOrSuppressed(seedData, snapshot);
     const url = row.canonical_url || row.destination_url || null;
     const rawPrice = row.price != null ? row.price : row.price_amount;
     const numPrice = rawPrice != null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) > 0 ? Number(rawPrice) : null;
     const baseCurrency = row.currency || row.price_currency || null;
     const restateIds = [row.external_product_id, row.id, row.attached_product_key].filter(Boolean);
-    const seedVariants = Array.isArray(seedData.variants) && seedData.variants.length > 0
+    const hasPrimarySeedVariants = Array.isArray(seedData.variants) && seedData.variants.length > 0;
+    const hasSnapshotVariants = Array.isArray(snapshot.variants) && snapshot.variants.length > 0;
+    const seedVariants = hasPrimarySeedVariants
       ? seedData.variants
-      : (Array.isArray(snapshot.variants) ? snapshot.variants : []);
-    const resolvedVariant = resolveVariantScopedPricing({
-      urls: [row.canonical_url, row.destination_url, seedData.canonical_url, seedData.destination_url, snapshot.canonical_url, snapshot.destination_url],
-      explicitPins: [row.attached_variant_id, seedData.attached_variant_id, seedData.selected_variant_id, snapshot.selected_variant_id],
-      variants: seedVariants,
-      incompleteVariants: seedData.variants_incomplete === true || snapshot.variants_incomplete === true,
-      declaredVariantCount: Number(seedData.variant_count || snapshot.variant_count || 0),
-      restateIds,
-      title: row.title || seedData.title || snapshot.title || '',
-      fallbackPrice: numPrice,
-      fallbackCurrency: baseCurrency,
-      fallbackAvailability: row.availability || null,
-      fallbackInventoryQuantity: null,
-    });
+      : (hasSnapshotVariants ? snapshot.variants : []);
+    const secondarySeedVariants = hasPrimarySeedVariants && hasSnapshotVariants ? snapshot.variants : null;
+    const resolvedVariant = seedBlocked
+      ? { conflict: true }
+      : resolveVariantScopedPricing({
+          urls: [row.canonical_url, row.destination_url, seedData.canonical_url, seedData.destination_url, snapshot.canonical_url, snapshot.destination_url],
+          explicitPins: [
+            row.attached_variant_id,
+            seedData.attached_variant_id,
+            snapshot.attached_variant_id,
+            seedData.selected_variant_id,
+            snapshot.selected_variant_id,
+          ],
+          variants: seedVariants,
+          secondaryVariants: secondarySeedVariants,
+          incompleteVariants: seedData.variants_incomplete === true || snapshot.variants_incomplete === true,
+          declaredVariantCount: Number(seedData.variant_count || snapshot.variant_count || 0),
+          restateIds,
+          title: row.title || seedData.title || snapshot.title || '',
+          fallbackPrice: numPrice,
+          fallbackCurrency: baseCurrency,
+          fallbackAvailability: row.availability || null,
+          fallbackInventoryQuantity: null,
+        });
     // ADR-009: unlinked external_product_seeds rows have no mirrored catalog seller of record;
     // carry an explicit row seller when present and never mint the sentinel merchant bucket.
     const seedSellerId = typeof row.merchant_id === 'string' && row.merchant_id.trim() ? row.merchant_id.trim() : null;
@@ -1075,12 +1317,15 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
   const payloadSeed = payload.seed_data && typeof payload.seed_data === 'object' ? payload.seed_data : {};
   const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
   const rawSkuVariant = row.source_variant_id != null ? canonicalCardVariantToken(row.source_variant_id, restateIds) : null;
+  const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
+  const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
   const urlPinCheck = resolveVariantScopedPricing({
-    urls: [row.canonical_url, payload.canonical_url, payload.destination_url],
+    urls: [row.canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url],
     explicitPins: [],
-    variants: Array.isArray(payload.variants) && payload.variants.length > 0
+    variants: hasPayloadVariants
       ? payload.variants
-      : (Array.isArray(payloadSeed.variants) ? payloadSeed.variants : []),
+      : (hasPayloadSeedVariants ? payloadSeed.variants : []),
+    secondaryVariants: hasPayloadVariants && hasPayloadSeedVariants ? payloadSeed.variants : null,
     incompleteVariants: payload.variants_incomplete === true || payloadSeed.variants_incomplete === true,
     declaredVariantCount: Number(payload.variant_count || payloadSeed.variant_count || 0),
     restateIds,
@@ -1834,16 +2079,18 @@ async function searchCatalogByName(input = {}, deps = {}) {
       }
     : null;
 
-  const accepted = [];
-  let cursor = offset;
+  const scanFromStartForLiveFilter = livePriceOn && hasExplicitFilter;
+  const surviving = [];
+  let cursor = scanFromStartForLiveFilter ? 0 : offset;
+  const targetAcceptedCount = scanFromStartForLiveFilter ? offset + pageSize : pageSize;
   let droppedTotal = 0;
   let overlayHalted = false;
   let roundsUsed = 0;
-  const maxChunks = Math.ceil(pageSize / OVERLAY_BATCH_SIZE) + MAX_BACKFILL_ROUNDS;
+  const maxChunks = Math.ceil(targetAcceptedCount / OVERLAY_BATCH_SIZE) + MAX_BACKFILL_ROUNDS;
 
-  while (accepted.length < pageSize && cursor < deduped.length) {
-    const needed = pageSize - accepted.length;
-    const isBackfill = cursor > offset && roundsUsed > 0;
+  while (surviving.length < targetAcceptedCount && cursor < deduped.length) {
+    const needed = targetAcceptedCount - surviving.length;
+    const isBackfill = roundsUsed > 0 && (scanFromStartForLiveFilter ? cursor > targetAcceptedCount : cursor > offset);
     const batchSize = livePriceOn ? Math.min(needed, OVERLAY_BATCH_SIZE) : needed;
     const batchEntries = deduped.slice(cursor, cursor + batchSize);
     cursor += batchEntries.length;
@@ -1902,7 +2149,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
     let keptFromBatch = 0;
     for (const card of batchCards) {
-      if (accepted.length >= pageSize) break;
+      if (surviving.length >= targetAcceptedCount) break;
       const violation = hasExplicitFilter
         ? cardViolatesConstraints(card, { priceMin, priceMax, inStockOnly, servingCurrency })
         : null;
@@ -1914,7 +2161,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         else if (violation === 'currency' && liveStats) liveStats.dropped_currency_count += 1;
         continue;
       }
-      accepted.push(card);
+      surviving.push(card);
       keptFromBatch += 1;
     }
     if (isBackfill && keptFromBatch > 0 && liveStats) {
@@ -1924,8 +2171,12 @@ async function searchCatalogByName(input = {}, deps = {}) {
     if (!hasExplicitFilter && (!livePriceOn || overlayHalted)) break;
   }
 
-  // Recompute final page row count on served rows when constraint drops removed withheld rows.
-  if (oldPriceStats && oldPriceStats.dropped_for_constraint_count > 0) {
+  const accepted = scanFromStartForLiveFilter
+    ? surviving.slice(offset, offset + pageSize)
+    : surviving;
+
+  // Recompute final page row count on served rows when constraint drops or filtered paging sliced rows.
+  if (oldPriceStats && (scanFromStartForLiveFilter || oldPriceStats.dropped_for_constraint_count > 0)) {
     oldPriceStats.rows = accepted.length;
   }
 
@@ -1934,12 +2185,14 @@ async function searchCatalogByName(input = {}, deps = {}) {
     if (card && card[CONNECTED_FIRST_PARTY] !== undefined) delete card[CONNECTED_FIRST_PARTY];
   }
 
-  const adjustedTotal = offset >= deduped.length
-    ? deduped.length
-    : Math.max(offset + accepted.length, deduped.length - droppedTotal);
-  const hasMore = cursor < deduped.length;
+  const adjustedTotal = scanFromStartForLiveFilter
+    ? (cursor >= deduped.length ? surviving.length : Math.max(offset + accepted.length, deduped.length - droppedTotal))
+    : (offset >= deduped.length ? deduped.length : Math.max(offset + accepted.length, deduped.length - droppedTotal));
+  const hasMore = scanFromStartForLiveFilter
+    ? (surviving.length > offset + accepted.length || cursor < deduped.length)
+    : (cursor < deduped.length);
   const pageEmptyReason = accepted.length === 0
-    ? (droppedTotal > 0 ? 'filtered_out' : 'no_match')
+    ? ((scanFromStartForLiveFilter ? (surviving.length === 0 && droppedTotal > 0) : (droppedTotal > 0)) ? 'filtered_out' : 'no_match')
     : undefined;
   return {
     status: 'success',

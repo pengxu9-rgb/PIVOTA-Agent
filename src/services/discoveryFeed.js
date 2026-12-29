@@ -3914,7 +3914,7 @@ function buildDiscoveryContextCacheKey(request) {
   const categories = uniqStrings(request?.scope?.categories, 4).map((value) => normalizeCacheText(value));
   return JSON.stringify({
     ...buyerOfferScopeCacheKeyPart(request),
-    ...(explicitBuyerMarket
+    ...(directReadOn && explicitBuyerMarket
       ? {
           buyer_market: explicitBuyerMarket,
           serving_currency: resolveServingCurrency(explicitBuyerMarket) || null,
@@ -3927,7 +3927,7 @@ function buildDiscoveryContextCacheKey(request) {
     auth_state: String(request?.context?.auth_state || '').trim(),
     scope: {
       brand_names: uniqStrings(request?.scope?.brand_names, 4).map((value) => normalizeCacheText(value)),
-      ...(categories.length > 0 ? { categories } : {}),
+      ...(directReadOn && categories.length > 0 ? { categories } : {}),
     },
     query: {
       text: normalizeCacheText(request?.query?.text),

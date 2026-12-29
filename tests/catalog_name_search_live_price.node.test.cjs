@@ -327,10 +327,12 @@ test('NAME_SEARCH_LIVE_PRICE_ENABLED=1 runs overlay on page > 1 and budget/stock
   );
 
   assert.equal(overlayBatches.length, 1);
-  assert.deepEqual(overlayBatches[0].ids, ['pk-3', 'pk-4']);
+  assert.deepEqual(overlayBatches[0].ids, ['pk-1', 'pk-2', 'pk-3', 'pk-4']);
   assert.equal(overlayBatches[0].market, 'US');
   // Catalog rows receive a merchant_canonical_url hint compatible with liveMerchantSearchPrice.targetOf, then cleaned.
   assert.deepEqual(overlayBatches[0].targetUrls, [
+    'https://example-shop.com/products/pk-1.json',
+    'https://example-shop.com/products/pk-2.json',
     'https://example-shop.com/products/pk-3.json',
     'https://example-shop.com/products/pk-4.json',
   ]);
@@ -338,10 +340,11 @@ test('NAME_SEARCH_LIVE_PRICE_ENABLED=1 runs overlay on page > 1 and budget/stock
   assert.equal(res.page_size, 2);
   assert.equal(res.has_more, true);
   assert.equal(res.total, 6);
+  assert.deepEqual(res.products.map((p) => p.product_id), ['pk-3', 'pk-4']);
   assert.deepEqual(res.products.map((p) => p.price), [26, 26]);
   assert.equal(res.products[0].merchant_canonical_url, undefined);
   assert.equal(res.products[0].price_source, 'merchant_live');
-  assert.equal(res.metadata.name_search.live_price.verified_count, 2);
+  assert.equal(res.metadata.name_search.live_price.verified_count, 4);
   assert.equal(res.metadata.name_search.live_price.rounds, 1);
 });
 
@@ -1016,4 +1019,139 @@ test('Wave 5-6 recheck regressions: variant aliases/conflicts, live handle/GID/s
   });
   assert.equal(partialReport.suites.exact_beauty_64.degraded_queries, 1);
   assert.equal(partialReport.thresholds.passed, false);
+
+  // 6. Supplement regressions: attached_variant_id projection, denials-first stock/money, URL conflict, sold-out foreign/missing price, and live filtered pagination.
+  let capturedSeedSql = '';
+  await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US' },
+    {
+      env: {},
+      now: () => NOW_MS,
+      queryWithBudget: async (sql) => {
+        if (sql.includes('FROM external_product_seeds eps')) capturedSeedSql = sql;
+        return { rows: [] };
+      },
+    },
+  );
+  assert.ok(capturedSeedSql.includes('AS attached_variant_id'));
+  assert.ok(capturedSeedSql.includes('{snapshot,source_unavailable_v1,status}'));
+
+  const availSeedV = { variant_id: '123', price: '5.00', price_currency: 'USD', available: true };
+  const soldSeedV = { variant_id: '123', price: '199.00', price_currency: 'USD', available: false };
+  const sibSeedV = { variant_id: '456', price: '5.00', price_currency: 'USD', available: true };
+  for (const [label, seedRow] of [
+    ['attached-pin-sold', makeSeedRow({
+      id: 'sup_1', canonical_url: 'https://shop.example/products/s1', destination_url: 'https://shop.example/products/s1',
+      attached_variant_id: '123', price: 5, currency: 'USD', seed_data: { variants: [soldSeedV, sibSeedV] },
+    })],
+    ['snapshot-pin-sold', makeSeedRow({
+      id: 'sup_2', canonical_url: 'https://shop.example/products/s2', destination_url: 'https://shop.example/products/s2',
+      price: 5, currency: 'USD', seed_data: { variants: [soldSeedV, sibSeedV], snapshot: { attached_variant_id: '123' } },
+    })],
+    ['dup-no-url', makeSeedRow({
+      id: 'sup_3', canonical_url: 'https://shop.example/products/s3', destination_url: 'https://shop.example/products/s3',
+      price: 5, currency: 'USD', seed_data: { variants: [availSeedV, { ...availSeedV, available: false }] },
+    })],
+    ['nested-money-current', makeSeedRow({
+      id: 'sup_4', canonical_url: 'https://shop.example/products/s4?variant=123', destination_url: 'https://shop.example/products/s4?variant=123',
+      price: 5, currency: 'USD', seed_data: { variants: [{ ...availSeedV, price: { currencyCode: 'SGD', current: { amount: '5.00' } } }] },
+    })],
+    ['snapshot-disagrees', makeSeedRow({
+      id: 'sup_5', canonical_url: 'https://shop.example/products/s5?variant=123', destination_url: 'https://shop.example/products/s5?variant=123',
+      price: 5, currency: 'USD', seed_data: { variants: [availSeedV], snapshot: { variants: [soldSeedV] } },
+    })],
+    ['camel-id-alias', makeSeedRow({
+      id: 'sup_6', canonical_url: 'https://shop.example/products/s6?variant=123', destination_url: 'https://shop.example/products/s6?variant=123',
+      price: 5, currency: 'USD', seed_data: { variants: [{ ...availSeedV, variantId: '456' }] },
+    })],
+    ['conflicting-urls', makeSeedRow({
+      id: 'sup_7', canonical_url: 'https://shop.example/products/s7?variant=123', destination_url: 'https://other.example/products/unrelated?variant=123',
+      price: 5, currency: 'USD', seed_data: { variants: [availSeedV] },
+    })],
+  ]) {
+    const out = await searchCatalogByName(
+      { query: 'hydrating serum', market: 'US', in_stock_only: true, price_max: 25 },
+      { env: {}, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ seedRows: [seedRow] }) },
+    );
+    assert.deepEqual(out.products, [], label);
+  }
+
+  // Sold-out live variant with foreign currency, missing currency, missing price, or stock denial aliases still vetoes stock.
+  for (const [label, liveVariant] of [
+    ['foreign-sold', { id: 123, available: false, price: '20.00', price_currency: 'SGD' }],
+    ['missing-ccy-sold', { id: 123, available: false, price: '20.00', price_currency: null }],
+    ['missing-price-sold', { id: 123, available: false, price: null, price_currency: 'USD' }],
+    ['qty-zero', { id: 123, available: true, quantityAvailable: 0, price: '20.00', price_currency: 'USD' }],
+    ['not-in-stock-flag', { id: 123, available: true, currentlyNotInStock: true, price: '20.00', price_currency: 'USD' }],
+  ]) {
+    const rowIn = makeCatalogRow({
+      product_key: `pk_${label}`,
+      title: 'Hydrating Serum',
+      canonical_url: `https://shop.example/products/${label}?variant=123`,
+      source_variant_id: '123',
+      price: 20,
+      availability: 'in_stock',
+      inventory_quantity: 5,
+      price_checked_at: FRESH_ISO,
+    });
+    const out = await searchCatalogByName(
+      { query: 'hydrating serum', market: 'US', in_stock_only: true },
+      {
+        env: { [LIVE_PRICE_FLAG]: '1', SEARCH_OLD_PRICE_WITHHOLD: 'on' },
+        now: () => NOW_MS,
+        queryWithBudget: mockQueryWithBudget({ catalogRows: [rowIn] }),
+        overlayLivePrices: (payload, opts) =>
+          overlayLiveMerchantSearchPrices(payload, {
+            ...opts,
+            fetchImpl: async () => Response.json({ product: { handle: label, variants: [liveVariant] } }),
+          }),
+      },
+    );
+    assert.deepEqual(out.products, [], label);
+  }
+
+  // Live filtered pagination across pages 1..3 keeps stable total=4, disjoint pages, and accurate has_more.
+  const fiveRows = ['pa', 'pb', 'pc', 'pd', 'pe'].map((id) =>
+    makeCatalogRow({
+      product_key: id,
+      title: `Hydrating Serum ${id.toUpperCase()}`,
+      canonical_url: `https://shop.example/products/${id}?variant=123`,
+      source_variant_id: '123',
+      price: 20,
+      availability: 'in_stock',
+      inventory_quantity: 5,
+      price_checked_at: STALE_ISO,
+    }),
+  );
+  const runLivePage = (page) =>
+    searchCatalogByName(
+      { query: 'hydrating serum', market: 'US', in_stock_only: true, page, page_size: 2 },
+      {
+        env: { [LIVE_PRICE_FLAG]: '1', SEARCH_OLD_PRICE_WITHHOLD: 'on' },
+        now: () => NOW_MS,
+        queryWithBudget: mockQueryWithBudget({ catalogRows: fiveRows }),
+        overlayLivePrices: (payload, opts) =>
+          overlayLiveMerchantSearchPrices(payload, {
+            ...opts,
+            fetchImpl: async (u) => {
+              const h = u.split('/').at(-1).split('.')[0];
+              return Response.json({
+                product: { handle: h, variants: [{ id: 123, available: h !== 'pa', price: '17.00', price_currency: 'USD' }] },
+              });
+            },
+          }),
+      },
+    );
+  const lp1 = await runLivePage(1);
+  const lp2 = await runLivePage(2);
+  const lp3 = await runLivePage(3);
+  assert.deepEqual(lp1.products.map((p) => p.product_id), ['pb', 'pc']);
+  assert.deepEqual(lp2.products.map((p) => p.product_id), ['pd', 'pe']);
+  assert.deepEqual(lp3.products.map((p) => p.product_id), []);
+  assert.equal(lp1.total, 4);
+  assert.equal(lp2.total, 4);
+  assert.equal(lp3.total, 4);
+  assert.equal(lp1.has_more, true);
+  assert.equal(lp2.has_more, false);
+  assert.equal(lp3.has_more, false);
 });

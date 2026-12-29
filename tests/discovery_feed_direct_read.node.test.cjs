@@ -947,4 +947,57 @@ test('Wave 5-6 recheck regressions: attached_variant_id, stock aliases/duplicate
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
+
+  // 5. Denials-first stock/money/URL/nested-availability checks + catalog_skus schema fallback.
+  const activeFull = { variant_id: '199001', title: '100ml', price_amount: 199, price_currency: 'USD', available: true };
+  const extraBadSeeds = [
+    makeSeedRow({
+      id: 's_nested_avail_obj', external_product_id: 's_nested_avail_obj', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/na?variant=199001', destination_url: 'https://skin.example/products/na?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...activeFull, availability: { available: false } }] },
+    }),
+    makeSeedRow({
+      id: 's_inv_obj_zero', external_product_id: 's_inv_obj_zero', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/iz?variant=199001', destination_url: 'https://skin.example/products/iz?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...activeFull, inventory: { quantityAvailable: 0 } }] },
+    }),
+    makeSeedRow({
+      id: 's_ccy_contradict', external_product_id: 's_ccy_contradict', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/cc?variant=199001', destination_url: 'https://skin.example/products/cc?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...activeFull, currencyCode: 'SGD' }] },
+    }),
+    makeSeedRow({
+      id: 's_mixed_amt_ccy', external_product_id: 's_mixed_amt_ccy', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/mc?variant=199001', destination_url: 'https://skin.example/products/mc?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...activeFull, price: { amount: '11', currencyCode: 'SGD' } }] },
+    }),
+    makeSeedRow({
+      id: 's_mixed_false', external_product_id: 's_mixed_false', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/mf?variant=199001', destination_url: 'https://skin.example/products/mf?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...activeFull, availability: 'out_of_stock' }] },
+    }),
+  ];
+  let threwMissingSkus = false;
+  const fallbackRes = await readDiscoveryFeedDirectCandidates(
+    { queries: ['barrier serum'], market: 'US', limit: 10 },
+    {
+      queryWithBudget: async (sql) => {
+        if (sql.includes('LEFT JOIN catalog_skus')) {
+          threwMissingSkus = true;
+          const err = new Error('relation "catalog_skus" does not exist');
+          err.code = '42P01';
+          throw err;
+        }
+        return { rows: sql.includes('FROM catalog_products p') ? [freshCatalog] : extraBadSeeds };
+      },
+    },
+  );
+  assert.equal(threwMissingSkus, true);
+  assert.equal(fallbackRes.complete, true);
+  assert.deepEqual(fallbackRes.products.map((p) => p.product_id), ['pk_fresh_good']);
 });
