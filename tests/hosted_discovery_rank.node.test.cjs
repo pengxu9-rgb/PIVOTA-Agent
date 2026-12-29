@@ -1,6 +1,7 @@
 'use strict';
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
+const { rankFixture } = require('./_support/hostedRankScope.cjs');
 const flag = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK';
 const agent = 'agent_0123456789abcdef';
 let client, door;
@@ -21,10 +22,10 @@ function product(n, title, labels = ['Default Title']) {
   };
 }
 
-async function search(query, products, { flags, primary = [], active = true, metadata = {} } = {}) {
+async function search(query, products, { flags, primary = [], active = true, metadata = {}, now = Date.now, log } = {}) {
   const env = { [flag]: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent, SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
-    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...flags };
+    ...rankFixture(now()), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...flags };
   const auth = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => active ? agent : null };
   let calls = 0;
   const supplier = client.createHostShopifyCatalogClient({
@@ -34,7 +35,7 @@ async function search(query, products, { flags, primary = [], active = true, met
       return { status: 200, json: async () => ({ result: { structuredContent: { ucp: { status: 'success' }, products } } }) };
     },
   });
-  const serve = door.createGlobalCatalogServe({ env, getHostedReader: () => null, search: a => supplier.search(a) });
+  const serve = door.createGlobalCatalogServe({ env, now, log, getHostedReader: () => null, search: a => supplier.search(a) });
   const inner = Object.freeze({ success: true, status: 'success', products: primary, metadata });
   const surface = door.globalCatalogServeSurface({ tools: [], callTool: () => inner }, { serve, invokeContext: () => auth });
   const response = await surface.callTool('search_catalog', { query, market: 'US', page: 1 });
@@ -116,6 +117,101 @@ test('ambiguous searches, models and numeric sizes keep their specialized rankin
   const { discoveryMatches } = await import('../mcp-server/src/hostedDiscoveryRank.js');
   for (const q of ['shoe Z456','8 oz lipstick','size 42 shoe','X1 Pro','shirt -red','serum without fragrance','A or B']) {
     assert.equal(discoveryMatches(q), null, q);
+  }
+});
+
+test('native descriptions require the whole title and keep the price, option and purchase contract', async () => {
+  for (const [query, part, item] of [
+    ['白色陶瓷茶壶', '白色陶瓷茶壶盖', '白色 陶瓷 茶壶'],
+    ['純棉浴巾', '純棉浴巾架', '純棉 浴巾'],
+    ['ガラス製の花瓶', 'ガラス製の花瓶用スタンド', 'ガラス製の 花瓶'],
+    ['파란색 유리 물병', '파란색 유리 물병 뚜껑', '파란색 유리 물병 600ml'],
+    ['유리 물병', '유리 물병용 가방', '유리 물병'],
+  ]) {
+    const rows = [product(1, part), product(2, item)];
+    const off = await search(query, rows, {flags:{[flag]:'0'}});
+    const answer = await search(query, rows);
+    assert.deepEqual(titles(off), [part, item]);
+    assert.deepEqual(titles(answer), [item, part], query);
+    assert.match(answer.shopify_catalog_note, lead);
+    assert.equal(answer.shopify_catalog_results[0].matched_shopify_variant_id, undefined);
+    assert.equal(answer.shopify_catalog_results[0].price_is_informational, true);
+    assert.deepEqual(answer.shopify_catalog_results[0].catalog_variants, off.shopify_catalog_results[1].catalog_variants);
+  }
+});
+
+test('one printed measurement can match the same observed size, without joining digits or dropping constraints', async () => {
+  const query = '保温水壶 350ml';
+  function sized(title, label, axis = 'Capacity') {
+    const p = product(2, title, [label]);
+    p.variants[0].options = [{name:axis, label}];
+    return p;
+  }
+  const part = product(1, '保温水壶盖 350ml');
+  const right = sized('保温水壶３５０ mL', '350 mL');
+  const answer = await search(query, [part, right]);
+  assert.deepEqual(titles(answer), [right.title, part.title]);
+  assert.match(answer.shopify_catalog_note, lead);
+  for (const wrong of [
+    sized('保温水壶1350ml', '350ml'), sized('保温水壶3.50ml', '350ml'),
+    sized('保温水壶350g', '350ml'), sized('保温水壶350ml', '3 50ml'),
+    sized('保温水壶350ml', '350ml', 'Model'), sized('保温水壶350ml', '500ml'),
+    sized('保温水壶350ml两件套', '350ml'), sized('350ml保温水壶', '350ml'),
+    sized('保温水壶', '350ml'), sized('保温水壶350ml', '壶盖'),
+  ]) {
+    const result = await search(query, [part, wrong]);
+    assert.doesNotMatch(result.shopify_catalog_note, lead, JSON.stringify(wrong));
+    assert.deepEqual(titles(result), [part.title, wrong.title]);
+  }
+});
+
+test('native names never use substring, translation, accessory or independent option evidence', async () => {
+  for (const [query, title, label = 'Default Title'] of [
+    ['真空保温杯', '真空保温杯清洁刷'], ['真空保温杯', '仿真空保温杯'],
+    ['真空保温杯', '保温杯', '真空'], ['真空保温杯', '真空保温杯', '杯盖'],
+    ['真空保温杯', '真空保温杯 350ml 2件'], ['赤い傘', '赤い傘の袋'],
+    ['赤い傘', '赤い傘', '袋のみ'], ['青い財布', '青い財布ではない'],
+    ['흰색 운동화', '흰색 운동화 끈'], ['흰색 운동화', '흰색 운동화', '검은색'],
+    ['흰색 운동화', '검은색 운동화'], ['흰색 운동화', 'White sneakers'],
+    ['손 수건', '손수건'], ['유리 물병', '물병 유리'],
+  ]) {
+    const result = await search(query, [product(1, title, [label])]);
+    assert.doesNotMatch(result.shopify_catalog_note, lead, title);
+  }
+});
+
+test('native privacy, comparison, exclusion, model and unsupported numeric expressions abstain', async () => {
+  const { discoveryMatches } = await import('../mcp-server/src/hostedDiscoveryRank.js');
+  for (const q of ['黑色或白色雨伞', '不带盖的水杯', '紅色以外的包', '青い傘ではない', 'かばん以外',
+    '뚜껑 없는 물병', '물병 말고 컵', '컵 또는 접시', '유리 물병 3 50ml', '保温水壶 350ml 2个',
+    '水筒 0ml', '水筒２m²', '水筒 10-20cm', '携帯 X300', '물병\u200b뚜껑',
+    '杯子郵遞區號', '電話番号水筒', '물병 배송지']) {
+    assert.equal(discoveryMatches(q), null, q);
+  }
+});
+
+test('native promotion abstains for a plausible primary, scope changes and conflicting seller evidence', async () => {
+  const query = '노란색 유리병';
+  const rows = [product(1, '노란색 유리병 덮개'), product(2, '노란색 유리병 400ml')];
+  for (const options of [
+    { primary:[{title:'유리병 노란색 대형'}] }, { active:false }, { metadata:{incomplete:true} },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK:'0'} },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION:'1'} },
+    { flags:{SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ:'1'} },
+  ]) {
+    const result = await search(query, rows, options);
+    assert.doesNotMatch(result.shopify_catalog_note || '', lead);
+    if (result.shopify_catalog_results) assert.deepEqual(titles(result), rows.map(p => p.title));
+  }
+  for (const conflict of [
+    p => { p.variants[0].availability.available = false; }, p => { p.variants[0].price.amount = 0; },
+    p => { p.variants[0].options = [{name:'색상', label:'검은색'}]; },
+    p => { p.variant_count = 2; }, p => { p.in_stock = false; },
+  ]) {
+    const bad = structuredClone(rows[1]);
+    conflict(bad);
+    const result = await search(query, [rows[0], bad]);
+    assert.doesNotMatch(result.shopify_catalog_note, lead);
   }
 });
 
@@ -433,4 +529,56 @@ test('independent option labels must support the sold item even without a with c
   }
   const mug = product(2, 'Ceramic coffee mug 12 oz', ['Mug only']);
   assert.equal(titles(await search('coffee mug', [product(1, 'Other'), mug]))[0], mug.title);
+});
+
+test('an explicitly different primary capacity cannot displace a complete same-size listing', async () => {
+  for (const [name, accessory] of [
+    ['保温水壶', '保温水壶盖'], ['保温ボトル', '保温ボトル用カバー'], ['보온 물병', '보온 물병 뚜껑'],
+  ]) {
+    const query = name + ' 350ml';
+    const rows = [product(1, accessory + ' 350ml'), product(2, query)];
+    const check = async (sizes, promote) => {
+      const primary = sizes.map(size => ({ title: name + size }));
+      const answer = await search(query, rows, { primary });
+      assert.equal(lead.test(answer.shopify_catalog_note), promote, query + JSON.stringify(sizes));
+      assert.equal(titles(answer)[0], rows[Number(promote)].title);
+    };
+    await check([' ７５０ mL'], true);
+    for (const sameOrUnknown of ['', ' 350.0ml', ' 0.35L', ' 350ml / 750ml']) {
+      await check([' 750ml', sameOrUnknown], false);
+    }
+  }
+});
+
+test('a longer primary compound may describe packaging, so order Shopify alone without cross-source advice', async () => {
+  for (const [query, part, longer] of [
+    ['ガラス製の花瓶', 'ガラス製の花瓶用台座', 'ガラス製の花瓶用包装箱'],
+    ['白色陶瓷茶壶', '白色陶瓷茶壶盖', '白色陶瓷茶壶收纳箱'],
+    ['유리 물병', '유리 물병 뚜껑', '유리 물병 포장용 상자'],
+  ]) {
+    const rows = [product(1, part), product(2, query)];
+    const primary = Object.freeze([{ title: longer }]);
+    const response = await search(query, rows, { primary });
+    assert.deepEqual(titles(response), [query, part]);
+    assert.doesNotMatch(response.shopify_catalog_note, lead);
+    for (const title of [query, query + ' 500ml']) {
+      const tied = await search(query, rows, { primary: [...primary, { title }] });
+      assert.deepEqual(titles(tied), [part, query]);
+      assert.doesNotMatch(tied.shopify_catalog_note, lead);
+    }
+  }
+});
+
+test('expiry during final telemetry drops ranking while independent search access preserves ordinary order', async () => {
+  const name = '白色陶瓷茶壶';
+  const rows = [product(1, name + '盖'), product(2, name)];
+  let now = 1900000000000;
+  const normal = await search(name, rows, { now: () => now });
+  assert.deepEqual(titles(normal), [name, name + '盖']);
+  const response = await search(name, rows, {
+    now: () => now, log: { info() { now += 3600000; } },
+  });
+  assert.equal(now, 1900003600000);
+  assert.deepEqual(titles(response), [name + '盖', name]);
+  assert.doesNotMatch(response.shopify_catalog_note, lead);
 });

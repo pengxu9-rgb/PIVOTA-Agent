@@ -1,6 +1,7 @@
 'use strict';
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
+const { rankFixture } = require('./_support/hostedRankScope.cjs');
 
 let createHostShopifyCatalogClient, createGlobalCatalogServe, globalCatalogServeSurface;
 before(async () => {
@@ -22,7 +23,7 @@ async function inspect(variantFields, productFields, enabled = true, transaction
     SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION: transaction ? '1' : '0',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent,
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
-    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]',
+    ...rankFixture(),
     MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
   };
   const auth = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => agent };

@@ -621,6 +621,24 @@ test('a preview carries what the store cart charged, and no answer about it can 
   assert.equal(state.calls.at(-1).headers[header], undefined);
 });
 
+test('the private preview opt-out applies only to one US unit over OAuth', async () => {
+  const hosted = { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'fixture' };
+  const headers = [];
+  for (const [credentials, input, expected] of [
+    [hosted, prepare, undefined], [auth, prepare, 'v1'], [hosted, { ...prepare, quantity: 2 }, 'v1'],
+    [hosted, { ...prepare, market_country: 'CA' }, 'v1'], [hosted, { ...prepare, purpose: 'product_read' }, undefined],
+  ]) {
+    const client = createAgentPurchaseCreateClient({ baseUrl, authHeaders: () => credentials, suppressTrialCart: () => true,
+      fetchImpl: async (_url, req) => {
+        headers.push(req.headers);
+        return { status: 409, text: async () => '{"error":"row_variant_unverified"}' };
+      } });
+    await client.preparePurchase({ ...input, item_source: 'cart_link' });
+    assert.equal(headers.at(-1)['X-Pivota-Cart-Check'], expected);
+  }
+  assert.equal(headers.length, 5);
+});
+
 test('hosted contact is a separate live gate for URL purchases and preserves both existing address contracts', async t => {
   const { state, surface, error } = await fixture(t, collectFlags);
   const rpc = await nativeAdapter(surface);

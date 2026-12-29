@@ -302,7 +302,9 @@ function createAgentPurchaseCreateClient(deps = {}) {
     }
     // Only the preview of one named item: the backend may then say what the store's own cart charges for it.
     const exactPreview = prepare && Object.hasOwn(body, 'variant_id') && body.purpose !== 'product_read';
-    if (exactPreview) headers[CART_CHECK_HEADER] = CART_CHECK_VERSION;
+    const requestCart = exactPreview && !(headers['X-Pivota-Purchase-OAuth'] && body.market_country === 'US' &&
+      body.quantity === 1 && deps.suppressTrialCart?.() === true);
+    if (requestCart) headers[CART_CHECK_HEADER] = CART_CHECK_VERSION;
     // Negotiate optional evidence only on the signed guest preview. Older
     // backends ignore the header. Never forward caller-supplied diagnostics.
     const requestCompatibility = exactPreview && body.quantity === 1 && !!headers[AGENPAZ_POLICY_HEADER] && !isSandbox(env);
@@ -378,16 +380,16 @@ function createAgentPurchaseCreateClient(deps = {}) {
 
     // Unknown statuses, malformed responses and timeouts retain the
     // reservation. Only the existing parser can confirm a final answer.
-    const result = classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest, requestCompatibility);
+    const result = classifyPost(status, parsed, prepare, body, requestCart, hosted, linkRequest, requestCompatibility);
     if (result.kind !== KIND.unavailable) completed?.();
     return result;
   }
 
-  function classifyPost(status, parsed, prepare, body, exactPreview, hosted, linkRequest, requestCompatibility) {
+  function classifyPost(status, parsed, prepare, body, requestCart, hosted, linkRequest, requestCompatibility) {
     // Only reads and exact A2A previews can carry conditional offers. Never
     // extend the strict selection witness, options response or create request.
     const extra = prepare && isPlainObject(parsed) && Object.hasOwn(parsed, 'promotion') ? 1 : 0;
-    const cartCheck = exactPreview && isPlainObject(parsed) && Object.hasOwn(parsed, 'cart_check') ? 1 : 0;
+    const cartCheck = requestCart && isPlainObject(parsed) && Object.hasOwn(parsed, 'cart_check') ? 1 : 0;
     const diagnostic = requestCompatibility && isPlainObject(parsed) && Object.hasOwn(parsed, 'checkout_compatibility') ? 1 : 0;
     if (prepare && status === 200 && body.purpose === 'product_read') {
       // A read that named no item can be answered with the product's options instead of one of them.

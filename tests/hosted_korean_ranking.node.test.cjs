@@ -2,6 +2,7 @@
 
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
+const { rankFixture } = require('./_support/hostedRankScope.cjs');
 const original = process.env;
 // The trial treats a model code as a product identifier. Explicit budgets
 // are still scoped primary searches, outside the ranking pilot.
@@ -38,7 +39,7 @@ function product(title, id, raw = {}, fields = {}) {
 function fixture({ config, auth, change, page = primary, products = [product('Holder', 123456), product(query, 123457)],
   stock = true, onRead, respond = reply => reply } = {}) {
   const env = { [trial]: agent, [korean]: '1', [compare]: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
-    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...config };
+    ...rankFixture(Date.parse(iso)), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...config };
   const context = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => agent, ...auth };
   const calls = [], log = [], reads = [];
   const serve = door.createGlobalCatalogServe({ env, now: () => Date.parse(iso),
@@ -116,6 +117,9 @@ test('a listing-level mismatch and partial supplier data never produce an ungrou
 
 test('no late enrollment or rank on a degraded, scoped, withheld, replayed or non-US response', async () => {
   for (const o of [
+    { config: { SHOPIFY_HOSTED_TRIAL_SCOPE_JSON: '' } },
+    { change: env => { delete env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON; } },
+    { change: env => { Object.assign(env, rankFixture(Date.parse(iso) + 1000)); } },
     { config: { [compare]: '0' }, change: env => { env[compare] = '1'; } },
     { change: env => { env[compare] = '0'; } },
     { config: { [store]: '1' }, onRead: env => { env[compare] = '0'; } },
@@ -328,6 +332,11 @@ test('revocation during a merchant read suppresses the trial page and its guidan
     auth: { activeCatalogTesterId: () => active ? agent : null }, onRead: () => { active = false; } });
   assert.equal(await f.ask(), primary);
   assert.deepEqual(f.reads, ['123455']);
+  const rotated = fixture({ config: transactional, products: [listing(query, 123455)],
+    onRead: env => { Object.assign(env, rankFixture(Date.parse(iso) + 1000)); } });
+  const response = await rotated.ask();
+  assert.doesNotMatch(response.shopify_catalog_note, /Store-checked|Inspect/);
+  assert.equal(response.shopify_catalog_results[0].catalog_variants[0].store_check, undefined);
   const disabled = fixture({ config: transactional, products: [listing(query, 123455)],
     onRead: env => { env[transaction] = '0'; } });
   assert.doesNotMatch((await disabled.ask()).shopify_catalog_note, /Store-checked/);
