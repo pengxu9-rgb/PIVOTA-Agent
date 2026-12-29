@@ -90,9 +90,10 @@ function createUrlPilotReservations({ db = require('../db'), log = require('../l
     let id;
     try {
       const { agent, rpm, concurrency } = input || {};
-      if (typeof agent !== 'string' || !/^agent_url_[od]_[0-9a-f]{16}$/.test(agent) ||
+      if (typeof agent !== 'string' || !/^agent_url_[odg]_[0-9a-f]{16}$/.test(agent) ||
           !Number.isSafeInteger(rpm) || rpm < 1 || rpm > 600 ||
           !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 20 ||
+          (agent.startsWith('agent_url_g_') && (rpm > 60 || concurrency > 2)) ||
           !spareCapacity(db)) return unavailable();
 
       const key = createHash('sha256').update('gateway-url-pilot-v1:').update(agent).digest();

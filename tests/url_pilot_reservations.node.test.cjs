@@ -120,3 +120,16 @@ test('absent or broken shared clients always refuse new operations', async () =>
     assert.deepEqual(await createUrlPilotReservations({ db, log: null }).reserve(input), denied);
   }
 });
+
+test('Gemini reviews have their own reservation identity and a smaller hard ceiling', async () => {
+  const { reserve, calls } = fixture();
+  const gemini = { ...input, agent: 'agent_url_g_0123456789abcdef', rpm: 60 };
+  assert.deepEqual(await reserve({ ...gemini, rpm: 61 }), denied);
+  assert.deepEqual(await reserve({ ...gemini, concurrency: 3 }), denied);
+  assert.equal(calls.length, 0);
+  const review = await reserve(gemini);
+  const ordinary = await reserve(input);
+  assert.notDeepEqual(calls[0].args[2], calls[1].args[2]);
+  assert.equal(await review.release(), true);
+  assert.equal(await ordinary.release(), true);
+});
