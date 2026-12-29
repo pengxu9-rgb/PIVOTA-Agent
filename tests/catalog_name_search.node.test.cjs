@@ -735,3 +735,21 @@ test('partnerNameSearchSurface empty_fallback preserves locked decisions, strict
     }
   }
 });
+
+test('compound name searches bind every PostgreSQL parameter on both catalog reads', async () => {
+  for (const query of ['yoga mat', 'midnight milk better aging sleep mask', 'stainless steel water bottle']) {
+    const statements = [];
+    await searchCatalogByName({ query, market: 'US', page_size: 10 }, {
+      env: {},
+      queryWithBudget: async (sql, params) => {
+        statements.push({ sql, params });
+        return { rows: [] };
+      },
+    });
+    assert.equal(statements.length, 2);
+    for (const { sql, params } of statements) {
+      const used = [...new Set([...sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])))];
+      assert.deepEqual(used.sort((a, b) => a - b), params.map((_, i) => i + 1), query);
+    }
+  }
+});

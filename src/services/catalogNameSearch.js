@@ -404,7 +404,8 @@ function computeNameMatch(row, parsed) {
 function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, priceMin, priceMax, inStockOnly, candidateLimit }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
-  const headClauses = parsed.headAlternatives.map((alt) => {
+  // Bind only the chosen predicate. An unused alternative leaves untyped PostgreSQL parameters (42P18).
+  const headClauses = parsed.headTerms.length > 1 ? [] : parsed.headAlternatives.map((alt) => {
     const words = alt.split(' ').filter(Boolean);
     if (words.length === 1) return `p.name_norm LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
     return `(${words.map((w) => `p.name_norm LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
@@ -504,7 +505,8 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
 function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
-  const headClauses = parsed.headAlternatives.map((alt) => {
+  // Bind only the chosen predicate. An unused alternative leaves untyped PostgreSQL parameters (42P18).
+  const headClauses = parsed.headTerms.length > 1 ? [] : parsed.headAlternatives.map((alt) => {
     const words = alt.split(' ').filter(Boolean);
     if (words.length === 1) return `eps.search_text LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
     return `(${words.map((w) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
