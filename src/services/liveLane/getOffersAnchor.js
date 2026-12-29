@@ -101,8 +101,90 @@ function anchorFromServedOffers(offers, answer = {}, { productId = null } = {}) 
   };
 }
 
+/**
+ * An https URL with query string and fragment stripped, for deriving a safe partner_input anchor URL without
+ * leaking tokens, emails, UTM parameters, or session identifiers. Null when invalid or not https.
+ */
+function stripUrlQueryAndHash(value) {
+  const raw = httpsUrl(value);
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return null;
+    const clean = `${u.origin}${u.pathname}`;
+    return clean.length <= MAX_URL && hostOf(clean) ? clean : null;
+  } catch {
+    return null;
+  }
+}
+
+const SLUG_HEX_ID_RE = /^[0-9a-f]{8,}$/i;
+const SLUG_PATH_RE = /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?\/products\/([^/]+?)(?:\.json|\.js)?\/?$/i;
+
+function slugTokenDropped(tok) {
+  if (!tok) return true;
+  if (/[@\\?=/:]/.test(tok)) return true;
+  if (/\d{7,}/.test(tok)) return true;
+  if (SLUG_HEX_ID_RE.test(tok)) return true;
+  const digits = (tok.match(/\d/g) || []).length;
+  const letters = (tok.match(/[A-Za-z]/g) || []).length;
+  return tok.length >= 12 && digits >= 3 && letters >= 3;
+}
+
+/**
+ * Derive clean product words from a `/products/<handle>` URL path (supporting optional Markets locale prefix,
+ * `/collections/<c>`, and `.json`/`.js` suffix). Only the pathname is inspected; query and hash are ignored.
+ * Drops opaque IDs, hex hashes, long digit runs, and mixed-alphanumeric tokens. Returns null if no usable words remain.
+ */
+function productSlugWordsFromUrl(value) {
+  if (typeof value !== 'string' || value.length > 4096) return null;
+  let u;
+  try { u = new URL(value.trim()); } catch { return null; }
+  if (!/^https?:$/i.test(u.protocol) || u.username || u.password) return null;
+  if (!hostOf(u.hostname)) return null;
+  const match = SLUG_PATH_RE.exec(u.pathname);
+  if (!match) return null;
+  let handle = match[1];
+  try { handle = decodeURIComponent(handle); } catch { /* keep raw segment */ }
+  const tokens = handle
+    .replace(/\.[^.]+$/i, (ext) => (/^\.(json|js)$/i.test(ext) ? '' : ext))
+    .split(/[-_\s]+/u)
+    .map((t) => t.trim())
+    .filter((t) => t && !slugTokenDropped(t));
+  const joined = text(tokens.slice(0, 12).join(' '));
+  return joined && /[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(joined) ? joined : null;
+}
+
+/**
+ * Build a `source: 'partner_input'` anchor for an unresolved partner `get_offers` call from `partnerText`
+ * ({ brand, title, variant_title }), optional `partnerUrl` (deriving title words from `/products/<handle>` only when
+ * `partnerText` lacks a title, and stripping query/hash from `url`), and optional `partnerGtin`.
+ * Returns null when no usable title can be formed.
+ */
+function anchorFromPartnerInput({ partnerText = null, partnerUrl = null, partnerGtin = null } = {}) {
+  const pt = isObj(partnerText) ? partnerText : {};
+  const cleanUrl = stripUrlQueryAndHash(partnerUrl);
+  const host = cleanUrl ? hostOf(cleanUrl) : null;
+  const title = text(pt.title) || productSlugWordsFromUrl(partnerUrl);
+  if (!title) return null;
+  return {
+    source: 'partner_input',
+    host,
+    url: cleanUrl,
+    title,
+    variant_title: text(pt.variant_title),
+    brand: text(pt.brand),
+    price: null,
+    currency: null,
+    image_url: null,
+    gtin: id(partnerGtin),
+    product_id: null,
+    variant_id: null,
+  };
+}
+
 module.exports = {
-  anchorFromServedOffers, anchorOfferOf, hostOf,
+  anchorFromServedOffers, anchorOfferOf, anchorFromPartnerInput, productSlugWordsFromUrl, stripUrlQueryAndHash, hostOf,
   // The Listing bounds, for the catalog candidates too.
   capText: (v) => text(v), capUrl: httpsUrl, capId: id, MAX_TEXT, MAX_URL, MAX_ID,
 };

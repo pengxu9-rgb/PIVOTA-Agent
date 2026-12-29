@@ -73,7 +73,7 @@ const onDoor = (fn, call = { door: 'mcp', synthetic: false }) => runOnPartnerDoo
 
 test('absent or off: the answer is byte-identical to the answer without the dep, and the lane is never called', async () => {
   const want = await baseline();
-  for (const mode of ['off', '', 'on', 'enforce']) {
+  for (const mode of ['off', '', 'enforce']) {
     const { lane, seen } = spyLane({ mode });
     const { d, fetched } = deps({ liveLane: lane });
     const got = await onDoor(() => makeGetOffers(d)(ARGS));

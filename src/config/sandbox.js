@@ -476,8 +476,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   // Production-only observation and purchase-intent writes.
   { name: 'SHOPPING_AGENT_OFFER_TRACE_ENABLED' },
   { name: 'AGENT_PURCHASE_OFFER_TRACE_ENABLED' },
-  // The get_offers live lane's shadow (src/services/liveLane/getOffersLiveLane.js readMode): a catalog search + judge.
+  // The get_offers live lane (src/services/liveLane/getOffersLiveLane.js): off | shadow | on, plus per-agent allowlist.
   { name: 'LIVE_LANE_SERVE' },
+  { name: 'LIVE_LANE_SERVE_AGENT_IDS' },
   // Its five-stage form (src/services/liveLane/getOffersLiveShadow.js): also visits stores through the relay. It does
   // nothing without LIVE_LANE_SERVE=shadow; refused by its own name as well.
   { name: 'LIVE_LANE_SHADOW_STAGES' },

@@ -274,6 +274,26 @@ function offerToSignal(offer, { productId = null, freshPriceContract = false, no
       ...(Array.isArray(offer.variants) && offer.variants.length
         ? { variant_count: Number.isInteger(offer.variant_count) ? offer.variant_count : offer.variants.length, variants: offer.variants.map(toVariantOption).filter(Boolean) }
         : {}),
+      // Judge-confirmed Shopify Global Catalog live-lane offer fields (LIVE_LANE_SERVE=on or allowlisted agent).
+      // Absent on all other offers, keeping them byte-identical.
+      ...(offer.source === 'shopify_global_catalog'
+        ? {
+            source: 'shopify_global_catalog',
+            merchant_domain: nonEmptyString(offer.merchant_domain) ? offer.merchant_domain : null,
+            product_url: nonEmptyString(offer.product_url) ? offer.product_url : null,
+            variant_id: nonEmptyString(offer.variant_id) ? offer.variant_id : null,
+            shopify_variant_id: nonEmptyString(offer.shopify_variant_id) ? offer.shopify_variant_id : null,
+            catalog_list_price: offer.catalog_list_price != null && Number.isFinite(Number(offer.catalog_list_price))
+              ? Number(offer.catalog_list_price)
+              : null,
+            price_is_informational: offer.price_is_informational === true,
+            live_quote_required: offer.live_quote_required === true,
+            ...(nonEmptyString(offer.informational_note) ? { informational_note: offer.informational_note } : {}),
+            ...(nonEmptyString(offer.title) ? { title: offer.title } : {}),
+            ...(nonEmptyString(offer.variant_title) ? { variant_title: offer.variant_title } : {}),
+            ...(nonEmptyString(offer.brand) ? { brand: offer.brand } : {}),
+          }
+        : {}),
     },
     evidence: {
       grade: null,
@@ -425,6 +445,10 @@ function offersToSignals(offers, opts = {}) {
   const compare = (a, b) => {
     const sellable = Number(isKnownUnavailable(a)) - Number(isKnownUnavailable(b));
     if (sellable !== 0) return sellable;
+    // An informational unverified offer never displaces a merchant_price_verified (or non-informational) offer.
+    const aInfo = a.value.price_is_informational === true;
+    const bInfo = b.value.price_is_informational === true;
+    if (aInfo !== bInfo) return aInfo ? 1 : -1;
     if (a.value.is_primary !== b.value.is_primary) return a.value.is_primary ? -1 : 1;
     const tier = stockTier(a) - stockTier(b);
     if (tier !== 0) return tier;
