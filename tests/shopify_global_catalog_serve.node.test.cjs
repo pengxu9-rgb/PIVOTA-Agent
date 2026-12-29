@@ -812,7 +812,7 @@ test('wiring: just inside recall on exactly the /mcp and /ucp/mcp adapters, with
   assert.match(src, /const legacy = recallServeSurface\(globalCatalogServeSurface\(surface, globalCatalogServeOptions\('ucp'\)\),\s*\{ \.\.\.recallServeOptions\(\), dialect: 'ucp' \}\)/);
   // The native door's last view keeps partner fields only (partnerSearchAnswer.js); the UCP dialect has its own shaper.
   assert.equal((src.match(/const federated = federatedCatalogSurface\(legacy, \{/g) || []).length, 2);
-  assert.equal((src.match(/createRemoteMcpAdapter\(partnerSearchAnswerSurface\(withSlimTools\), \{/g) || []).length, 1);
+  assert.equal((src.match(/recommendServicesSurface\(partnerSearchAnswerSurface\(withSlimTools\), \{[\s\S]*?return createRemoteMcpAdapter\(native, \{/g) || []).length, 1);
   assert.equal((src.match(/createRemoteMcpAdapter\(ucpNameSearchSurface, \{/g) || []).length, 1);
   assert.equal((src.match(/rankedPrimary: recallServeSurface\(/g) || []).length, 2);
   // The agent comes from the invoke auth context the door built after verifying the key.

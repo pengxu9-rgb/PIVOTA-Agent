@@ -34678,7 +34678,15 @@ function isCommerceMcpJsonRpcPath(path) {
   return COMMERCE_MCP_JSON_RPC_PATHS.has(normalized);
 }
 
-const { invokeCredentials } = require('./services/credentialHeaders');
+const { invokeCredentials, credentialHeaders } = require('./services/credentialHeaders');
+
+function rideQuoteHeaders(req) {
+  if (req?.path !== '/mcp' || req.syntheticCaller || process.env.MERCHPAZ_RIDE_QUOTES_ENABLED !== '1') return false;
+  const names = credentialHeaders(req);
+  if (!names?.has('x-agent-api-key') || names.size !== (names.has('x-agent-user-jwt') ? 2 : 1)) return false;
+  return !['idempotency-key', 'x-travel-payment-token', 'x-travel-authorized-charge-no',
+    'x-admin-key', 'x-internal-key', 'x-pivota-issuing-agent'].some(key => req.headers[key] != null);
+}
 
 function buildExternalInvokeContext(req) {
   return {
@@ -34692,6 +34700,7 @@ function buildExternalInvokeContext(req) {
     auth_degraded: req?.invokeAuth?.auth_degraded === true,
     auth_replayed: req?.invokeAuth?.auth_replayed === true,
     ...invokeCredentials(req),
+    ...(rideQuoteHeaders(req) ? { ride_quote_headers: true } : {}),
     auth_degraded_reason: req?.invokeAuth?.auth_degraded_reason || null,
     introspect_auth_source: req?.invokeAuth?.introspect_auth_source || null,
     // The OAuth client an MCP access token was issued to (mcp_oauth only). Read by the issuing-agent
@@ -35570,10 +35579,15 @@ async function getCommerceRemoteMcpAdapter() {
         isSynthetic: isSyntheticCall,
         log: logger,
       });
-      // THE LAST VIEW, and it must stay last: a search_catalog answer leaves this door with partner fields only. Every
+      // The last merchandise view: a search_catalog answer leaves this door with partner fields only. Every
       // view above reads the lane's full envelope to decide (mcp-server/src/partnerSearchAnswer.js).
       const { partnerSearchAnswerSurface } = await import('../mcp-server/src/partnerSearchAnswer.js');
-      return createRemoteMcpAdapter(partnerSearchAnswerSurface(withSlimTools), {
+      // This quote-only tool sits outside retail retrieval and shared caches.
+      const { recommendServicesSurface } = await import('../mcp-server/src/recommendServices.js');
+      const native = recommendServicesSurface(partnerSearchAnswerSurface(withSlimTools), {
+        invocation: getInvokeAuthContext, baseUrl: PIVOTA_API_BASE, hop: privateBackendHop,
+      });
+      return createRemoteMcpAdapter(native, {
         serverInfo: { name: 'pivota-commerce-mcp', version: '0.1.0' },
         // Evaluate after all search and fallback decisions, in the current request's OAuth context.
         isHostedRecallFailure(error) {
@@ -36263,7 +36277,8 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
     // Set before auth, admission and the heartbeat so even errors and a slow
     // read cannot be stored with buyer-specific tools, receipts or links.
     const name = req.body?.params?.name;
-    if (door === 'mcp' && (name === 'list_recent_orders' ||
+    if (door === 'mcp' && (name === 'list_recent_orders' || name === 'recommend_services' ||
+        (req.body?.method === 'tools/list' && process.env.MERCHPAZ_RIDE_QUOTES_ENABLED === '1') ||
         (req.body?.method === 'tools/list' && process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1') ||
         ((process.env.AGENPAZ_ORDER_TRACKING_ENABLED === '1' || process.env.AGENPAZ_ORDER_HISTORY_ENABLED === '1')
           && ['get_order', 'start_purchase', 'add_delivery_details'].includes(name)))) {

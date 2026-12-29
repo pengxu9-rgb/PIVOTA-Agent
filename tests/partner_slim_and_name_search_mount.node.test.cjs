@@ -544,7 +544,8 @@ test('src/server.js mounts partnerNameSearchSurface and partnerSlimToolSurface i
   assert.ok(mcpBlock.includes('invokeContext: getInvokeAuthContext,'));
   assert.ok(mcpBlock.includes('isSynthetic: isSyntheticCall,'));
   assert.ok(mcpBlock.includes('const withSlimTools = partnerSlimToolSurface(withNameSearch, {'));
-  assert.ok(mcpBlock.includes('createRemoteMcpAdapter(partnerSearchAnswerSurface(withSlimTools), {'));
+  assert.ok(mcpBlock.includes('const native = recommendServicesSurface(partnerSearchAnswerSurface(withSlimTools), {'));
+  assert.ok(mcpBlock.includes('return createRemoteMcpAdapter(native, {'));
 
   const ucpStart = server.indexOf('async function getCommerceUcpMcpAdapter()');
   const ucpEnd = server.indexOf('async function getCommerceCanonicalExecutor()');

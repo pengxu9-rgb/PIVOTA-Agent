@@ -473,6 +473,9 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'RECALL_AFFILIATE_GRANTS_JSON' },
   { name: 'RECALL_SOURCE_AFFILIATE' },
   { name: 'RECALL_LIVE_READ' },
+  // Development-only transfer quotes must never leave the partner sandbox.
+  { name: 'MERCHPAZ_RIDE_QUOTES_ENABLED' },
+  { name: 'MERCHPAZ_RIDE_QUOTE_AGENT_IDS' },
   // First-party US Shopping Agent catalog search.
   { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },
   // Production-only observation and purchase-intent writes.
