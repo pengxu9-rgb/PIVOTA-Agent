@@ -1,5 +1,5 @@
-# Deploy the production gateway on merge: the image `Build gateway image` pushed for that commit,
-# and nothing else. DARK UNTIL ARMED (repository variable GATEWAY_DEPLOY_ENABLED == 'true').
+# Deploy the production gateway on merge using the image from `Build gateway image`.
+# DARK UNTIL ARMED (repository variable GATEWAY_DEPLOY_ENABLED == 'true').
 #
 # WHY THIS EXISTS. Until now the gateway reached production only when somebody ran a deploy by
 # hand, outside any merge, so what served users was whatever the last operator shipped. The rule is
@@ -23,6 +23,10 @@
 # the commit stamp excepted); 10% canary judged on /health through the load balancer; promote;
 # watch; any failure puts 100% back on the previous revision. It never sets, replaces or removes
 # environment variables, secrets, scaling, network or IAM.
+#
+# After a successful image rollout, a separate reviewed change to scripts/ops/merchpaz-request.json
+# alone can request an account trial transition. The trial helper rechecks the request and
+# its provenance. Ordinary image updates and dispatches cannot replay a prior request.
 #
 # ONE AT A TIME. A single concurrency group, never cancelled: a newer merge waits for the older
 # deploy to finish (or roll back) instead of racing it. The script reads the service's state fresh.
@@ -77,8 +81,14 @@ jobs:
             github.event.workflow_run.event == 'push' &&
             github.event.workflow_run.head_branch == 'main')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 105
     steps:
+      # Include all previous steps in the same budget, from checkout onward.
+      - name: Start the MerchPaz job clock
+        id: trial_clock
+        run: |
+          python3 -I -c 'import time; print(f"started={int(time.monotonic())}")' >> "$GITHUB_OUTPUT"
+
       # Main's tooling, full history: a rollback deploys an OLD commit with TODAY's script.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -142,3 +152,33 @@ jobs:
           set -euo pipefail
           bash scripts/deploy_gateway_image.sh "$DEPLOY_SHA"
           echo "deployed gateway $DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check for a separate MerchPaz trial request
+        if: env.SKIP_DEPLOY != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERCHPAZ_STARTED: ${{ steps.trial_clock.outputs.started }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_run ]] || exit 0
+          request=scripts/ops/merchpaz-request.json
+          if git diff --quiet --no-renames "$DEPLOY_SHA^1" "$DEPLOY_SHA" -- "$request"; then
+            exit 0
+          else
+            [[ $? == 1 ]] || exit 1
+          fi
+          changed=$(git diff --name-only --no-renames "$DEPLOY_SHA^1" "$DEPLOY_SHA")
+          [[ "$changed" == "$request" && "$SOURCE_EVENT" == push && "$SOURCE_BRANCH" == main &&
+             "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true &&
+             "$GITHUB_REPOSITORY" == pengxu9-rgb/PIVOTA-Agent && "$SOURCE_REPO" == "$GITHUB_REPOSITORY" &&
+             "$SOURCE_SHA" == "$DEPLOY_SHA" && "$GITHUB_SHA" == "$DEPLOY_SHA" &&
+             "$SOURCE_ATTEMPT" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]] || {
+            echo "::error::MerchPaz requires a standalone request on the first protected main rollout."
+            exit 1
+          }
+          python3 -I scripts/merchpaz_release.py
