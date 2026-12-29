@@ -1091,7 +1091,11 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
       return label(shape(doorListPriceTiers(op.id, fresh, dialect, callStartedAtMs)));
     }
     const value = await cache.getOrCompute(readCacheKey(op.id, params), execute, {
-      onState: (state) => noteToolCall(observe, () => cacheHitField(state)),
+      onState: (state) => {
+        // Even a fast background refresh is not the answer this buyer sees.
+        if (state !== "miss") recallProjection.skipCachedTitle();
+        noteToolCall(observe, () => cacheHitField(state));
+      },
     });
     noteToolCall(observe, () => describeUpstreamEnvelope(value));
     noteToolCall(observe, () => servedPriceFacts(op.id, value, dialect));

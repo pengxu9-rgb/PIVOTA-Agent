@@ -4,6 +4,7 @@
 // The issuer, buyer, primary response and Shopify transport are local fixtures.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { scopeFor } = require('./_support/hostedRankScope.cjs');
 const { createHash, randomBytes } = require('node:crypto');
 const nock = require('nock');
 const { requestTo, serverFor, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
@@ -47,6 +48,7 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
     MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: iss, MCP_PURCHASE_RESOURCE: aud,
     MCP_PURCHASE_CLIENT_ID: client, MCP_PURCHASE_AGENT_ID: agent, MCP_PURCHASE_AGENT_KEY: 'purchase-fixture',
     MCP_CATALOG_OAUTH_CLIENT_IDS: client, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', MCP_CATALOG_TESTERS_JSON: grant(),
+    SHOPIFY_HOSTED_TRIAL_SCOPE_JSON: scopeFor(grant()),
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, [accuracy]: agent, SEARCH_BUDGET_REQUIRE_MARKER: '1',
   };
   nock.disableNetConnect();
