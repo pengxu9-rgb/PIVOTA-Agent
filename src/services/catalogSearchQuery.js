@@ -121,7 +121,7 @@ function hasSensitiveCatalogText(text) {
 
 // Use one role vocabulary for machine keys, marked labels and category
 // fields. A bare role inside an ordinary query is not a key (e.g. shipper boxes).
-const CONTACT_ROLE = /(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|travell?er|passenger|user|sender|shipper|seller|applicant|guest|requester|orderer)/.source;
+const CONTACT_ROLE = /(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|travell?er|passenger|user|sender|shipper|seller|applicant|guest|requester|orderer|collector)/.source;
 const CONTACT_KEY = new RegExp(CONTACT_ROLE + 's?(?:contact|name|address)|(?:shipto|billto|authorizeduser|accountholder)(?:contact|name)', 'iu');
 const MARKED_ROLE = new RegExp('(?:^|[\\W_])' + CONTACT_ROLE + '\\s*(?:[:=#\\u2012-\\u2015]|\\s-|\\sis\\b)', 'iu');
 const ROLE_CATEGORY = new RegExp('^' + CONTACT_ROLE + '$', 'iu');
@@ -135,13 +135,17 @@ const CONTACT_PARTY = new RegExp('(?:' + CONTACT_ROLE + '|pickup|dropoff|driver|
 // merchandise query such as "ticket holder" stays usable. A separator in
 // the product text must not clear a subsequent field.
 const PERSONAL_FIELD = new RegExp('\\b(?:' + CONTACT_ROLE +
-  '|contact|name|person|owner|rider|pax|driver|book(?:ing|ed)|reserv(?:ation|ed)|ticket|boarding pass|flight|pick ?up|drop ?off|order|invoice)\\b', 'iu');
+  '|contact|name|person|owner|rider|pax|driver|book(?:ing|ed)|reserv(?:ation|ed)|ticket|boarding pass|(?:voucher|pass) holder|flight|pick ?up|drop ?off|order|invoice)\\b', 'iu');
 function markedPersonalField(text) {
   if (!/[:=#\u2012-\u2015]|\s-/u.test(text)) return false;
   const fields = text.replace(/([a-z])([A-Z])/gu, '$1 $2').split(/([:=#\u2012-\u2015]|\s-)/u);
   for (let i = 1; i < fields.length; i += 2) {
     const words = fields[i - 1].replace(/[\p{P}\p{S}\s]+/gu, ' ').trim().split(' ');
     const label = words.slice(-8).join(' ');
+    // Also guard a detached assignment with an unfamiliar label and
+    // a plausible two-word value, including labels in other scripts.
+    if ((fields[i] === ':' || fields[i] === '=') && /[,;|]/u.test(fields[i - 1]) &&
+        detachedPair(fields[i + 1].trim().split(/[\s,;|]+/u).slice(0, 2))) return true;
     if (!PERSONAL_FIELD.test(label)) continue;
     // A dash or # can also mark a product option. Require another
     // personal cue before treating that separator as an assignment.
@@ -209,6 +213,11 @@ function unmarkedRecipient(text) {
   }
   // Preserve punctuation as evidence before flattening query fields.
   const clauses = text.trim().split(/[,;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
+  // A detached role can introduce a value without an assignment marker.
+  if (clauses.slice(1).some(part => {
+    const [role, value] = part.split(/\s+/u);
+    return value && ROLE_CATEGORY.test(role) && LATIN_WORD.test(value);
+  })) return true;
   if (clauses.length === 2 && parts.length <= 4 && clauses.some(s =>
       /^\p{Ll}/u.test(s) && detachedPair(s.split(/\s+/u)))) return true;
   // A two-word name can also follow an item and precede an option.
@@ -234,24 +243,31 @@ function unmarkedRecipient(text) {
 
 function contactClause(text, words) {
   const clause = words.replace(/([a-z])([A-Z])/gu, '$1 $2');
-  if (ASSIGNED_HOLDER.test(clause) || HOLDER_FIELD.test(text.replace(/[_-]/gu, ' ')) ||
+  // A terminal material or a relative pickup deadline can describe an item.
+  // Narrow only the corresponding role check, never skip screening the rest.
+  const holderField = HOLDER_FIELD.test(text.replace(/[_-]/gu, ' ')) &&
+    !/^(?:ticket|boarding pass|pass|voucher) holders?,\s*(?:leather|nylon|canvas|silicone|plastic)$/iu.test(text.trim());
+  if (ASSIGNED_HOLDER.test(clause) || holderField ||
       ASSIGNED_ITEM.test(clause) || /\b(?:in|under) (?:the |my |our )?name\b|\b(?:on behalf of|in care of|belongs? to)\b/iu.test(clause)) return true;
+  const handover = clause.replace(/\bpick ?up by (?:today|tonight|tomorrow)$/iu, '');
   // A handover or signature can identify a person even without a booking.
-  return /\b(?:pick(?:ed|ing)? ?up|collect(?:ed|ing|ion)?|receiv(?:e|ed|ing)|sign(?:ed|ing)?(?: for)?|accept(?:ed|ing)?|deliver(?:ed|ing|y)?|hand(?:ed|ing)? over|drop(?:ped|ping)? off|claim(?:ed|ing)?|dispatch(?:ed|ing)?) by\b/iu.test(clause) ||
+  return /\b(?:pick(?:ed|ing)? ?up|collect(?:ed|ing|ion)?|receiv(?:e|ed|ing)|sign(?:ed|ing)?(?: for)?|accept(?:ed|ing)?|deliver(?:ed|ing|y)?|hand(?:ed|ing)? over|drop(?:ped|ping)? off|claim(?:ed|ing)?|dispatch(?:ed|ing)?) by\b/iu.test(handover) ||
     /\b(?:will|can|shall|is to|authorized to) (?:pick ?up|collect|sign for|receive|accept delivery)\b/iu.test(clause);
 }
 
 // Match role + person labels, including split and full-width forms.
 // A bare reservation or pickup word can describe the product itself.
 function localizedContact(text, compact) {
-  return /(?:[预預][订訂定约約]|[订訂购購][票座]|[领領]取|取[件货貨票]|提[货貨]|[签簽]收|代收|登[机機]|乘[车車机機]|入住)[人者]|(?:乘客|旅客|乘[员員])(?:姓?名|信息|[资資]料)/u.test(compact) ||
+  return /(?:[预預][订訂定约約]|[订訂购購][票座]|[领領]取|取[件货貨票]|提[货貨]|[签簽]收|代收|登[机機]|乘[车車机機]|入住)[人者]|(?:乘客|旅客|乘[员員]|入住客人)(?:姓?名|信息|[资資]料)/u.test(compact) ||
+    /(?:乗客|搭乗客|宿泊客|利用客|ゲスト|お?客様)(?:の)?(?:お?名(?:前|義)?|氏名)/u.test(compact) ||
     /(?:予約|搭乗|乗車|宿泊|引き?取り?|受領|申し?込み?)[者人主]|(?:予約|航空券|チケット|搭乗券)(?:の)?名義/u.test(compact) ||
-    /(?:예약|예매|탑승|승차|투숙|인수|픽업|신청|구매|결제)[인자]|(?:예약|예매|탑승객?|승객|투숙객|항공권|픽업|수령|배송)(?:성명|이름|성함|명의|고객명)/u.test(compact) ||
-    /(?:乘客|旅客|乗客|승객|투숙객)\s*[:=#]/u.test(text);
+    /(?:예약|예매|탑승|승차|투숙|인수|픽업|신청|구매|결제)[인자]|(?:예약|예매|탑승객?|승객|투숙객|숙박객|게스트|항공권|픽업|수령|배송)(?:성명|이름|성함|명|고객명)/u.test(compact) ||
+    /(?:乘客|旅客|乗客|搭乗客|宿泊客|ゲスト|お?客様|승객|탑승객|투숙객|숙박객|게스트)\s*[:=#]/u.test(text);
 }
 
 function bookingIdentity(text, words, compact) {
   return markedPersonalField(text) || CONTACT_PARTY.test(compact) ||
+    /(?:pickupcollector|collection(?:is|was)?arrangedfor)/iu.test(compact) ||
     /(?:contact|name)(?:printed|shown|listed|registered|associated|linked)?(?:on|for|of|in|with)(?:the|my|our)?(?:airline|flight|train|hotel|travel)?(?:reservation|booking|ticket|boardingpass|transfer|ride|passenger|delivery|pickup|collection|order|invoice|receipt)/iu.test(compact) ||
     /(?:book(?:ing|ed)|reserv(?:ation|ed)|ticket(?:ed)?|order)(?:is|was)?(?:made|placed|created|held|registered)?(?:under|inthenameof)/iu.test(compact) ||
     /(?:ticket|booking|reservation|order|invoice)(?:is|was)?(?:issued|assigned|billed|registered)(?:to|for)/iu.test(compact) ||
