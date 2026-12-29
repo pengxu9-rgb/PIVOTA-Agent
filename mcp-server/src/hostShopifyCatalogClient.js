@@ -87,7 +87,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives, observeAnswerOptions }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -193,11 +193,6 @@ export function createHostShopifyCatalogClient({
           mark(p.id, "partial_evidence");
           // A previous page is only a signal when coverage was actually checked.
           if (!hasNext && (page?.has_previous_page === true || page?.previous_cursor)) count("variant_pagination");
-        }
-        // Local, optional observation before suppression fields disappear.
-        // No raw values are copied to the result or the supplier request.
-        if (name === "search_catalog" && typeof observeAnswerOptions === "function") {
-          try { observeAnswerOptions(normalized, p); } catch { /* no evidence for this offer */ }
         }
         result.push(normalized);
       }

@@ -104,10 +104,39 @@ export function stockConflict(row, { liveRead = false } = {}) {
 
 const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
 
-function lostEvidence(row) {
-  return stockConflict(row) || row.buyable === false ||
-    row.commerce_suppressed === true || row.non_merch_terminal_hold_v1 ||
-    row.transaction_readiness_blocker_v1 || row.source_unavailable_v1 || row.catalog_track != null ||
+// A projected title cannot clear a supplier hold. Check only facts bound to
+// this offer before normalization drops them. Never borrow a sibling's facts.
+// This veto changes recommendation evidence only, never option or payment proof.
+export function rankingHold(row, market, currency, groups = []) {
+  if (!row || typeof row !== "object" || Array.isArray(row) || stockConflict(row)) return true;
+  const records = [row];
+  for (const value of records) {
+    for (const key of ["offers", "variants", "catalog_variants", "sellers"]) {
+      if (value[key] == null || (value === row && groups.includes(key))) continue;
+      if (!Array.isArray(value[key]) || value[key].length) return true;
+    }
+    if ((value.market != null && market && value.market !== market) ||
+        (value.currency != null && currency && value.currency !== currency) ||
+        value.withdrawn_at || value.suppressed || value.suppressed_at || value.suppression_reason ||
+        value.commerce_suppressed || value.excluded_by_admission_id || value.non_merch_terminal_hold_v1 ||
+        value.transaction_readiness_blocker_v1 || value.source_unavailable_v1 ||
+        value.commerce_verification?.required || value.current_own_offer_status === "unavailable" ||
+        value.requested_option_confirmed === false || value.variants_incomplete || value.offers_incomplete ||
+        value.store_check || value.live_read ||
+        ["price_trusted", "availability_trusted", "serving_eligible", "buyable", "transaction_ready"]
+          .some(k => Object.hasOwn(value, k) && value[k] !== true)) return true;
+    for (const child of [value.inventory, value.availability, value.commerce_facts_v1, value.commerceFactsV1,
+      value.seller, value.offer, value.price, value.commerce_verification]) {
+      if (child == null || typeof child !== "object") continue;
+      if (records.length >= 32 || stockConflict(child)) return true;
+      records.push(child);
+    }
+  }
+  return false;
+}
+
+function lostEvidence(row, market, currency, groups) {
+  return rankingHold(row, market, currency, groups) || row.catalog_track != null ||
     row.selected_options != null || row.variant_attributes != null || row.listed_options != null ||
     row.model != null || row.store_check != null || row.visible_option_labels != null ||
     row.attributes?.pivota?.visible_option_labels != null ||
@@ -174,9 +203,9 @@ export function observeProduct(product, raw, { source, market, currency, firstPa
   const state = intact ? status : "partial";
   if (state === "partial") return state;
   const descriptive = source === "shopify_global_catalog" &&
-    !lostEvidence(raw) && intactAxes(raw, state === "unknown") ? product.variants.filter((option, i) => {
+    !lostEvidence(raw, market, currency, ["variants"]) && intactAxes(raw, state === "unknown") ? product.variants.filter((option, i) => {
       const v = raw.variants[i];
-      return !lostEvidence(v) && v.title === option.title &&
+      return !lostEvidence(v, market, currency) && v.title === option.title &&
         (v.options?.length ?? 0) === (option.options?.length ?? 0) &&
         (v.options ?? []).every((o, j) => o.name === option.options[j]?.name && o.label === option.options[j]?.label);
     }) : null;

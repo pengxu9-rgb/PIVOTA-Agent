@@ -975,7 +975,7 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search using the opt-in fleet-wide shared RPS budget and soft circuit-breaker. Never rejects. */
-  function startShared(p, breaker, answerRank) {
+  function startShared(p, breaker) {
     if (p.sgAlternatives && now() < breaker.openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     let budget = null;
     try { budget = resolveSharedBudget(); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
@@ -1019,7 +1019,6 @@ export function createGlobalCatalogServe({
       try {
         call = Promise.resolve(search({
           query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
-          ...(answerRank ? { observeAnswerOptions: answerRank.observeSupplier } : {}),
           ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
           ...priceFilterOf(p.limits?.price),
         }));
@@ -1071,10 +1070,10 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
-  function start(p, answerRank) {
+  function start(p) {
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
-    if (sharedBudgetOn(envOf())) return startShared(p, breaker, answerRank);
+    if (sharedBudgetOn(envOf())) return startShared(p, breaker);
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
@@ -1085,7 +1084,6 @@ export function createGlobalCatalogServe({
     try {
       call = Promise.resolve(search({
         query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
-        ...(answerRank ? { observeAnswerOptions: answerRank.observeSupplier } : {}),
         ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
         ...priceFilterOf(p.limits?.price),
       }));
@@ -1212,8 +1210,8 @@ export function createGlobalCatalogServe({
       const discovery = allowDiscovery() && !value.metadata?.partial && !value.metadata?.incomplete
         ? discoveryMatches(p.query) : null;
       let wording = "";
-      // Both observers need the exact provider product, before projection
-      // removes the seller evidence. The observations stay off the wire.
+      // Both comparisons reuse the supplier evidence on the exact observed
+      // product and options. The evidence stays off the wire.
       const allowAnswer = () => options?.answerRank && plainPage && ranked() && guided() && answerEnabled() &&
         !options.storeRead && !options.transaction && !options.deferDedupe && !p.limits && !replacesOwn(p) &&
         cleanSearch(value) &&
@@ -1493,7 +1491,7 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           }
         }
       }
-      const pending = step.start(p, options.answerRank);
+      const pending = step.start(p);
       let value;
       try {
         const read = () => surface.callTool(toolName, toolArgs, ...rest);

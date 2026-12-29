@@ -165,7 +165,10 @@ test('a supplier hold vetoes even an exact title hint and opt-out restores the o
   assert.doesNotMatch(b.note, /Inspect shopify_catalog_results row 1 first/);
   assert.match(b.note, /Do not lead with held or uncertain offers: shopify_catalog_results 1\./);
   const withdrawn = await run({ catalog, primary, args, log: env => { delete env[flag]; } });
-  assert.equal(withdrawn.note, a.note);
+  // Withdrawing the comparison must not restore a disqualified title hint.
+  const ordinary = await run({ catalog, primary, args, enabled: false });
+  assert.doesNotMatch(ordinary.note, /Inspect shopify_catalog_results row 1 first/);
+  assert.equal(withdrawn.note, ordinary.note);
 });
 
 test('punctuation normalization cannot hide supplier holds or broaden quantity or model eligibility', async () => {
@@ -188,9 +191,11 @@ test('a held exact title in row 6 or 10 cannot receive the old first-pick instru
     const args = { query: '12 mm brass snap buttons' };
     const catalog = Array.from({ length: size }, (_, i) =>
       product(11 + i, i === size - 1 ? args.query : 'Plastic orange beads'));
+    const clear = await run({ catalog, args, enabled: false });
+    assert.match(clear.note, new RegExp('Inspect shopify_catalog_results row ' + size + ' first'));
     catalog.at(-1).serving_eligible = false;
     const old = await run({ catalog, args, enabled: false });
-    assert.match(old.note, new RegExp('Inspect shopify_catalog_results row ' + size + ' first'));
+    assert.doesNotMatch(old.note, /Inspect .* first|Compare shopify_catalog_results row/);
     const current = await run({ catalog, args });
     assert.deepEqual(current.rows, old.rows);
     assert.doesNotMatch(current.note, /Inspect .* first|Compare shopify_catalog_results row/);
@@ -256,4 +261,28 @@ test('many exclusions remain bounded and include the final index of both lists',
   const note = panel.note(query, primary, Array(20).fill(product(42, 'Unobserved')));
   assert.match(note, /products rows 2, .*50, shopify_catalog_results rows 1, .*20\./);
   assert.ok(note.length < 1024);
+});
+
+test('seller, price, withdrawal and market restrictions veto exact hints with comparison on or off', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  for (const fields of [
+    { seller: { domain: 'store.example', suppressed_at: 'held' } },
+    { seller: { domain: 'store.example', status: 'withheld' } },
+    { price: { amount: 2100, currency: 'USD', price_trusted: false } },
+    { withdrawn_at: 'held' }, { market: 'JP' },
+    { commerce_facts_v1: { seller: { serving_eligible: false } } },
+  ]) {
+    for (const target of ['product', 'variant']) {
+      const catalog = [product(11, args.query), product(12, 'Brass snap buttons, 15 mm')];
+      Object.assign(target === 'product' ? catalog[0] : catalog[0].variants[0], fields);
+      for (const enabled of [true, false]) {
+        const { note, rows } = await run({ catalog, args, enabled });
+        assert.doesNotMatch(note, /Inspect .* first|Compare shopify_catalog_results row/);
+        if (enabled) assert.match(note, /Do not lead with held or uncertain offers: shopify_catalog_results 1\./);
+        assert.equal(rows.shopify_catalog_results.length, 2);
+      }
+    }
+    const { note } = await run({ args, primary: [offer(fields)] });
+    assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+  }
 });
