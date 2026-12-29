@@ -531,3 +531,16 @@ test('the unprojected Shopify option must own its stock and price', async () => 
     assert.equal(result.rows.shopify_catalog_results?.length ?? 0, 0);
   }
 });
+
+test('primary ranking binds the fallback storefront URL before suggesting a first row', async () => {
+  const query = '12 mm brass snap buttons';
+  const catalog = [product(1, '15 mm brass snap buttons'), product(2, '15 mm snap setting tool')];
+  const page = 'https://store.example/products/snaps?variant=';
+  for (const enabled of [true, false]) {
+    const read = value => run({ enabled, args: { query }, catalog, primary: [offer({
+      title: query, variant_id: '34', canonical_url: null, pivota_canonical_url: page + value,
+    })] });
+    assert.match((await read('34')).note, /Inspect products row 1 first/);
+    assert.doesNotMatch((await read('777')).note, /Inspect products row 1 first/);
+  }
+});
