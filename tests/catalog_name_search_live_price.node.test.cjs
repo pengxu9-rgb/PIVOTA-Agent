@@ -1154,4 +1154,56 @@ test('Wave 5-6 recheck regressions: variant aliases/conflicts, live handle/GID/s
   assert.equal(lp1.has_more, true);
   assert.equal(lp2.has_more, false);
   assert.equal(lp3.has_more, false);
+
+  // 7. Fallback pivota_canonical_url ?variant= pin and conflicting card source_variant_id vs URL ?variant= never verify or serve sibling prices.
+  const pivotaFallbackSold = makeCatalogRow({
+    product_key: 'pk_piv_fallback_sold',
+    title: 'Hydrating Serum',
+    canonical_url: null,
+    pivota_canonical_url: 'https://shop.example/products/mint?variant=407',
+    source_variant_id: '416',
+    price: 5,
+    availability: 'in_stock',
+  });
+  const pivOut = await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US', in_stock_only: true, price_max: 25 },
+    { env: {}, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ catalogRows: [pivotaFallbackSold] }) },
+  );
+  assert.deepEqual(pivOut.products, []);
+
+  let conflictLiveCalls = 0;
+  const conflictOverlay = await overlayLiveMerchantSearchPrices(
+    {
+      products: [
+        {
+          product_id: 'serum_conflict',
+          source_variant_id: '416',
+          destination_url: 'https://shop.example/products/serum-conflict?variant=407',
+          product_url: 'https://shop.example/products/serum-conflict?variant=407',
+          canonical_url: 'https://shop.example/products/serum-conflict?variant=407',
+          price: 9,
+          currency: 'USD',
+          in_stock: true,
+        },
+      ],
+    },
+    {
+      env: { [LIVE_PRICE_FLAG]: '1' },
+      market: 'US',
+      fetchImpl: async () => {
+        conflictLiveCalls += 1;
+        return Response.json({
+          product: {
+            handle: 'serum-conflict',
+            variants: [
+              { id: 407, available: false, price: '199.00', price_currency: 'USD' },
+              { id: 416, available: true, price: '5.00', price_currency: 'USD' },
+            ],
+          },
+        });
+      },
+    },
+  );
+  assert.equal(conflictLiveCalls, 0);
+  assert.notEqual(conflictOverlay.products[0]?.price_source, 'merchant_live');
 });

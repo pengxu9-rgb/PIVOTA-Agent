@@ -372,10 +372,11 @@ function buildCatalogDirectQuery({
   }
 
   const limitBind = bind(candidateLimit);
-  const pinnedUrlVariantSql = "substring(coalesce(p.canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const effectiveUrlSql = "coalesce(nullif(trim(p.canonical_url), ''), nullif(trim(p.pivota_canonical_url), ''), '')";
+  const pinnedUrlVariantSql = `substring(${effectiveUrlSql} FROM '[?&]variant=([^&#]+)')`;
   const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
-  const urlHasVariantSql = "coalesce(p.canonical_url, '') ~ '[?&]variant='";
-  const urlHasConflictSql = "(coalesce(p.canonical_url, '') ~ '[?&]selling_plan=' OR coalesce(p.canonical_url, '') ~ '[?&]variant=([&#]|$)' OR coalesce(p.canonical_url, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')";
+  const urlHasVariantSql = `${effectiveUrlSql} ~ '[?&]variant='`;
+  const urlHasConflictSql = `(${effectiveUrlSql} ~ '[?&]selling_plan=' OR ${effectiveUrlSql} ~ '[?&]variant=([&#]|$)' OR ${effectiveUrlSql} ~ '[?&]variant=[^&#]+.*[?&]variant=' OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND substring(p.canonical_url FROM '[?&]variant=([^&#]+)') <> substring(p.pivota_canonical_url FROM '[?&]variant=([^&#]+)')))`;
   const offerOuterPriceCheckedSql = includePriceCheckedAt ? '\n      offer.price_checked_at,' : '';
   const offerInnerPriceCheckedSql = includePriceCheckedAt ? '\n             o.price_checked_at,' : '';
   const skuSelectSql = includeCatalogSkus ? 's.source_variant_id' : 'NULL::text AS source_variant_id';
@@ -1067,21 +1068,28 @@ function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.e
     row.inventory_quantity !== null && row.inventory_quantity !== undefined && String(row.inventory_quantity).trim() !== ''
       ? Number(row.inventory_quantity)
       : null;
+  const effectiveCatalogUrl = (typeof row.canonical_url === 'string' && row.canonical_url.trim())
+    ? row.canonical_url.trim()
+    : ((typeof row.pivota_canonical_url === 'string' && row.pivota_canonical_url.trim())
+        ? row.pivota_canonical_url.trim()
+        : null);
   const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
   const rawSkuVariant = row.source_variant_id != null ? canonicalDirectVariantToken(row.source_variant_id, restateIds) : null;
-  const pinnedUrl = parseDirectUrlVariant(row.canonical_url, restateIds);
-  if (pinnedUrl.conflict) return null;
+  const pinnedUrl = parseDirectUrlVariant(effectiveCatalogUrl, restateIds);
+  const fallbackPinnedUrl = parseDirectUrlVariant(row.pivota_canonical_url, restateIds);
+  if (pinnedUrl.conflict || fallbackPinnedUrl.conflict) return null;
+  if (pinnedUrl.variantId && fallbackPinnedUrl.variantId && pinnedUrl.variantId !== fallbackPinnedUrl.variantId) return null;
   if (pinnedUrl.variantId && rawSkuVariant && pinnedUrl.variantId !== rawSkuVariant) return null;
   const payload = isObject(row.product_payload) ? row.product_payload : {};
   const payloadSeed = isObject(payload.seed_data) ? payload.seed_data : {};
-  if (hasConflictingDirectProductUrls([row.canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url])) {
+  if (hasConflictingDirectProductUrls([row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url])) {
     return null;
   }
   if (pinnedUrl.variantId && !rawSkuVariant) {
     const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
     const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
     const pinnedCheck = resolveDirectVariantFacts({
-      urls: [row.canonical_url, payload.canonical_url, payload.destination_url],
+      urls: [row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url],
       explicitPins: [],
       variants: hasPayloadVariants
         ? payload.variants
@@ -1113,7 +1121,7 @@ function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.e
   const productId = String(row.product_key || row.source_product_id || '').trim();
   if (!merchantId || !productId || isTestMerchantId(merchantId, env)) return null;
 
-  const url = row.canonical_url || row.pivota_canonical_url || null;
+  const url = effectiveCatalogUrl;
   if (hasDemoDomainPrefix(row.source_domain) || hasDemoDomainPrefix(url)) return null;
   const source = String(row.platform || '').trim().toLowerCase() === 'external_seed' ? 'external_seed' : 'catalog';
   const sourceVariantId = rawSkuVariant || pinnedUrl.variantId || null;

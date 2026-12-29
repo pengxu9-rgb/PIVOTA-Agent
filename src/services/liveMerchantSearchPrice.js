@@ -306,8 +306,24 @@ function targetOf(card) {
       if (candMatch && candMatch[1].toLowerCase() !== primaryHandle) return null;
     }
     if (urlVariantNorms.size > 1) return null;
+    if (own && urlVariantNorms.size === 1) {
+      const ownNorm = normalizeVariantCompareToken(own, productKey, sourceProductId);
+      if (ownNorm && ownNorm !== [...urlVariantNorms][0]) return null;
+    }
     const variant = String(own || rawUrlVariant || '').trim();
     return { url: `${url.origin}/products/${match[1]}.json`, variant };
+  } catch {
+    return null;
+  }
+}
+
+function pdpJsonUrlForGoneTombstone(card) {
+  const raw = card?.destination_url || card?.merchant_canonical_url || card?.source_url;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    const match = url.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
+    return match ? `${url.origin}/products/${match[1]}.json` : null;
   } catch {
     return null;
   }
@@ -509,7 +525,14 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
     const card = cards[index];
     if (!card || typeof card !== 'object') continue;
     const target = targetOf(card);
-    if (!target || (!recallLive && !(Number(card.price) > 0)) || !/^[A-Z]{3}$/.test(String(card.currency || ''))) continue;
+    if (!target) {
+      if (dropGone) {
+        const goneUrl = pdpJsonUrlForGoneTombstone(card);
+        if (goneUrl && storefrontProductPage.knownGone(goneUrl)) goneIndexes.add(index);
+      }
+      continue;
+    }
+    if ((!recallLive && !(Number(card.price) > 0)) || !/^[A-Z]{3}$/.test(String(card.currency || ''))) continue;
     jsonTargets.set(index, { card, target });
   }
   // TOP-K: the fleet's answer for a top-K card is kept as its FALLBACK (the card is read live first); a card past

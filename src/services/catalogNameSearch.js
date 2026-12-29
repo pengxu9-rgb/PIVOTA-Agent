@@ -604,10 +604,11 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     )`;
   const offerOuterExtraSql = `${includePriceCheckedAt ? '\n      offer.price_checked_at,' : ''}${includePriceReadAt ? '\n      offer.is_first_party,' : ''}`;
   const offerInnerExtraSql = `${includePriceCheckedAt ? '\n             o.price_checked_at,' : ''}${includePriceReadAt ? '\n             o.is_first_party,' : ''}`;
-  const pinnedUrlVariantSql = "substring(coalesce(p.canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const effectiveUrlSql = "coalesce(nullif(trim(p.canonical_url), ''), nullif(trim(p.pivota_canonical_url), ''), '')";
+  const pinnedUrlVariantSql = `substring(${effectiveUrlSql} FROM '[?&]variant=([^&#]+)')`;
   const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
-  const urlHasVariantSql = "coalesce(p.canonical_url, '') ~ '[?&]variant='";
-  const urlHasConflictSql = "(coalesce(p.canonical_url, '') ~ '[?&]selling_plan=' OR coalesce(p.canonical_url, '') ~ '[?&]variant=([&#]|$)' OR coalesce(p.canonical_url, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')";
+  const urlHasVariantSql = `${effectiveUrlSql} ~ '[?&]variant='`;
+  const urlHasConflictSql = `(${effectiveUrlSql} ~ '[?&]selling_plan=' OR ${effectiveUrlSql} ~ '[?&]variant=([&#]|$)' OR ${effectiveUrlSql} ~ '[?&]variant=[^&#]+.*[?&]variant=' OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND substring(p.canonical_url FROM '[?&]variant=([^&#]+)') <> substring(p.pivota_canonical_url FROM '[?&]variant=([^&#]+)')))`;
 
   const sql = `
     SELECT
@@ -1317,10 +1318,15 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
   const payloadSeed = payload.seed_data && typeof payload.seed_data === 'object' ? payload.seed_data : {};
   const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
   const rawSkuVariant = row.source_variant_id != null ? canonicalCardVariantToken(row.source_variant_id, restateIds) : null;
+  const effectiveCatalogUrl = (typeof row.canonical_url === 'string' && row.canonical_url.trim())
+    ? row.canonical_url.trim()
+    : ((typeof row.pivota_canonical_url === 'string' && row.pivota_canonical_url.trim())
+        ? row.pivota_canonical_url.trim()
+        : null);
   const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
   const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
   const urlPinCheck = resolveVariantScopedPricing({
-    urls: [row.canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url],
+    urls: [row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url],
     explicitPins: [],
     variants: hasPayloadVariants
       ? payload.variants
@@ -1335,9 +1341,12 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     fallbackAvailability: row.availability || null,
     fallbackInventoryQuantity: row.inventory_quantity ?? null,
   });
-  const pinnedUrlSel = parseUrlVariantSelector(row.canonical_url, restateIds);
+  const pinnedUrlSel = parseUrlVariantSelector(effectiveCatalogUrl, restateIds);
+  const fallbackUrlSel = parseUrlVariantSelector(row.pivota_canonical_url, restateIds);
   const skuConflictsWithPinnedUrl = Boolean(
     pinnedUrlSel.conflict
+    || fallbackUrlSel.conflict
+    || (pinnedUrlSel.variantId && fallbackUrlSel.variantId && pinnedUrlSel.variantId !== fallbackUrlSel.variantId)
     || urlPinCheck.conflict
     || (pinnedUrlSel.variantId && rawSkuVariant && rawSkuVariant !== pinnedUrlSel.variantId),
   );
@@ -1361,7 +1370,7 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     product_type: row.product_type || null,
     category: row.category || null,
     category_path: row.category_path || null,
-    product_url: row.canonical_url || row.pivota_canonical_url || null,
+    product_url: effectiveCatalogUrl,
     canonical_url: row.canonical_url || null,
     pivota_canonical_url: row.pivota_canonical_url || null,
     pivota_signature_id: row.pivota_signature_id || null,

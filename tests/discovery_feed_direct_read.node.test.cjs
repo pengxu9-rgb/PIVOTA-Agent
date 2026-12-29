@@ -1000,4 +1000,30 @@ test('Wave 5-6 recheck regressions: attached_variant_id, stock aliases/duplicate
   assert.equal(threwMissingSkus, true);
   assert.equal(fallbackRes.complete, true);
   assert.deepEqual(fallbackRes.products.map((p) => p.product_id), ['pk_fresh_good']);
+
+  // 6. Fallback pivota_canonical_url ?variant= pin is enforced in both SQL and JS normalization.
+  const catSqlEffective = directInternals.buildCatalogDirectQuery({
+    querySpec,
+    markets: ['US'],
+    currency: 'USD',
+    brandScope: [],
+    categoryScope: [],
+    candidateLimit: 40,
+  }).sql;
+  assert.ok(catSqlEffective.includes('p.pivota_canonical_url'));
+  const mismatchedFallbackCat = makeCatalogRow({
+    product_key: 'pk_pivota_fallback_mismatch',
+    title: 'Barrier Serum Fallback',
+    canonical_url: null,
+    pivota_canonical_url: 'https://skin.example/products/serum?variant=199001',
+    source_variant_id: '5001',
+    price: 5,
+    currency: 'USD',
+    availability: 'in_stock',
+  });
+  const fbOut = await readDiscoveryFeedDirectCandidates(
+    { queries: ['barrier serum'], market: 'US', limit: 10 },
+    { queryWithBudget: async (sql) => ({ rows: sql.includes('FROM catalog_products p') ? [mismatchedFallbackCat] : [] }) },
+  );
+  assert.deepEqual(fbOut.products, []);
 });
