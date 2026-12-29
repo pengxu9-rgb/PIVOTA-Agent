@@ -32,7 +32,7 @@ const review = /Review these rows individually/;
 const flag = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ANSWER_RANK';
 
 async function run({ catalog = sample(), primary = [], enabled = true, meta = {}, env = {}, args = {},
-    change = () => {}, log = () => {}, scoped = identity } = {}) {
+    change = () => {}, log = () => {}, scoped = identity, beginPrimaryTitle } = {}) {
   const settings = { ...rankFixture(time), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent,
     SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_CHINESE: '1',
@@ -54,7 +54,7 @@ async function run({ catalog = sample(), primary = [], enabled = true, meta = {}
   const view = door.globalCatalogServeSurface({ tools: [], callTool(_name, input) {
     received.push(input);
     return { status: 'success', success: true, products: structuredClone(primary), ...meta };
-  } }, { serve, invokeContext: () => scoped });
+  } }, { serve, invokeContext: () => scoped, beginPrimaryTitle });
   const input = { query, market: 'US', page: 1, page_size: 5, ...args };
   const value = await view.callTool('search_catalog', input);
   assert.deepEqual(received, [input]);
@@ -284,5 +284,120 @@ test('seller, price, withdrawal and market restrictions veto exact hints with co
     }
     const { note } = await run({ args, primary: [offer(fields)] });
     assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+  }
+});
+
+test('a primary title must pass the same seller and money checks before and after comparison withdrawal', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const catalog = [product(11, '15 mm brass snap buttons'), product(12, 'Snap setting tool')];
+  const revoke = env => { delete env[flag]; };
+  for (const phase of [{}, { enabled: false }, { change: revoke }, { log: revoke }]) {
+    for (const fields of [
+      { withdrawn_at: '2026-01-01T00:00:00Z' },
+      { seller: { serving_eligible: false } },
+      { price: { current: { amount: 19, currency: 'USD', price_trusted: false } } },
+      { price: { current: { amount: 19, currency: 'SGD' } } },
+      { price_currency: 'SGD' },
+      { offers: [{ price: { current: { currency_code: 'JPY' } } }] },
+      { variants: [{ seller: { priceCurrency: 'KRW' } }] },
+    ]) {
+      const primary = [offer({ title: args.query, ...fields })];
+      const { note, rows } = await run({ args, catalog, primary, ...phase });
+      assert.doesNotMatch(note, /Inspect products row 1 first/, JSON.stringify(fields));
+      assert.deepEqual(rows.products, primary);
+      if (!Object.keys(phase).length) {
+        assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+      } else {
+        assert.doesNotMatch(note, review);
+      }
+    }
+    for (const fields of [{}, { price: { current: { amount: 19, currency: 'USD', price_trusted: true } } }]) {
+      const primary = [offer({ title: args.query, ...fields })];
+      const { note } = await run({ args, catalog, primary, ...phase });
+      assert.match(note, /Inspect products row 1 first/);
+    }
+  }
+});
+
+test('raw Shopify current-price evidence cannot disappear during normalization', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  for (const fields of [{ currency: 'SGD' }, { price_trusted: false }, { price_currency: 'KRW' }]) {
+    const catalog = [product(11, args.query), product(12, 'Snap setting tool')];
+    catalog[0].variants[0].price.current = { amount: 2100, ...fields };
+    for (const enabled of [true, false]) {
+      const { note, rows } = await run({ args, catalog, enabled });
+      assert.doesNotMatch(note, /Inspect shopify_catalog_results row 1 first/);
+      assert.equal(rows.shopify_catalog_results.length, 2);
+      if (enabled) assert.match(note, /Do not lead with held or uncertain offers: shopify_catalog_results 1\./);
+    }
+  }
+});
+
+test('independent primary-title reordering respects withdrawal and seller holds with comparison off', async () => {
+  const args = { query: 'repair shampoo' };
+  const env = { SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE: '1' };
+  const beginPrimaryTitle = () => ({
+    read: run => run(),
+    reorder: value => ({ ...value, products: value.products.slice().reverse() }),
+  });
+  for (const fields of [{}, { seller: { serving_eligible: false } }, { withdrawn_at: 'held' }]) {
+    const primary = [offer(), offer({ title: args.query, ...fields })];
+    const { rows } = await run({ args, env, primary, beginPrimaryTitle, enabled: false });
+    assert.deepEqual(rows.products, Object.keys(fields).length ? primary : primary.slice().reverse());
+  }
+});
+
+test('canonical money carriers veto conflicting trust and currency even when an earlier price looks usable', async () => {
+  const { resolveCanonicalSearchProductPrice } = require('../src/services/searchProductPrice');
+  const args = { query: '12 mm brass snap buttons' };
+  const catalog = [product(11, '15 mm brass snap buttons'), product(12, 'Snap setting tool')];
+  const carriers = [
+    money => ({ pricing: { current: money } }),
+    money => ({ offer_price: money }),
+    money => ({ price: { sale: money } }),
+    money => ({ offerPrice: { min: money } }),
+    money => ({ external_seed: { snapshot: { pricing: { current: money } } } }),
+    money => ({ seed_data: { price: money } }),
+  ];
+  for (const carrier of carriers) {
+    for (const enabled of [true, false]) {
+      const good = carrier({ amount: 19, currency: 'USD', price_trusted: true });
+      const primary = [offer({ title: args.query, price: undefined, ...good })];
+      assert.deepEqual(resolveCanonicalSearchProductPrice(primary[0]), { amount: 19, currency: 'USD' });
+      assert.match((await run({ args, catalog, primary, enabled })).note, /Inspect products row 1 first/);
+      for (const change of [{ price_trusted: false }, { currency: 'SGD' }, { amount: 0 }, { withdrawn: true }]) {
+        const fields = carrier({ amount: 19, currency: 'USD', ...change });
+        const primary = [offer({ title: args.query, ...fields })];
+        const { note } = await run({ args, catalog, primary, enabled });
+        assert.doesNotMatch(note, /Inspect products row 1 first/, JSON.stringify(fields));
+        if (enabled) assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+      }
+    }
+  }
+});
+
+test('a withdrawn or citation-only seller cannot supply ranking evidence before or after projection', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const revoke = env => { delete env[flag]; };
+  for (const phase of [{}, { enabled: false }, { change: revoke }, { log: revoke }]) {
+    for (const fields of [
+      { seller: { catalog_track: 'citation' } }, { seller: { withdrawn: true } },
+      { seller: { withdrawnAt: 'held' } }, { seller: { catalogAvailable: false } },
+      { seller: { exclude_from_recall: true } }, { seller: { errors: [{ status: 403 }] } },
+      { seller: { suppression_flags: { exclude_from_recall: true } } },
+      { inventory: { variant_in_stock: false } }, { is_on_backorder: true }, { is_in_stock: false },
+      { market_country: 'JP' }, { pricing: { current: { price_trusted: false } } },
+    ]) {
+      const catalog = [product(11, args.query), product(12, 'Snap setting tool')];
+      const variant = catalog[0].variants[0];
+      Object.assign(variant, fields.seller ? { seller: { ...variant.seller, ...fields.seller } } : fields);
+      const primary = [offer({ title: args.query, ...fields })];
+      const { note, rows } = await run({ args, catalog, primary, ...phase });
+      assert.doesNotMatch(note, /(?:Inspect|Compare) (?:products|shopify_catalog_results) row 1 first/);
+      assert.equal(rows.shopify_catalog_results.length, 2);
+      if (!Object.keys(phase).length) {
+        assert.match(note, /Do not lead with held or uncertain offers: products 1, shopify_catalog_results 1\./);
+      }
+    }
   }
 });

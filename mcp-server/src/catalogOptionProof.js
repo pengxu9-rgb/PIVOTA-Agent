@@ -104,10 +104,35 @@ export function stockConflict(row, { liveRead = false } = {}) {
 
 const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
 
+// Follow the same money carriers as searchProductPrice.js. The price reader
+// may stop at the first usable amount. Ranking must veto conflicting evidence
+// even when another carrier already supplied a good price.
+const moneyKeys = ["price", "pricing", "current", "sale", "min", "offer_price", "offerPrice", "catalog_list_price"];
+const amountKeys = ["amount", "value", "price_amount", "priceAmount", "current_price", "currentPrice",
+  "sale_price", "salePrice", "min_price", "minPrice", "amount_minor"];
+const evidenceKeys = [...moneyKeys, "inventory", "availability", "commerce_facts_v1", "commerceFactsV1",
+  "seller", "offer", "variant", "commerce_verification", "live_read", "seed_data", "external_seed", "snapshot",
+  "suppression_flags", "suppressionFlags", "external_seed_suppression_flags"];
+
+function positiveAmount(value) {
+  return (typeof value === "string" || typeof value === "number") &&
+    Number.isFinite(Number(value)) && Number(value) > 0;
+}
+
+function contraryEvidence(value) {
+  return value.withdrawn || value.withdrawnAt || value.exclude_from_recall || value.excludeFromRecall ||
+    [value.catalog_track, value.offer_catalog_track].some(track =>
+      typeof track === "string" && track.trim().toLowerCase() === "citation") ||
+    value.error || value.error_code || (value.errors != null && (!Array.isArray(value.errors) || value.errors.length)) ||
+    value.is_on_backorder === true || value.isOnBackorder === true ||
+    ["is_in_stock", "isInStock", "variant_in_stock", "catalogAvailable"]
+      .some(key => Object.hasOwn(value, key) && value[key] !== true);
+}
+
 // A projected title cannot clear a supplier hold. Check only facts bound to
 // this offer before normalization drops them. Never borrow a sibling's facts.
 // This veto changes recommendation evidence only, never option or payment proof.
-export function rankingHold(row, market, currency, groups = []) {
+export function rankingHold(row, market, currency, groups = [], { allowVerifiedRead = false } = {}) {
   if (!row || typeof row !== "object" || Array.isArray(row) || stockConflict(row)) return true;
   const records = [row];
   for (const value of records) {
@@ -115,20 +140,29 @@ export function rankingHold(row, market, currency, groups = []) {
       if (value[key] == null || (value === row && groups.includes(key))) continue;
       if (!Array.isArray(value[key]) || value[key].length) return true;
     }
-    if ((value.market != null && market && value.market !== market) ||
-        (value.currency != null && currency && value.currency !== currency) ||
+    if (contraryEvidence(value) ||
+        (market && [value.market, value.market_country, value.marketCountry].some(code => code != null && code !== market)) ||
+        amountKeys.some(key => value[key] != null && !positiveAmount(value[key])) ||
+        (currency && [value.currency, value.price_currency, value.currency_code, value.priceCurrency, value.currencyCode]
+          .some(code => code != null && code !== currency)) ||
         value.withdrawn_at || value.suppressed || value.suppressed_at || value.suppression_reason ||
         value.commerce_suppressed || value.excluded_by_admission_id || value.non_merch_terminal_hold_v1 ||
         value.transaction_readiness_blocker_v1 || value.source_unavailable_v1 ||
         value.commerce_verification?.required || value.current_own_offer_status === "unavailable" ||
         value.requested_option_confirmed === false || value.variants_incomplete || value.offers_incomplete ||
-        value.store_check || value.live_read ||
+        value.store_check || (value.live_read != null && (!allowVerifiedRead || value !== row)) ||
         ["price_trusted", "availability_trusted", "serving_eligible", "buyable", "transaction_ready"]
           .some(k => Object.hasOwn(value, k) && value[k] !== true)) return true;
-    for (const child of [value.inventory, value.availability, value.commerce_facts_v1, value.commerceFactsV1,
-      value.seller, value.offer, value.price, value.commerce_verification]) {
-      if (child == null || typeof child !== "object") continue;
-      if (records.length >= 32 || stockConflict(child)) return true;
+    for (const key of evidenceKeys) {
+      const child = value[key];
+      if (child == null) continue;
+      if (typeof child !== "object") {
+        if (moneyKeys.includes(key) && !positiveAmount(child)) return true;
+        continue;
+      }
+      // Only the title comparator accepts an already verified, positive primary read.
+      const liveRead = allowVerifiedRead && value === row && key === "live_read";
+      if (records.length >= 32 || stockConflict(child, { liveRead })) return true;
       records.push(child);
     }
   }

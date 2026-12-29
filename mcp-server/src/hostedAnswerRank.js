@@ -21,6 +21,11 @@ function usable(row, supplier) {
   return true;
 }
 
+// The primary title promotion can also run independently of an answer comparison.
+export function canLeadPrimary(row) {
+  return usable(row, false);
+}
+
 // The host interprets the buyer's language. Neither title overlap nor the
 // absence of a hold supplies evidence of relevance, identity or availability.
 export function beginAnswerComparison() {

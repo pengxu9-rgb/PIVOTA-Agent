@@ -91,7 +91,7 @@ import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote,
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { beginHostedRank } from "./hostedRankScope.js";
 import { withHostedSearchWording } from "./hostedSearchWording.js";
-import { beginAnswerComparison } from "./hostedAnswerRank.js";
+import { beginAnswerComparison, canLeadPrimary } from "./hostedAnswerRank.js";
 import { discoveryMatches } from "./hostedDiscoveryRank.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -1303,7 +1303,7 @@ export function createGlobalCatalogServe({
           !r.products?.[incompleteCatalog] && !replacesOwn(p) && cleanSearch(value) &&
           ranked() && primaryEnabled() && canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
         const ordered = options.primaryTitle.reorder(merged.value);
-        if (ordered !== merged.value && (!guarding() || options.answerRank.canLead(ordered.products?.[0], false))) {
+        if (ordered !== merged.value && canLeadPrimary(ordered.products?.[0])) {
           unranked ??= merged.value;
           primaryChanged = true;
           merged.value = ordered;
@@ -1332,7 +1332,8 @@ export function createGlobalCatalogServe({
             merged.value.products.some(row => !options.answerRank.canLead(row, false)));
           if (review || (hint && !veto)) {
             unranked ??= merged.value;
-            if (review) beforeAnswer = add(hint);
+            // A late opt-out may remove the review but cannot restore a vetoed instruction.
+            if (review) beforeAnswer = veto ? merged.value : add(hint);
             merged.value = add(review || hint);
           }
         } catch { /* optional guidance must not cost the search */ }

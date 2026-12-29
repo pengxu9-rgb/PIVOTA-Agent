@@ -3,7 +3,7 @@
 import discovery from "../../src/services/catalogDiscovery.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
 import { titleCandidate } from "./hostedTitleCandidate.js";
-import { provenId, readableOptions, rankEvidenceIntact, stockConflict } from "./catalogOptionProof.js";
+import { provenId, readableOptions, rankEvidenceIntact, rankingHold, stockConflict } from "./catalogOptionProof.js";
 
 // Keep order, multiplicity, decimal points and model suffixes. A prefix,
 // a set of overlapping words or a translation guessed here cannot win.
@@ -313,8 +313,12 @@ function primaryScore(query, row) {
   if (!Array.isArray(variants) || !Array.isArray(offers) || variants.length > 1 || offers.length > 1 ||
       [row.variant_count, row.variants_count].some(n => n != null && n !== variants.length) ||
       (row.offers_count != null && row.offers_count !== offers.length)) return 0;
+  // Title and transaction hints survive a disabled or withdrawn comparison.
+  // Check each primary offer here, before its position can enter either hint.
+  if (rankingHold(row, "US", "USD", ["variants", "offers"], { allowVerifiedRead: true })) return 0;
   for (const child of [...variants, ...offers]) {
-    if (held(child) || !compatible(query, child) || !optionAgrees(query, child.title) || !optionAgrees(query, child.name)) return 0;
+    if (held(child) || rankingHold(child, "US", "USD", [], { allowVerifiedRead: true }) ||
+        !compatible(query, child) || !optionAgrees(query, child.title) || !optionAgrees(query, child.name)) return 0;
   }
   // No joins to offers or variants for price and inventory.
   return row.in_stock === true && row.currency === "USD" &&
