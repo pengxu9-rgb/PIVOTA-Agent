@@ -223,6 +223,8 @@ function mountShoppingAgentDiscovery(app, {
     if (!env.SHOPIFY_CATALOG_CLIENT_ID?.trim() || !env.SHOPIFY_CATALOG_CLIENT_SECRET?.trim()) return res.sendStatus(503);
     if (busy) return res.sendStatus(429);
     busy = true;
+    const mayUseSharedRoute = () => sharedBudgetEnabled(env) && enabled(env) && !isSandbox(env)
+      && !blockedHost(req) && !queryWithheld() && authorized(req, env.SHOPPING_AGENT_DISCOVERY_SECRET);
     const abort = new AbortController();
     const cancel = () => abort.abort();
     res.once('close', cancel);
@@ -242,15 +244,18 @@ function mountShoppingAgentDiscovery(app, {
         }
         client ||= await createClient(env, fetchImpl, sharedBudget ? upstreamState : undefined);
         abort.signal.throwIfAborted();
+        // A concurrent catalog call can open the breaker while our reservation
+        // or client initialization is in flight. Never retry on another budget.
+        if (sharedBudget && (sharedBudget.isOpen() || !mayUseSharedRoute())) return null;
         return client.search({ query, market: 'US', currency: 'USD', limit: 10, signal: abort.signal, includeBrand: true });
       };
       const products = await Promise.race([
         search(),
         new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true })),
       ]);
-      if (!products) return res.sendStatus(429);
+      if (!products || (sharedBudget && !mayUseSharedRoute())) return res.sendStatus(429);
       const rows = rowsOf(products, req.body.requested_size);
-      if (sharedBudget) sharedBudget.recordSuccess();
+      if (sharedBudget && !sharedBudget.isOpen()) sharedBudget.recordSuccess();
       return res.json({ market: 'US', products: rows });
     } catch (err) {
       if (sharedBudget && reserved) {
