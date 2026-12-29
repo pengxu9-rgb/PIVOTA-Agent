@@ -35561,6 +35561,7 @@ async function getCommerceRemoteMcpAdapter() {
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       });
       const withNameSearch = partnerNameSearchSurface(federated, {
+        nameRecovery: { ...globalCatalogServeOptions('mcp'), queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget },
         invokeContext: getInvokeAuthContext,
         isSynthetic: isSyntheticCall,
         log: logger,

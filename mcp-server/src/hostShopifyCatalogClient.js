@@ -87,7 +87,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives, nameRecovery }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -112,6 +112,8 @@ export function createHostShopifyCatalogClient({
       catalog: { ...catalog, filters, context: { address_country: market, currency } },
     };
     try {
+      // Acquiring the bearer may outlive this request or its enrollment.
+      if (nameRecovery && (signal?.aborted || !nameRecovery.allowed())) throw unavailable();
       const res = await fetchImpl(CATALOG_ENDPOINT, {
         method: "POST", redirect: "error", headers,
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
@@ -139,6 +141,7 @@ export function createHostShopifyCatalogClient({
       if (data.ucp?.status === "error" && messages.length && messages.every(m => m?.code === "not_found")) return [];
       if (data.ucp?.status !== "success") throw unavailable();
       if (messages.some(m => m?.type === "error" && m.code !== "not_found")) throw unavailable();
+      if (nameRecovery && (!strict || !nameRecovery.validReply(body))) throw unavailable();
       const products = name === "get_product" ? (data.product ? [data.product] : []) : data.products;
       if (!Array.isArray(products) || (strict && products.length > catalog.pagination.limit)) throw unavailable();
       const check = (strict || (name === "search_catalog" && includeBrand)) ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
@@ -194,6 +197,7 @@ export function createHostShopifyCatalogClient({
           // A previous page is only a signal when coverage was actually checked.
           if (!hasNext && (page?.has_previous_page === true || page?.previous_cursor)) count("variant_pagination");
         }
+        nameRecovery?.observe(p, normalized);
         result.push(normalized);
       }
       if (strict && products.length && !result.length) throw unavailable();

@@ -16,6 +16,7 @@
 // surface in both modes.
 // When both allowlists are empty (or the caller is unlisted / synthetic / calling another tool),
 // this wrapper returns the inner surface's response object untouched (100% pass-through).
+import { prepareNameRecovery } from "./nameSearchRecovery.js";
 import buyerMarket from "../../src/services/buyerMarket.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
 import { primaryAllowsSupplement } from "./catalogPrimaryDecision.js";
@@ -87,12 +88,12 @@ export function nameSearchModeFor({ env = process.env, invokeContext, isSyntheti
 
 function defaultSearchByNameLoader() {
   let cached = null;
-  return async (params) => {
+  return async (params, deps) => {
     if (!cached) {
       const mod = await import("../../src/services/catalogNameSearch.js");
       cached = mod.searchCatalogByName || mod.default?.searchCatalogByName;
     }
-    return cached(params);
+    return cached(params, deps);
   };
 }
 
@@ -306,9 +307,9 @@ function degradedPrimaryAnswer(page = 1) {
  *
  * @param {object} surface  MCP tool surface ({ tools, callTool, ... })
  * @param {{ env?: object|(() => object), invokeContext?: () => object, isSynthetic?: () => boolean,
- *           searchByName?: (params: object) => Promise<object>, log?: object }} [options]
+ *           searchByName?: (params: object, deps?: object) => Promise<object>, nameRecovery?: object, log?: object }} [options]
  */
-export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthetic, searchByName, log } = {}) {
+export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthetic, searchByName, nameRecovery, log } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("partnerNameSearchSurface requires a surface with callTool");
   }
@@ -339,7 +340,9 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
       const params = extractSearchParams(toolArgs);
       if (mode === "primary") {
         try {
-          const answer = await runSearch(params);
+          const recovery = prepareNameRecovery(nameRecovery, { toolArgs, params, envOf, invokeContext, isSynthetic });
+          const primary = recovery ? await runSearch(params, recovery.deps) : await runSearch(params);
+          const answer = recovery ? await recovery.finish(primary) : primary;
           if (!isObj(answer)) return degradedPrimaryAnswer(params.page);
           return {
             ...answer,

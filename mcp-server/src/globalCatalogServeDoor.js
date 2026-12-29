@@ -986,7 +986,7 @@ export function createGlobalCatalogServe({
     let timer;
     const remaining = () => (p.waitMs || deadlineMs) - (now() - p.startedAtMs);
     const authorized = () => {
-      try { return sharedBudgetOn(envOf()) && mayServe(p); } catch { return false; }
+      try { return sharedBudgetOn(envOf()) && mayServe(p) && (!p.nameRecovery || p.nameRecovery.allowed()); } catch { return false; }
     };
     const run = (async () => {
       let allowed = false;
@@ -1011,6 +1011,7 @@ export function createGlobalCatalogServe({
         call = Promise.resolve(search({
           query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
           ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
+          ...(p.nameRecovery ? { strictDiscovery: true, nameRecovery: p.nameRecovery } : {}),
           ...priceFilterOf(p.limits?.price),
         }));
       } catch (error) {
@@ -1065,6 +1066,7 @@ export function createGlobalCatalogServe({
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
     if (sharedBudgetOn(envOf())) return startShared(p, breaker);
+    if (p.nameRecovery) return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 });
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });

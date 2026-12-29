@@ -16,6 +16,7 @@
 // Sequential bounded DB reads (at most 2 queries, never wide parallel fan-out) respect
 // `DB_POOL_MAX=6` and enforce wall-clock deadlines via `queryWithBudget`.
 
+const { clearRead, eligibleRawRow, recoverableReadError } = require('./nameSearchReadProof');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
@@ -725,6 +726,18 @@ function emptyResult({ reason, emptyReason, market, marketAssumed, page, started
   };
 }
 
+// Private, one-request evidence. Never derive permission to contact another
+// source from a public error envelope, including a replay of a real one.
+const readFailures = new WeakMap();
+
+function takeNameReadFailure(ticket, input, answer) {
+  const proof = readFailures.get(ticket);
+  readFailures.delete(ticket);
+  if (!proof || proof.input !== input || proof.answer !== answer ||
+      proof.snapshot !== JSON.stringify([input, answer])) return null;
+  return proof.parsed;
+}
+
 function isTimeoutErr(err) {
   const code = String(err?.code || '').toUpperCase();
   return code === 'DB_BUDGET_QUERY_TIMEOUT' || code === 'DB_BUDGET_ACQUIRE_TIMEOUT' || code === '57014';
@@ -803,6 +816,22 @@ async function searchCatalogByName(input = {}, deps = {}) {
   let seedRowsScanned = 0;
   let degradedReason = null;
 
+  const ticket = deps.nameReadTicket;
+  let precedingRead = null;
+  let technicalFailure = false;
+  const read = !ticket ? queryFn : async (...args) => {
+    let res;
+    try {
+      res = await queryFn(...args);
+    } catch (err) {
+      technicalFailure = recoverableReadError(err);
+      throw err;
+    }
+    // Defer inspection of the preceding read until a subsequent query fails.
+    precedingRead = res ?? false;
+    return res;
+  };
+
   const remainingForCatalog = deadlineAt - now();
   if (remainingForCatalog < MIN_REMAINING_BUDGET_MS) {
     degradedReason = 'db_timeout';
@@ -811,7 +840,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
       const catQuery = buildCatalogProductsQuery(parsed, {
         markets, currency: servingCurrency, merchantId, priceMin, priceMax, inStockOnly, candidateLimit,
       });
-      const res = await queryFn(catQuery.sql, catQuery.params, { timeoutMs: remainingForCatalog });
+      const res = await read(catQuery.sql, catQuery.params, { timeoutMs: remainingForCatalog });
       const rows = Array.isArray(res?.rows) ? res.rows : [];
       catalogRowsScanned = rows.length;
       for (const r of rows) rawRows.push(normalizeCandidateRow(r, 'catalog_products'));
@@ -827,7 +856,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         const seedQuery = buildExternalSeedsQuery(parsed, {
           markets, currency: servingCurrency, priceMin, priceMax, inStockOnly, candidateLimit,
         });
-        const res = await queryFn(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
+        const res = await read(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
         const rows = Array.isArray(res?.rows) ? res.rows : [];
         seedRowsScanned = rows.length;
         for (const r of rows) rawRows.push(normalizeCandidateRow(r, 'external_product_seeds'));
@@ -910,7 +939,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
   if (deduped.length === 0) {
     const isDegraded = Boolean(degradedReason);
-    return emptyResult({
+    const answer = emptyResult({
       reason: isDegraded ? degradedReason : 'no_match',
       emptyReason: isDegraded ? 'upstream_degraded' : 'no_match',
       market: resolvedMarket,
@@ -921,6 +950,16 @@ async function searchCatalogByName(input = {}, deps = {}) {
       degraded: isDegraded,
       extraMeta: metaCounts,
     });
+    if (ticket && technicalFailure && isDegraded &&
+        !marketAssumed && page === 1 && !merchantId && priceMin == null && priceMax == null && !inStockOnly &&
+        !scrubbed.redactions && scrubbed.text === rawQuery && !parsed.excludedPhrases.length &&
+        !parsed.excludedIngredientIds.length && excludedCount === rawRows.length &&
+        (precedingRead === null || (clearRead(precedingRead) && !precedingRead.metadata &&
+          Array.isArray(precedingRead.rows) && precedingRead.rows.every(row => eligibleRawRow(row, resolvedMarket)))) &&
+        rawRows.every(row => foldNameText(row.title) && !availabilityTierOf(row))) {
+      readFailures.set(ticket, { input, answer, parsed, snapshot: JSON.stringify([input, answer]) });
+    }
+    return answer;
   }
 
   const offset = (page - 1) * pageSize;
@@ -951,6 +990,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
 module.exports = {
   searchCatalogByName,
+  takeNameReadFailure,
   parseNameSearchQuery,
   computeNameMatch,
   isConnectedStoreRow,
