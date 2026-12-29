@@ -41,7 +41,10 @@ test.before(async () => {
     calls.push({ url, init });
     const checked_at = Math.floor(Date.now() / 1000);
     return Response.json({ source: 'evonet_agenzo', environment: 'development', quote_only: true,
+      data_mode: 'MOCK', production_ready: false,
+      availability_status: 'MOCK_QUOTES_AVAILABLE', transactability_mode: 'QUOTE_ONLY', checkout_enabled: false, selection_ref: null,
       ...JSON.parse(init.body), checked_at, quotes: [{ vehicle_class: 'Sedan', passenger_capacity: 3,
+        price_completeness: 'BASE_FARE_FEES_UNVERIFIED', total_verified_amount: null,
         luggage_capacity: 3, amount_minor: 4900, currency: 'USD', expires_at: checked_at + 120,
         expiry_source: 'local_limit', fees_included: null }] });
   };
@@ -71,8 +74,52 @@ test('the real native MCP door returns only a development recommendation and no 
   const result = JSON.parse(res.result.content[0].text);
   assert.equal(result.source, 'T&L supplier E');
   assert.equal(result.recommendations[0].amount_minor, 4900);
+  assert.equal(result.recommendations[0].price_completeness, 'BASE_FARE_FEES_UNVERIFIED');
+  assert.equal(result.recommendations[0].total_verified_amount, null);
+  assert.equal(result.data_mode, 'MOCK');
+  assert.equal(result.production_ready, false);
+  assert.match(result.guidance, /mock data/i);
+  assert.equal(result.availability_status, 'MOCK_QUOTES_AVAILABLE');
+  assert.equal(result.transactability_mode, 'QUOTE_ONLY');
+  assert.equal(result.checkout_enabled, false);
+  assert.equal(result.selection_ref, null);
   assert.equal(result.booking_available, false);
   assert.doesNotMatch(JSON.stringify(res), /signed\.token|fixture-traveler|ak_live_|quote_id|checkout_url|evonet|agenzo/i);
+});
+test('native MCP clarifies missing or unsupported trip details with no upstream call', async () => {
+  const before = calls.length;
+  const { pickup_time, ...slots } = trip;
+  const canonical = { ...slots, pickup_local_datetime: pickup_time };
+  for (const patch of [{ pickup_local_datetime: undefined }, { passenger_count: undefined },
+    { luggage_count: undefined }, { pickup: 'JFK_T5' }, { dropoff: 'unknown destination' },
+    { pickup_local_datetime: '2026-10-25T10:00:00' }, { pickup_local_datetime: '2026-10-25T10:00:00-05:00' }]) {
+    const res = await send(rpc(name, { ...canonical, ...patch }));
+    assert.equal(res.cache, 'private, no-store');
+    const result = JSON.parse(res.result.content[0].text);
+    assert.equal(result.status, 'CLARIFY_REQUIRED');
+    assert.deepEqual(result.required_fields, Object.keys(patch));
+    assert.equal(result.availability_status, 'UNKNOWN');
+    assert.equal(result.data_mode, 'MOCK');
+    assert.equal(result.production_ready, false);
+    assert.equal(result.checkout_enabled, false);
+    assert.equal(result.selection_ref, null);
+    assert.equal(result.transactability_mode, 'QUOTE_ONLY');
+    assert.doesNotMatch(JSON.stringify(res), /JFK_T5|unknown destination|2026-10/);
+  }
+  assert.equal(calls.length, before);
+  const quote = await send(rpc(name, canonical));
+  assert.equal(JSON.parse(quote.result.content[0].text).status, 'test_quotes');
+  assert.equal(calls.length, before + 1);
+});
+test('native MCP refuses cross-domain retail and personal fields without forwarding them', async () => {
+  const before = calls.length;
+  for (const extra of [{ query: 'private retail phrase' }, { sku: 'private sku' },
+    { products: [{ query: 'private retail phrase' }] }, { traveler: 'Private Name' }, { pnr: 'AB12CD' }]) {
+    const result = await send(rpc(name, { ...trip, ...extra }));
+    assert.equal(result.cache, 'private, no-store');
+    assert.doesNotMatch(JSON.stringify(result), /private retail phrase|private sku|Private Name|AB12CD/);
+  }
+  assert.equal(calls.length, before);
 });
 test('no upstream call for missing identity, mixed credentials, purchase arguments, UCP or a revoked grant', async () => {
   const before = calls.length;

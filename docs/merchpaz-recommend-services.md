@@ -1,6 +1,6 @@
-# MerchPaz airport transfer quotes
+# MerchPaz mock airport transfer quotes
 
-The native MCP tool `recommend_services` compares development fares from **T&L supplier E**. It covers one direction from JFK Terminal 4 to Grand Central Terminal. A traveler can compare prices and capacity. No vehicle is held. AgenPaz owns any future buyer confirmation and checkout. There is no booking, payment, order, cancellation, purchase token or cart path in this pilot.
+**T&L supplier E provides mock data only. The disabled development pilot is not production ready.** The native MCP tool `recommend_services` simulates a one-way ride from JFK Terminal 4 to Grand Central Terminal. Nothing here establishes real fares, available vehicles or fulfillment. AgenPaz owns any future buyer confirmation and checkout. There is no booking, payment, order, cancellation, purchase token or cart path in this pilot.
 
 ## Agent behavior
 
@@ -8,8 +8,9 @@ The native MCP tool `recommend_services` compares development fares from **T&L s
 - Keep service requests separate from retail searches. Do not send trip details to merchandise providers. In a mixed request such as a suitcase plus airport pickup, ask for the transfer details separately.
 - Determine the route, pickup time, number of travelers and number of bags in the user's language. Ask when a detail is missing or ambiguous. A missing luggage count is unknown. A zero means the traveler confirmed no bags.
 - Respect the one supported route and direction. Do not infer an airport, substitute a nearby destination or promise a special requirement such as a child seat or wheelchair access. Never send names, flight numbers, contact details or payment data.
-- Use New York local time with an explicit offset. The tool checks the UTC offset, local calendar and the next 365 days. Confirm which instant the traveler means during the repeated autumn hour.
-- Report the group fare in USD, the class, capacity and expiration in the traveler's language. Clearly call these development quotes. Fees are unverified. The tool provides no price guarantee. Ask for a fresh quote after expiry. Do not imply that a quote is a reservation or offer a purchase link.
+- Use `pickup_local_datetime` in America/New_York with an explicit offset. The legacy `pickup_time` alias is accepted alone. The tool checks the UTC offset, local calendar and the next 365 days. Confirm which instant the traveler means during the repeated autumn hour.
+- Missing or unsupported slots return `CLARIFY_REQUIRED` with `required_fields` and unknown availability. Ask for those fields without guessing. No quote request is sent. Reject retail inputs and personal details entirely.
+- Always identify the group base fare in USD, class, capacity and expiration as simulated in the traveler's language. Tolls, airport and congestion surcharges, taxes and gratuity are unverified. Every simulated fare carries `price_completeness: "BASE_FARE_FEES_UNVERIFIED"` and `total_verified_amount: null`. Never present an all-in total or offer a purchase link.
 
 For a group of two with two bags, the following fixed example uses a New York summer offset.
 
@@ -18,13 +19,15 @@ For a group of two with two bags, the following fixed example uses a New York su
   "service_type": "airport_transfer",
   "pickup": "JFK_T4",
   "dropoff": "GRAND_CENTRAL_TERMINAL",
-  "pickup_time": "2027-05-12T15:00:00-04:00",
+  "pickup_local_datetime": "2027-05-12T15:00:00-04:00",
   "passenger_count": 2,
   "luggage_count": 2
 }
 ```
 
-The gateway converts the time to Unix seconds and sends just the two route codes, pickup time and counts to the [private backend reader](https://github.com/pengxu9-rgb/pivota-backend/pull/3351). Quotes carry integer USD cents and timestamps in Unix seconds. `test_quotes` contains up to five matching options in ascending fare order. `no_matching_quotes` means no option passed the reader's checks. A transport or validation error leaves availability unknown. Expiry is the earliest applicable supplier deadline, pickup time or local five-minute limit. Never reuse a quote across travelers.
+The gateway converts the time to Unix seconds and sends just the two route codes, pickup time and counts to the [private backend reader](https://github.com/pengxu9-rgb/pivota-backend/pull/3351). Each vehicle must have enough seats and luggage space before price ordering. Both services require the explicit mock contract. Every response and clarification carries `data_mode: "MOCK"`, `production_ready: false`, `transactability_mode: "QUOTE_ONLY"`, `checkout_enabled: false` and `selection_ref: null`.
+
+The independent `availability_status` field is `MOCK_QUOTES_AVAILABLE` for up to five simulated base fares, `NO_MATCHING_MOCK_QUOTES` for an empty list or `UNKNOWN` during clarification. A timeout, authentication failure or malformed response withholds all results without fallback or reuse. Expiry is the earliest applicable supplier deadline, pickup time or local five-minute limit. Never reuse a quote across travelers.
 
 ## Access and tests
 

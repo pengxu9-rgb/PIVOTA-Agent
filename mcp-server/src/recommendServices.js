@@ -11,13 +11,18 @@ const MAX_BYTES = 16 * 1024;
 const pickup = "JFK_T4";
 const dropoff = "GRAND_CENTRAL_TERMINAL";
 const zone = "America/New_York";
+const quoteOnly = Object.freeze({
+  data_mode: "MOCK", production_ready: false,
+  quote_only: true, booking_available: false, transactability_mode: "QUOTE_ONLY",
+  checkout_enabled: false, selection_ref: null,
+});
 const pattern = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}-0[45]:00$";
 const tool = {
   name: NAME,
-  description: "Compare development quotes for a prebooked airport transfer from JFK Terminal 4 to Grand Central Terminal only. " +
-    "Ask for missing trip details. Confirm the New York pickup time, group and bags. " +
+  description: "Mock data only. Never present as real pricing or availability. Compare simulated airport transfer quotes from JFK Terminal 4 to Grand Central Terminal only. " +
+    "Omit unknown slots and ask for CLARIFY_REQUIRED fields. Never infer the time, passenger count or bags. " +
     "Never send names, flight numbers, contact or payment details. Do not use for special requirements. " +
-    "Explain in the traveler's language that these are test fares with unverified fees. No reservation or purchase.",
+    "Explain in the traveler's language that these are development base fares only. Never quote an all-in total. No reservation or purchase.",
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   inputSchema: {
     type: "object", additionalProperties: false,
@@ -25,11 +30,12 @@ const tool = {
       service_type: { type: "string", enum: ["airport_transfer"] },
       pickup: { type: "string", enum: [pickup] },
       dropoff: { type: "string", enum: [dropoff] },
-      pickup_time: { type: "string", pattern, description: "Future New York time with UTC offset, e.g. 2027-05-12T15:00:00-04:00. Ask if ambiguous." },
+      pickup_local_datetime: { type: "string", pattern, description: "Future America/New_York time with explicit UTC offset, e.g. 2027-05-12T15:00:00-04:00. Ask if ambiguous." },
+      pickup_time: { type: "string", pattern, description: "Legacy alias. Use only when pickup_local_datetime is omitted." },
       passenger_count: { type: "integer", minimum: 1, maximum: 64 },
       luggage_count: { type: "integer", minimum: 0, maximum: 128 },
     },
-    required: ["service_type", "pickup", "dropoff", "pickup_time", "passenger_count", "luggage_count"],
+    required: ["service_type"],
   },
 };
 
@@ -39,22 +45,23 @@ const epoch = z.number().int().positive();
 const trip = {
   pickup: z.literal(pickup), dropoff: z.literal(dropoff), passenger_count: seats, luggage_count: bags,
 };
-const inputs = z.strictObject({
-  ...trip, service_type: z.literal("airport_transfer"), pickup_time: z.string().length(25).regex(new RegExp(pattern)),
-});
+const localTimestamp = z.string().length(25).regex(new RegExp(pattern));
 const offer = z.strictObject({
   vehicle_class: z.enum(["Sedan", "Comfort Sedan", "SUV", "MPV-5", "MPV-7", "Van", "Luxury"]),
   passenger_capacity: seats, luggage_capacity: bags, amount_minor: z.number().int().min(1).max(99_999_999_999),
   currency: z.literal("USD"), expires_at: epoch, expiry_source: z.enum(["local_limit", "supplier"]),
-  fees_included: z.null(),
+  fees_included: z.null(), price_completeness: z.literal("BASE_FARE_FEES_UNVERIFIED"), total_verified_amount: z.null(),
 });
 const responseSchema = z.strictObject({
   ...trip, pickup_time: epoch, source: z.literal("evonet_agenzo"), environment: z.literal("development"),
+  data_mode: z.literal("MOCK"), production_ready: z.literal(false),
+  availability_status: z.enum(["MOCK_QUOTES_AVAILABLE", "NO_MATCHING_MOCK_QUOTES"]),
+  transactability_mode: z.literal("QUOTE_ONLY"), checkout_enabled: z.literal(false), selection_ref: z.null(),
   quote_only: z.literal(true), checked_at: epoch, quotes: z.array(offer).max(5),
 });
 
 function unavailable() {
-  return new ToolValidationError("No verified transfer quote is available right now.", "RIDE_UNAVAILABLE");
+  return new ToolValidationError("The mock transfer quote could not be verified.", "RIDE_UNAVAILABLE");
 }
 
 const local = new Intl.DateTimeFormat("en-US", {
@@ -62,26 +69,47 @@ const local = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
-function tripOf(args, now) {
-  const request = inputs.safeParse(args);
-  if (!request.success) throw new ToolValidationError("Provide only the supported route, New York pickup time, passenger count and luggage count.");
-  const { pickup_time, passenger_count, luggage_count } = request.data;
-  const ms = Date.parse(pickup_time);
+function pickupInstant(value, now) {
+  if (!localTimestamp.safeParse(value).success) return null;
+  const ms = Date.parse(value);
   // Round trip the wall clock to catch wrong DST offsets, nonexistent times and normalized invalid dates.
   if (Number.isFinite(ms) && ms > now && ms <= now + 365 * 86400_000) {
     const p = Object.fromEntries(local.formatToParts(ms).map(part => [part.type, part.value]));
-    if ([p.year, p.month, p.day].join("-") + "T" + [p.hour, p.minute, p.second].join(":") === pickup_time.slice(0, 19)) {
-      return { pickup, dropoff, pickup_time: ms / 1000, passenger_count, luggage_count };
-    }
+    if ([p.year, p.month, p.day].join("-") + "T" + [p.hour, p.minute, p.second].join(":") === value.slice(0, 19)) return ms / 1000;
   }
-  throw new ToolValidationError("Confirm a valid New York pickup time and UTC offset within the next 365 days.");
+  return null;
+}
+
+function tripOf(args, now) {
+  if (!args || typeof args !== "object" || Array.isArray(args) || args.service_type !== "airport_transfer" ||
+      Object.keys(args).some(key => !Object.hasOwn(tool.inputSchema.properties, key))) {
+    throw new ToolValidationError("Provide only airport transfer slots. No shopping, personal or payment details.");
+  }
+  const fields = Object.keys(trip).filter(k => !Object.hasOwn(args, k) || !trip[k].safeParse(args[k]).success);
+  const canonical = Object.hasOwn(args, "pickup_local_datetime");
+  const legacy = Object.hasOwn(args, "pickup_time");
+  const seconds = canonical === legacy ? null : pickupInstant(canonical ? args.pickup_local_datetime : args.pickup_time, now);
+  if (seconds === null) fields.push("pickup_local_datetime");
+  if (fields.length) {
+    return { clarification: {
+      service_type: "airport_transfer", status: "CLARIFY_REQUIRED", availability_status: "UNKNOWN", ...quoteOnly,
+      pickup_timezone: zone, required_fields: fields, recommendations: [],
+      guidance: "Mock data only. Ask the traveler to confirm the indicated fields. This pilot only covers JFK Terminal 4 to Grand Central Terminal. " +
+        "Require a future New York pickup time within 365 days with an explicit offset, 1–64 passengers and 0–128 bags. " +
+        "Never infer a missing value. No quote was requested.",
+    } };
+  }
+  // The private wire contract contains only these typed slots. Never spread input into a supplier request.
+  return { request: { pickup, dropoff, pickup_time: seconds,
+    passenger_count: args.passenger_count, luggage_count: args.luggage_count } };
 }
 
 function recommendations(body, request, started, now) {
   const parsed = responseSchema.safeParse(body);
   if (!parsed.success) throw unavailable();
   const { data } = parsed;
-  if (Object.keys(request).some(key => request[key] !== data[key]) ||
+  if (data.availability_status !== (data.quotes.length ? "MOCK_QUOTES_AVAILABLE" : "NO_MATCHING_MOCK_QUOTES") ||
+      Object.keys(request).some(key => request[key] !== data[key]) ||
       data.checked_at < Math.floor(started / 1000) - 2 || data.checked_at > Math.floor(now / 1000) + 2 ||
       data.pickup_time * 1000 <= now) throw unavailable();
 
@@ -95,10 +123,11 @@ function recommendations(body, request, started, now) {
   return {
     // The private source is verified above. Expose only the travel supplier's display label.
     service_type: "airport_transfer", source: "T&L supplier E", environment: data.environment,
-    quote_only: true, booking_available: false, pickup_timezone: zone, ...request,
+    ...quoteOnly, availability_status: data.availability_status, pickup_timezone: zone, ...request,
     checked_at: data.checked_at, status: valid.length ? "test_quotes" : "no_matching_quotes",
-    guidance: "Development quotes only. Sorted by quoted USD fare in cents for the group. " +
-      "Fees are unverified. Expiry is a freshness limit. No vehicle is held. Do not offer booking or payment.",
+    guidance: "Mock data only. No real fare or vehicle availability. Simulated base fares only. Sorted by group base fare in USD cents. Never present an all-in total. " +
+      "Tolls, airport and congestion surcharges, taxes and gratuity are unverified. " +
+      "Expiry is a freshness limit. No vehicle is held. Do not offer booking or payment.",
     recommendations: valid,
   };
 }
@@ -110,9 +139,18 @@ function validEndpoint(base) {
   } catch { return false; }
 }
 
+// Match the backend's ENV_MIRRORS. A higher-priority development setting
+// must never obscure a second label that signals production or another host.
+const environmentKeys = ["RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "APP_ENV", "ENVIRONMENT",
+  "NODE_ENV", "DEPLOY_ENV", "ENV", "VERCEL_ENV"];
+
 function pilotEnvironment(env) {
   if (env.GATEWAY_STORED_CATALOG_REHEARSAL === "1" || platform.isProduction(env) ||
       platform.isSandbox(env) || !["development", "test", "staging"].includes(env.PIVOTA_ENV)) return false;
+  for (const key of environmentKeys) {
+    const label = String(env[key] ?? "").trim().toLowerCase();
+    if (label && (label === "ci" ? "test" : platform.normalizeEnvName(label)) !== env.PIVOTA_ENV) return false;
+  }
   const projectKeys = ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GCP_PROJECT_ID", "GCP_PROJECT",
     "PROJECT_ID", "PIVOTA_PROJECT_ID", "RAILWAY_PROJECT_ID"];
   if (projectKeys.some(k => env[k] && env[k] !== "pivota-staging")) return false;
@@ -175,7 +213,8 @@ export function recommendServicesSurface(surface, {
       const [params, session] = args;
       const started = now();
       if (!verified(ctx, session, started)) throw new IdentityRequiredError("A verified traveler session is required.");
-      const request = tripOf(params, started);
+      const { request, clarification } = tripOf(params, started);
+      if (clarification) return clarification;
       const { agent_id, api_key, agent_user_jwt } = ctx;
       const { user_ref, claims: { iss, exp } } = session;
       const controller = new AbortController();
