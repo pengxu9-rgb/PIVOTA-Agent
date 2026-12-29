@@ -104,29 +104,52 @@ export function stockConflict(row, { liveRead = false } = {}) {
 
 const validText = s => typeof s === "string" && s.length <= 200 && s.trim() !== "";
 
-// Follow the same money carriers as searchProductPrice.js. The price reader
-// may stop at the first usable amount. Ranking must veto conflicting evidence
-// even when another carrier already supplied a good price.
-const moneyKeys = ["price", "pricing", "current", "sale", "min", "offer_price", "offerPrice", "catalog_list_price"];
-const amountKeys = ["amount", "value", "price_amount", "priceAmount", "current_price", "currentPrice",
-  "sale_price", "salePrice", "min_price", "minPrice", "amount_minor"];
-const evidenceKeys = [...moneyKeys, "inventory", "availability", "commerce_facts_v1", "commerceFactsV1",
-  "seller", "offer", "variant", "commerce_verification", "live_read", "seed_data", "external_seed", "snapshot",
-  "suppression_flags", "suppressionFlags", "external_seed_suppression_flags"];
+// Raw partner JSON and normalized cards use both spellings. Check each
+// independently so a positive alias cannot hide a negative one. Compile a
+// fixed field list once, without enumerating or copying supplier records.
+function spellings(...fields) {
+  return [...new Set(fields.flatMap(key => [key, key.replace(/_([a-z])/g, (_, c) => c.toUpperCase())]))];
+}
+
+// Follow searchProductPrice.js even past the first usable price.
+const moneyKeys = spellings("price", "pricing", "current", "sale", "min", "offer_price", "catalog_list_price");
+const amountKeys = spellings("amount", "value", "price_amount", "current_price", "sale_price", "min_price", "amount_minor");
+const currencyKeys = spellings("currency", "price_currency", "currency_code", "serving_currency");
+const marketKeys = spellings("market", "market_country", "buyer_market", "serving_market");
+const evidenceKeys = [...moneyKeys, ...spellings("inventory", "availability", "commerce_facts_v1", "seller", "offer",
+  "variant", "commerce_verification", "live_read", "seed_data", "external_seed", "snapshot", "product_payload",
+  "suppression_flags", "external_seed_suppression_flags", "metadata", "derived", "recall", "route_health")];
+const trackKeys = spellings("catalog_track", "offer_catalog_track");
+const holdKeys = spellings("withdrawn", "withdrawn_at", "is_withdrawn", "suppressed", "suppressed_at",
+  "suppression_reason", "commerce_suppressed", "excluded_by_admission_id", "exclude_from_recall", "citation_only",
+  "non_merch_terminal_hold_v1", "transaction_readiness_blocker_v1", "source_unavailable_v1", "variants_incomplete",
+  "offers_incomplete", "store_check", "error", "error_code", "is_error", "partial", "incomplete", "degraded",
+  "rows_withheld", "safety");
+const positiveFlags = spellings("is_in_stock", "in_stock", "variant_in_stock", "catalog_available", "available",
+  "available_for_sale", "price_trusted", "availability_trusted", "serving_eligible", "buyable", "transaction_ready",
+  "requested_option_confirmed");
+const negativeFlags = spellings("currently_not_in_stock", "is_on_backorder", "on_backorder", "backordered",
+  "is_backordered", "is_on_back_order", "on_back_order", "back_ordered", "is_back_ordered");
 
 function positiveAmount(value) {
   return (typeof value === "string" || typeof value === "number") &&
     Number.isFinite(Number(value)) && Number(value) > 0;
 }
 
-function contraryEvidence(value) {
-  return value.withdrawn || value.withdrawnAt || value.exclude_from_recall || value.excludeFromRecall ||
-    [value.catalog_track, value.offer_catalog_track].some(track =>
-      typeof track === "string" && track.trim().toLowerCase() === "citation") ||
-    value.error || value.error_code || (value.errors != null && (!Array.isArray(value.errors) || value.errors.length)) ||
-    value.is_on_backorder === true || value.isOnBackorder === true ||
-    ["is_in_stock", "isInStock", "variant_in_stock", "catalogAvailable"]
-      .some(key => Object.hasOwn(value, key) && value[key] !== true);
+function contraryEvidence(value, market, currency) {
+  return holdKeys.some(key => value[key]) ||
+    positiveFlags.some(key => Object.hasOwn(value, key) && value[key] !== true) ||
+    negativeFlags.some(key => Object.hasOwn(value, key) && value[key] !== false) ||
+    trackKeys.some(key => value[key] != null &&
+      (typeof value[key] !== "string" || /^citation(?:[ _-]?only)?$/i.test(value[key].trim()))) ||
+    (market && marketKeys.some(key => value[key] != null && value[key] !== market)) ||
+    (currency && currencyKeys.some(key => value[key] != null && value[key] !== currency)) ||
+    amountKeys.some(key => value[key] != null && !positiveAmount(value[key])) ||
+    value.commerce_verification?.required || value.commerceVerification?.required ||
+    [value.current_own_offer_status, value.currentOwnOfferStatus].some(s => s != null &&
+      (typeof s !== "string" || !/^(?:available|in[_ -]?stock|active)$/i.test(s))) ||
+    value.success === false || value.ok === false ||
+    (value.errors != null && (!Array.isArray(value.errors) || value.errors.length));
 }
 
 // A projected title cannot clear a supplier hold. Check only facts bound to
@@ -136,29 +159,20 @@ export function rankingHold(row, market, currency, groups = [], { allowVerifiedR
   if (!row || typeof row !== "object" || Array.isArray(row) || stockConflict(row)) return true;
   const records = [row];
   for (const value of records) {
-    for (const key of ["offers", "variants", "catalog_variants", "sellers"]) {
+    for (const key of ["offers", "variants", "catalog_variants", "catalogVariants", "sellers"]) {
       if (value[key] == null || (value === row && groups.includes(key))) continue;
       if (!Array.isArray(value[key]) || value[key].length) return true;
     }
-    if (contraryEvidence(value) ||
-        (market && [value.market, value.market_country, value.marketCountry].some(code => code != null && code !== market)) ||
-        amountKeys.some(key => value[key] != null && !positiveAmount(value[key])) ||
-        (currency && [value.currency, value.price_currency, value.currency_code, value.priceCurrency, value.currencyCode]
-          .some(code => code != null && code !== currency)) ||
-        value.withdrawn_at || value.suppressed || value.suppressed_at || value.suppression_reason ||
-        value.commerce_suppressed || value.excluded_by_admission_id || value.non_merch_terminal_hold_v1 ||
-        value.transaction_readiness_blocker_v1 || value.source_unavailable_v1 ||
-        value.commerce_verification?.required || value.current_own_offer_status === "unavailable" ||
-        value.requested_option_confirmed === false || value.variants_incomplete || value.offers_incomplete ||
-        value.store_check || (value.live_read != null && (!allowVerifiedRead || value !== row)) ||
-        ["price_trusted", "availability_trusted", "serving_eligible", "buyable", "transaction_ready"]
-          .some(k => Object.hasOwn(value, k) && value[k] !== true)) return true;
+    if (contraryEvidence(value, market, currency) || value.liveRead != null ||
+        (value.live_read != null && (!allowVerifiedRead || value !== row))) return true;
     for (const key of evidenceKeys) {
       const child = value[key];
       if (child == null) continue;
       if (typeof child !== "object") {
-        if (moneyKeys.includes(key) && !positiveAmount(child)) return true;
-        continue;
+        if (moneyKeys.includes(key) && positiveAmount(child)) continue;
+        if (key === "availability" && /^(?:in[_ -]?stock|available|active)$/i.test(child)) continue;
+        if ((key === "seller" || key === "variant") && validText(child) && !/^(?:\{|\[)/.test(child.trim())) continue;
+        return true;
       }
       // Only the title comparator accepts an already verified, positive primary read.
       const liveRead = allowVerifiedRead && value === row && key === "live_read";
@@ -170,7 +184,7 @@ export function rankingHold(row, market, currency, groups = [], { allowVerifiedR
 }
 
 function lostEvidence(row, market, currency, groups) {
-  return rankingHold(row, market, currency, groups) || row.catalog_track != null ||
+  return rankingHold(row, market, currency, groups) || row.catalog_track != null || row.catalogTrack != null ||
     row.selected_options != null || row.variant_attributes != null || row.listed_options != null ||
     row.model != null || row.store_check != null || row.visible_option_labels != null ||
     row.attributes?.pivota?.visible_option_labels != null ||

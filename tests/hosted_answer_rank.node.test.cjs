@@ -401,3 +401,55 @@ test('a withdrawn or citation-only seller cannot supply ranking evidence before 
     }
   }
 });
+
+test('either spelling of an offer hold overrides a clean alias during ranking and comparison withdrawal', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const veto = [
+    { pricing: { current: { priceTrusted: false, price_trusted: true } } },
+    { availabilityTrusted: false }, { seller: { servingEligible: false } },
+    { catalogTrack: 'citation' }, { offerCatalogTrack: 'citation_only' },
+    { on_backorder: true }, { backordered: true }, { isBackordered: true },
+    { variantInStock: false }, { transactionReady: false }, { isInStock: false },
+    { product_payload: { suppression_flags: { exclude_from_recall: true } } },
+    { productPayload: { seedData: { snapshot: { derived: { recall: {
+      externalSeedSuppressionFlags: { excludeFromRecall: true },
+    } } } } } },
+    { productPayload: { inventory: { availableForSale: false } } },
+    { productPayload: { inventory: { stockQuantity: 0 } } },
+    { metadata: { routeHealth: { seller: { citationOnly: true } } } },
+    { commerceVerification: { required: true } }, { commerceFactsV1: { priceTrusted: false } },
+    { requestedOptionConfirmed: false }, { variantsIncomplete: true }, { offersIncomplete: true },
+    { currentOwnOfferStatus: 'unavailable' }, { marketCountry: 'JP' },
+    { catalogListPrice: { amountMinor: 0 } }, { offerPrice: { min: { currencyCode: 'KRW' } } },
+    { productPayload: '{"withdrawn":true}' },
+  ];
+  const catalog = [product(11, '15 mm brass snap buttons'), product(12, 'Snap setting tool')];
+  const revoke = env => { delete env[flag]; };
+  for (const phase of [{}, { enabled: false }, { change: revoke }, { log: revoke }]) {
+    for (const fields of veto) {
+      const primary = [offer({ title: args.query, ...fields })];
+      const { note } = await run({ args, catalog, primary, ...phase });
+      assert.doesNotMatch(note, /Inspect products row 1 first/, JSON.stringify(fields));
+    }
+    const primary = [offer({ title: args.query, seller: { servingEligible: true }, variantInStock: true,
+      productPayload: { inventory: { stockQuantity: 1, onBackorder: false },
+        pricing: { current: { amount: 15, currencyCode: 'USD', priceTrusted: true } } } })];
+    assert.match((await run({ args, catalog, primary, ...phase })).note, /Inspect products row 1 first/);
+  }
+});
+
+test('raw option and seller aliases must veto supplier guidance before projection', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  for (const fields of [{ seller: { servingEligible: false } }, { pricing: { current: { priceTrusted: false } } },
+    { productPayload: { inventory: { isOnBackorder: true } } }, { variantInStock: false },
+    { commerceVerification: { availabilityTrusted: false } }, { marketCountry: 'JP' }]) {
+    const catalog = [product(11, args.query), product(12, 'Snap setting tool')];
+    const variant = catalog[0].variants[0];
+    Object.assign(variant, fields.seller ? { seller: { ...variant.seller, ...fields.seller } } : fields);
+    for (const enabled of [true, false]) {
+      const { note, rows } = await run({ args, catalog, enabled });
+      assert.doesNotMatch(note, /Inspect shopify_catalog_results row 1 first/, JSON.stringify(fields));
+      assert.equal(rows.shopify_catalog_results.length, 2);
+    }
+  }
+});
