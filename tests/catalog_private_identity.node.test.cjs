@@ -8,6 +8,7 @@ const { privateRetailArgs } = require('../src/services/retailInputPrivacy');
 // Keep the synthetic contact deliberately lowercase and out of test names.
 // Identifying a label must not depend on recognizing a particular name.
 const labels = [
+  'collector', '乗客名', '搭乗客名', '승객명', '탑승객명', '투숙객명', 'pass holder', 'voucher holder',
   'name printed on ticket', 'name on boarding pass', 'name on airline ticket', 'booking made under',
   'name associated with reservation', 'booking holder', 'ticket holder', 'reservation holder',
   'billed to', 'passenger contact', 'primary guest', 'passenger details', 'rider name',
@@ -27,6 +28,15 @@ const labels = [
   'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
 ];
 const privateInputs = [
+  'socks, collector zed example', 'socks, collector is faren', 'travel mug, collector = luma', 'socks, designated collector: norven',
+  'wallet, collection was arranged for rina telden', 'socks, pickup collector faren',
+  'socks, pass holder: rina', 'socks, voucher holder = faren', 'socks, 乗客名は luma',
+  'travel mug, 搭乗客名＝rina', 'socks, 宿泊客名：faren', 'socks, 乗客の名前は luma',
+  'socks, ゲスト名：rina', 'socks, お客様名: faren', 'socks, 승객명은 rina',
+  'socks, 탑승객 명: faren', 'travel mug, 투숙객명=luma', 'socks, 승객 이름은 faren',
+  'socks, 숙박객명: luma', 'socks, 게스트 이름: norven', 'socks, 旅客名：luma', 'socks, 入住客人姓名是 faren',
+  'socks, additional field: zed example', 'ticket holder, leather, pickup by tavi relmont',
+  'socks, pickup by tomorrow, collector: zed example', 'socks, pickup by tomorrow tavi relmont',
   // Neither word in these synthetic pairs has to be in a name dictionary.
   'socks for zed example', 'ticket holder zed example', 'ticket holder for zed example',
   'thermal socks for tess morgan', 'new socks for émilie o’neill', 'shirt for cléo de la cruz',
@@ -113,6 +123,8 @@ test('keep suitcase measurements through normal width folding and category compo
 });
 
 const titles = [
+  'ticket holder, leather', 'ticket holder, canvas', 'pickup by tomorrow', 'stamp collector album', 'dust collector bags',
+  'pass holder', 'voucher holder', '乗客用ネックピロー', '搭乗券ケース', '게스트북',
   'ticket holders with lanyard', 'ticket holder gift box', 'ticket holder display frame',
   'ticket holder wallet black', 'ticket holder for children', 'ticket holder for car dashboard use',
   'cotton socks for men', 'cotton socks for wide feet', 'moisturizer for dry skin',

@@ -447,6 +447,7 @@ test('direct recovery cannot use evidence from another variant or an advertised 
 test('direct privacy refusal precedes the primary SQL, policy and supplier budgets', async () => {
   const contacts = ['contact on booking', 'booked under', 'name on reservation', 'reservation under',
     'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket',
+    'collector', '乗客名', '搭乗客名', '승객명', '탑승객명', '투숙객명', 'pass holder', 'voucher holder',
     'name printed on ticket', 'name on airline ticket', 'booking made under', 'name associated with reservation',
     'booking holder', 'ticket holder', 'reservation holder', 'passenger details', 'name for pickup',
     'person picking up', 'name on order', 'ticket issued to']

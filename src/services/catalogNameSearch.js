@@ -16,7 +16,6 @@
 // Sequential bounded DB reads (at most 2 queries, never wide parallel fan-out) respect
 // `DB_POOL_MAX=6` and enforce wall-clock deadlines via `queryWithBudget`.
 
-const { observeNameReads } = require('./nameSearchReadProof');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
@@ -24,6 +23,7 @@ const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = requir
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
+const { observeNameReads } = require('./nameSearchReadProof');
 const { servedMarkets } = require('./servedMarkets');
 const { extractExcludedStrictIngredientIds, excludeProductsNamingIngredients } = require('../findProductsMulti/strictIngredientQuery');
 
