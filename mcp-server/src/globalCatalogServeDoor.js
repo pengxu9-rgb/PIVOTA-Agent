@@ -55,6 +55,8 @@
 //     the answer is as above;
 //   - SHOPIFY_GLOBAL_CATALOG_HOSTED_MODEL_GUARD=1 (default off) lets only the hosted accuracy tester see a
 //     page with unsupported external-seed listings withheld for a named model. No change to the supplier rows;
+//   - SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE=1 (default off) permits the active accuracy tester alone
+//     to reorder a copy of a freshly verified primary beauty page after the shared cache. No page cut changes.
 //   - the answer is a NEW object: the inner answer (which may be a shared read-cache entry) is never written. The doors
 //     serialize the whole answer into the MCP text content, so the new field reaches an LLM agent there too.
 //
@@ -813,6 +815,9 @@ export function createGlobalCatalogServe({
     japanese: envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_JAPANESE === "1" });
   const transactionEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION === "1";
   const rankEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK === "1";
+  const primaryEnabled = () => rankEnabled() && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE === "1" &&
+    envOf().SEARCH_PRIMARY_TITLE_EVIDENCE !== "1" && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ !== "1" &&
+    !transactionEnabled();
   let inFlight = 0;
   // A rejected filter must never open the standard breaker. Keep one concurrency cap and respect provider-wide 429s.
   const standard = { failures: 0, openUntilMs: 0 };
@@ -850,9 +855,12 @@ export function createGlobalCatalogServe({
   }
 
   function guidanceAllowed(value) {
+    return primaryAllowsSupplement(value, { requireCompleteRead: true }) && !value.safety && cleanSearch(value);
+  }
+
+  function cleanSearch(value) {
     const m = value.metadata;
-    return primaryAllowsSupplement(value, { requireCompleteRead: true }) &&
-      !value.empty_reason && !value.safety && !value.retriable && !value.degraded &&
+    return !value.empty_reason && !value.retriable && !value.degraded &&
       !m?.rows_withheld && !m?.serving_currency_guard?.dropped_count && !m?.proxy_search_fallback?.applied &&
       ![value, value.pagination, m, m?.pagination, m?.route_health, m?.proxy_search_fallback, m?.search_decision]
         .some(f => f?.rows_withheld || f?.market_assumed || f?.serving_currency_guard?.dropped_count ||
@@ -1151,6 +1159,11 @@ export function createGlobalCatalogServe({
         merged.value = guardHostedModels(merged.value, p.query,
           row => pages && [...ownPageKeys([row])].some(key => pages.has(key)), deniesCompatibility);
       }
+      if (options?.primaryTitle && ordinary && merged.listed && !merged.duplicates &&
+          !r.products?.[incompleteCatalog] && !replacesOwn(p) && cleanSearch(value) &&
+          primaryEnabled() && canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
+        merged.value = options.primaryTitle.reorder(merged.value);
+      }
       const ownLeftOut = merged.listed ? value.products.length - merged.value.products.length : 0;
       const reason = !merged.listed ? "answer_not_a_list" : merged.appended > 0 ? "ok" : items.length ? "all_duplicates" : "no_results";
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
@@ -1187,7 +1200,7 @@ export function createGlobalCatalogServe({
   function stateForTest() { return { inFlight, ...standard }; }
 
   return { plan, start, finish, besideError, canGuide, canOfferSG, storeEnabled, koreanEnabled, languages,
-    transactionEnabled, rankEnabled, stateForTest };
+    transactionEnabled, rankEnabled, primaryEnabled, stateForTest };
 }
 
 let defaultServe = null;
@@ -1206,9 +1219,10 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  *
  * @param {object} surface  a door's tool surface ({ tools, callTool, ... })
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
- *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, shadowOff?: () => boolean, activeCatalogTesterId?: () => string|null }} options
+ *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, shadowOff?: () => boolean, activeCatalogTesterId?: () => string|null,
+ *           beginPrimaryTitle?: (query: string) => object }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId, beginPrimaryTitle } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
@@ -1289,11 +1303,16 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
         Object.assign(options, step.languages?.());
         options.transaction = step.transactionEnabled?.();
         options.rank = step.rankEnabled?.();
+        if (step.primaryEnabled?.() && !p.limits && !p.narrowedBy && p.choiceQuery === p.query &&
+            toolArgs.query === p.query && (toolArgs.page === undefined || toolArgs.page === 1)) {
+          options.primaryTitle = beginPrimaryTitle?.(p.query);
+        }
       }
       const pending = step.start(p);
       let value;
       try {
-        value = await surface.callTool(toolName, toolArgs, ...rest);
+        const read = () => surface.callTool(toolName, toolArgs, ...rest);
+        value = await (options.primaryTitle ? options.primaryTitle.read(read) : read());
       } catch (error) {
         const instead = typeof step.besideError === "function" ? await step.besideError(error, p, pending, options) : null;
         if (!instead) throw error;

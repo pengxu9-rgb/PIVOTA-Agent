@@ -9,11 +9,29 @@ const { INVOKE_AUTH_CONTEXT } = require('../guardrails/syntheticContext');
 const HEADER = 'x-pivota-recall-search';
 const OUTBOUND = Symbol('recallSearch');
 const INBOUND = Symbol('recallInvoke');
+const TITLE = Symbol('primaryTitle');
 const DEFER = Symbol.for('pivota.recall.deferOverlay');
 const pending = new Map();
 
-async function run(searchRows, execute) {
-  const scope = { searchRows, hops: new Map(), active: true };
+// Reuse only the authenticated one-use loopback correlation for title evidence.
+// No recall context, search overlay, credential or account identifier crosses the hop.
+function runTitle(title, execute) {
+  if (INVOKE_AUTH_CONTEXT.getStore()?.[OUTBOUND]) return execute();
+  return run(null, execute, title);
+}
+
+function primaryTitle(query) {
+  const title = INVOKE_AUTH_CONTEXT.getStore()?.[TITLE];
+  return title && title.query === query && !title.invalid ? title : null;
+}
+
+function skipCachedTitle() {
+  const title = INVOKE_AUTH_CONTEXT.getStore()?.[OUTBOUND]?.title;
+  if (title) title.invalid = true;
+}
+
+async function run(searchRows, execute, title) {
+  const scope = { searchRows, title, hops: new Map(), active: true };
   try {
     return await INVOKE_AUTH_CONTEXT.run({ ...INVOKE_AUTH_CONTEXT.getStore(), [OUTBOUND]: scope }, execute);
   } finally {
@@ -27,8 +45,13 @@ function hopHeaders(url) {
   const scope = INVOKE_AUTH_CONTEXT.getStore()?.[OUTBOUND];
   if (!scope?.active) return {};
   if (!['127.0.0.1', '[::1]', 'localhost'].includes(new URL(url).hostname)) return {};
+  if (scope.title) {
+    if (scope.title.started) scope.title.invalid = true;
+    if (scope.title.invalid) return {};
+    scope.title.started = true;
+  }
   const key = randomUUID();
-  const hop = { searchRows: scope.searchRows, delivered: false };
+  const hop = { searchRows: scope.searchRows, title: scope.title, delivered: false };
   scope.hops.set(key, hop);
   pending.set(key, hop);
   return { [HEADER]: key };
@@ -39,6 +62,7 @@ function requestContext(req) {
   const hop = pending.get(key);
   if (!hop || !require('../invokeEgress').isKernelSearchHop(req)) return {};
   pending.delete(key); // Single use, even for a repeated hop.
+  if (hop.title) return { [TITLE]: hop.title };
   const defer = hop.searchRows[DEFER];
   return { [INBOUND]: {
     hop, defer, deferred: typeof defer === 'function' && defer(true) === true,
@@ -108,6 +132,10 @@ function received(body, headers) {
   const hop = scope.hops.get(key);
   scope.hops.delete(key);
   if (hop) pending.delete(key);
+  if (scope.title) {
+    scope.title.received = hop?.title === scope.title && !!scope.title.proof;
+    return body;
+  }
   if (hop?.delivered || !Array.isArray(body?.products)) return body;
   return filterEvidence(body);
 }
@@ -142,4 +170,4 @@ function filterEvidence(body, ctx) {
   };
 }
 
-module.exports = { run, hopHeaders, requestContext, current, cancelDeferredRead, mark, project, finish, received };
+module.exports = { run, runTitle, primaryTitle, skipCachedTitle, hopHeaders, requestContext, current, cancelDeferredRead, mark, project, finish, received };

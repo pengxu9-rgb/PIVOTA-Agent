@@ -31,3 +31,11 @@ The result annotation requires an explicitly supplied US market on the ordinary 
 Run `node --test tests/hosted_catalog_accuracy*.node.test.cjs` with loopback available. The signed test uses a local issuer and simulated suppliers. It checks the tool listing, request isolation, unchanged search arguments and original purchase options. It cannot prove that a host follows the guidance.
 
 Before any expansion, compare native searches, translated searches and the first suggestion actually shown by the host. Include measurements, exclusions, accessories, product editions, and a nonexistent model. Grade titles independently of price and rank. Require a separate live store preview for the exact option, record stale inventory and keep refusals distinct from empty searches. Keep only aggregate measurements. Check other locales and buyer markets separately.
+
+## Optional primary title ordering
+
+Keep the service-wide `SEARCH_PRIMARY_TITLE_EVIDENCE` off. It changes the shared search order and remains independent of this trial. The separate `SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE` switch defaults off. A value of `1` requires hosted rank, an existing sole active accuracy tester and an explicit US first page. Store-read and transaction modes must be off. Sandbox startup refuses the switch.
+
+The authenticated gateway loopback checks the existing beauty search contract and the original referral offer, including stock records omitted by the mapper. A private, single-use correlation carries no buyer or credential. Only the hosted response may move one visible title after a fresh grant check. The primary cache keeps its ordinary order. Cache hits, remote invokes, partial or changed pages, filters, expired grants and candidates outside the visible page keep that order. No search, stock check, checkout or purchase permission is added.
+
+Run `node --test tests/hosted_primary_title_oauth.node.test.cjs tests/beauty_primary_title_evidence.node.test.cjs tests/hosted_primary_evidence.node.test.cjs` with local loopback enabled. All catalog and identity fixtures are local.

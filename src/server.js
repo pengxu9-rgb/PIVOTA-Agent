@@ -495,7 +495,7 @@ const {
 const searchNameEvidence = require('./services/searchNameEvidence');
 const searchClosestName = require('./services/searchClosestName');
 const { carriesEveryNameWord, nameWordsFirst } = require('./services/searchNameWordsFirst');
-const { primaryTitleFirst, positiveOffer } = require('./services/hostedPrimaryEvidence');
+const { primaryTitleFirst, positiveOffer, rememberTitle, hostedTitlePage } = require('./services/hostedPrimaryEvidence');
 const { leftOutLast } = require('./services/searchLeftOut');
 const searchNamedKind = require('./services/searchNamedKind');
 const beautyFewerLimits = require('./services/beautyFewerLimits');
@@ -24770,7 +24770,9 @@ async function searchBeautyExternalSeedProductsMainline({
   };
   // Remember raw offer evidence before the mapper drops inventory quantity.
   // Keep this private to the search and never serialize it on a product.
-  const titleCandidates = process.env.SEARCH_PRIMARY_TITLE_EVIDENCE === '1' ? new WeakMap() : null;
+  const sharedTitle = process.env.SEARCH_PRIMARY_TITLE_EVIDENCE === '1';
+  const hostedTitle = !sharedTitle && safePage === 1 && safeOffset === 0 && recallProjection.primaryTitle(queryText);
+  const titleCandidates = sharedTitle || hostedTitle ? new WeakMap() : null;
   const todaysCanonicalProducts = (Array.isArray(canonicalResult?.rows) ? canonicalResult.rows : [])
     .map((row) => {
       const product = buildCanonicalChainMainlineProduct(row);
@@ -24911,14 +24913,18 @@ async function searchBeautyExternalSeedProductsMainline({
   const balanced = balanceBeautyMainlineFamilyCoverage(leftOut(rankedProducts), beautyIntent, safeLimit);
   // This order is shared across callers. Keep it independent of caller identity
   // and apply it to the whole eligible window before either kind of page cut.
-  const balancedProducts = leftOut(titleCandidates && searchQualityServingGateRequired &&
+  const titleOrder = titleCandidates && searchQualityServingGateRequired &&
     searchQualityEnforced && !creatorScoped && !namedKind && !beautyIntent.brandBrowse &&
     !canonicalTelemetry.primary_recall_degraded && !canonicalResult?.error && !budgetConstraint &&
     servedOfferCurrency === 'USD' && recordedMarket === 'US' && rawQueryText === queryText &&
     !beautyIntent.safety.length && beautyIntent.families.length <= 1
     ? primaryTitleFirst(balanced, queryText, effectiveSearchQualityContract, titleCandidates)
-    : balanced);
+    : balanced;
+  const balancedProducts = leftOut(sharedTitle ? titleOrder : balanced);
   const pagedProducts = balancedProducts.slice(rowsStart, rowsEnd);
+  // The private order cannot cross the page cut or reach a shared cache.
+  if (hostedTitle) rememberTitle(hostedTitle, pagedProducts.slice(0, pageSize),
+    titleOrder !== balanced && leftOut(titleOrder)[0] === titleOrder[0] && titleOrder[0]);
   const closestNameReturnedCount = pagedProducts.filter(searchClosestName.isClosestOnly).length;
   const pagedCanonicalCount = pagedProducts.filter((product) => (
     String(product?.source || product?.search_recall_source || product?.catalog_source || '') === 'canonical_chain'
@@ -35028,10 +35034,20 @@ function getHostedReader() {
     ucpClient: getUcpLiveShared().ucpClient, hostGate: priceHostGate,
   });
 }
+// Keep raw offer evidence and loopback correlation on the gateway side.
+// The hosted door gets only two callbacks, scoped to one authenticated call.
+function beginPrimaryTitle(query) {
+  const scope = { query };
+  return {
+    read: execute => recallProjection.runTitle(scope, execute),
+    reorder: page => hostedTitlePage(page, scope),
+  };
+}
 function globalCatalogServeOptions(dialect) {
   return {
     dialect,
     activeCatalogTesterId: dialect === 'mcp' ? activeMalayTesterId : undefined,
+    beginPrimaryTitle: dialect === 'mcp' ? beginPrimaryTitle : undefined,
     log: logger,
     isSynthetic: isSyntheticCall,
     invokeContext: getCatalogInvokeContext,
