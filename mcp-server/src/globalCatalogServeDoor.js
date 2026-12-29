@@ -118,6 +118,7 @@ export const SEARCH_LIMITS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SEARCH_LIMITS";
 export const CATEGORY_WORDS_FLAG = "SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS";
 export const BESIDE_FAILED_FLAG = "SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH";
 export const REPLACES_OWN_FLAG = "SHOPIFY_GLOBAL_CATALOG_REPLACES_OWN_AGENT_IDS";
+export const SHARED_BUDGET_FLAG = "SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED";
 export const REPLACES_MIN_ITEMS = 3;
 export const SERVE_MAX_ITEMS = 10;
 export const MAX_ITEMS_FLAG = "SHOPIFY_GLOBAL_CATALOG_MAX_PRODUCTS";
@@ -804,8 +805,12 @@ function malayLookup(p, args, envOf, activeCatalogTesterId) {
  */
 export function createGlobalCatalogServe({
   search, env, now = Date.now, log, deadlineMs = SERVE_DEADLINE_MS, maxInFlight = SERVE_MAX_IN_FLIGHT, queryWithheld, getHostedReader, shadowOff,
+  sharedBudget: injectedSharedBudget,
 } = {}) {
   const envOf = () => (typeof env === "function" ? env() : env) || process.env;
+  const sharedBudgetOn = (currentEnv) => currentEnv?.[SHARED_BUDGET_FLAG] === "1";
+  const resolveSharedBudget = () =>
+    (typeof injectedSharedBudget === "function" ? injectedSharedBudget() : injectedSharedBudget) || null;
   const storeEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ === "1" && typeof getHostedReader === "function";
   const koreanEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_KOREAN === "1";
   const languages = () => ({ korean: koreanEnabled(),
@@ -948,10 +953,106 @@ export function createGlobalCatalogServe({
     return p;
   }
 
+  /** ONE catalog search using the opt-in fleet-wide shared RPS budget and soft circuit-breaker. Never rejects. */
+  function startShared(p, breaker) {
+    if (p.sgAlternatives && now() < breaker.openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
+    let budget = null;
+    try { budget = resolveSharedBudget(); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
+    if (!budget || typeof budget.reserve !== "function") {
+      return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 });
+    }
+    let open = false;
+    try { open = Boolean(budget.isOpen?.()); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
+    if (open) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
+    if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
+    if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
+    if (p.malay && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
+    inFlight += 1;
+    const controller = new AbortController();
+    let settled = false;
+    let reserved = false;
+    let timer;
+    const remaining = () => (p.waitMs || deadlineMs) - (now() - p.startedAtMs);
+    const authorized = () => {
+      try { return sharedBudgetOn(envOf()) && mayServe(p); } catch { return false; }
+    };
+    const run = (async () => {
+      let allowed = false;
+      try {
+        allowed = await budget.reserve();
+      } catch {
+        return { reason: "quota_unavailable" };
+      }
+      // A quota slot is not permission to send. The store lookup can outlast
+      // the buyer's grant, the search deadline or a switch to a different route.
+      if (settled || remaining() <= 0) return { reason: "timeout" };
+      try {
+        if (budget.isOpen?.() || (p.sgAlternatives && now() < breaker.openUntilMs)) return { reason: "breaker_open" };
+      } catch {
+        return { reason: "quota_unavailable" };
+      }
+      if (allowed !== true) return { reason: "rate_limited" };
+      if (!authorized()) return { reason: "query_withheld" };
+      reserved = true;
+      let call;
+      try {
+        call = Promise.resolve(search({
+          query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
+          ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
+          ...priceFilterOf(p.limits?.price),
+        }));
+      } catch (error) {
+        call = Promise.reject(error);
+      }
+      return call.then(
+        (products) => {
+          // A resolved promise can run before an overdue timer on a busy event loop.
+          if (remaining() <= 0) return { reason: "timeout" };
+          return authorized() ? { reason: "ok", products } : { reason: "query_withheld" };
+        },
+        (error) => {
+          const status = error && (error.status ?? error.statusCode);
+          const reason = ERROR_REASONS[error && error.code] || (status === 429 ? "rate_limited" : "error");
+          return { reason, error };
+        },
+      );
+    })();
+    run.then(() => { inFlight -= 1; }, () => { inFlight -= 1; });
+    const late = new Promise((resolve) => {
+      // Not unref'd: a caller is waiting on it (it is cleared as soon as the search answers).
+      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, remaining()));
+    });
+    return Promise.race([run, late]).then((r) => {
+      settled = true;
+      clearTimeout(timer);
+      if (r.reason === "timeout") { try { controller.abort(); } catch { /* nothing */ } }
+      if (reserved && budget) {
+        const is429 = r.reason === "rate_limited";
+        const retryAfterMs = Number.isFinite(r.error?.retryAfterMs) && r.error.retryAfterMs > 0
+          ? r.error.retryAfterMs
+          : undefined;
+        if (r.reason === "ok") {
+          if (p.sgAlternatives) noteOutcome("ok", breaker);
+          // An older request may finish after another caller received a 429.
+          try { if (!budget.isOpen?.()) budget.recordSuccess(); } catch { /* keep inner answer */ }
+        } else if (BREAKER_REASONS.has(r.reason)) {
+          if (p.sgAlternatives && !is429) {
+            noteOutcome(r.reason, breaker);
+          } else {
+            try { budget.recordFailure({ status: is429 ? 429 : 503, retryAfterMs }); } catch { /* keep inner answer */ }
+          }
+        }
+      }
+      const { error: _error, ...outcome } = r;
+      return { ...outcome, latencyMs: Math.max(0, now() - p.startedAtMs) };
+    });
+  }
+
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
   function start(p) {
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
+    if (sharedBudgetOn(envOf())) return startShared(p, breaker);
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
@@ -1208,12 +1309,12 @@ export function resetDefaultGlobalCatalogServe() { defaultServe = null; }
  * @param {{ dialect?: "mcp"|"ucp", serve?: object, search?: Function, log?: object, invokeContext?: () => object,
  *           isSynthetic?: () => boolean, queryWithheld?: () => boolean, shadowOff?: () => boolean, activeCatalogTesterId?: () => string|null }} options
  */
-export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId } = {}) {
+export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, search, log, invokeContext, isSynthetic, queryWithheld, getHostedReader, shadowOff, activeCatalogTesterId, sharedBudget } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("globalCatalogServeSurface requires a surface with callTool");
   }
   const door = dialect === "ucp" ? "ucp" : "mcp";
-  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, getHostedReader, shadowOff });
+  const serveOf = () => serve || defaultGlobalCatalogServe({ search, log, queryWithheld, getHostedReader, shadowOff, sharedBudget });
   const identity = {
     dialect: door,
     agentId: () => servedAgentIdOf(invokeContext?.()),
