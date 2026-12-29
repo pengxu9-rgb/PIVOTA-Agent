@@ -434,6 +434,7 @@ jobs:
           npx jest --watchman=false --runInBand tests/integration/find_products_multi_brand_sibling_spellings_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_closest_name_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_name_words_first_postgres.test.js
+          npx jest --watchman=false --runInBand tests/integration/catalog_name_search_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_left_out_last_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/search_named_kind_postgres.test.js
           npx jest --watchman=false --runInBand tests/integration/db_stop_on_server_postgres.test.js
