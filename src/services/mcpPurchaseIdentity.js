@@ -259,9 +259,13 @@ function withPurchaseIdentity(context, run, env = process.env) {
   const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
   // Keep this opt-out for every attempt in this tool call, even after a
   // withdrawal. Never attach the trial to the session or share search access.
+  const now = Date.now();
   const noTrialCart = name === 'prepare_purchase' && !urlMode && args?.market_country === 'US' && args.quantity === 1 &&
     c.client_id === legacyClientId(env) && env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS === agent &&
-    context.originalHostedScope?.(env, Date.now()) === true && catalogIdentity(context, env).testerActive?.() === true;
+    context.originalHostedScope?.(env, now) === true && policy.approved(agent, c, env, now, 'search');
+  // An independently matched trial buyer with ambiguous credentials may not
+  // fall back to a cart-capable preview. Install no purchase credentials.
+  if (noTrialCart && catalogIdentity(context, env).testerActive?.() !== true) return ordinary();
   return credentials.run({ headers, historyGranted, urlMode, noTrialCart },
     () => run({ ...pilotSession, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }

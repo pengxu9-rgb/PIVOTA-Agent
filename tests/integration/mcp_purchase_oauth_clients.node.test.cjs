@@ -214,6 +214,12 @@ test('the original hosted trial opts out of advisory carts for one US item acros
   }
   assert.equal(bridge.suppressTrialCart(), false);
   assert.equal(bridge.activeCatalogTesterId(), null);
+  // The ordinary preview tolerates a spare user header or whitespace in
+  // scopes. A matched trial buyer must never get a cart-capable fallback.
+  const irregular = await sign('chatgpt', { scope: 'pivota.checkout  pivota.account' });
+  assert.equal((await ask(irregular)).isError, true);
+  assert.equal((await rpcResult(mine, 'prepare_purchase', prepare)).isError, true);
+  assert.equal(calls.length, 3);
   for (const [row, token] of [[grant('buyer'), other], [grant('same-buyer', now + 3601), mine],
     [grant('same-buyer', now - 1), mine], ['[]', mine]]) {
     process.env.MCP_CATALOG_TESTERS_JSON = row;
