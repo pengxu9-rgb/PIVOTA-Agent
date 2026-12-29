@@ -273,6 +273,38 @@ test('option completeness, explicit confirmation and all money carriers bind bot
   }
 });
 
+test('conflicting option, hold or serving aliases stop both supplier dispatch and projection', async () => {
+  const prior = product_payload => ({ rows: [{ ...priced, product_key: 'prior', title: 'Shower Gel', product_payload }] });
+  const reply = patch => {
+    const product = offer();
+    Object.assign(product.variants[0], patch);
+    return { products: [product] };
+  };
+  const clean = { servingMarket: 'US', servingCurrency: 'USD', onBackOrder: false,
+    offersCount: 0, variants_count: 0, routeHealth: { servingEligible: true } };
+  recovered(await run({ first: prior(clean), ...reply(clean) }), 'db_error');
+  for (const hold of [
+    { variants_count: 1 }, { offersCount: 1 }, { variantsCount: '0' }, { offers_count: null },
+    { offers: [{ available: true }], offer_count: 1, offers_count: 2 },
+    { variants: [{ available: true }], variantCount: 1, variantsCount: 2 },
+    { catalogVariants: [{ available: true }], catalog_variants_count: 0 },
+    { onBackOrder: true }, { inventory: { is_on_back_order: true } }, { seller: { is_withdrawn: true } },
+    { isWithdrawn: true }, { currentOwnOfferStatus: 'WITHHELD' }, { buyerMarket: 'JP' },
+    { servingMarket: 'US', serving_market: 'JP' }, { serving_currency: 'JPY', servingCurrency: 'USD' },
+    { productPayload: { externalSeedSuppressionFlags: { excludeFromRecall: true } } },
+    { routeHealth: { servingEligible: false } }, { routeHealth: { upstreamStatus: 404 } },
+    { liveRead: { variantInStock: false } }, { offer: { transactionReadinessBlockerV1: true } },
+  ]) {
+    const first = await run({ first: prior(hold) });
+    assert.equal(first.calls.db, 2);
+    assert.equal(first.calls.quota, 0, JSON.stringify(hold));
+    veto(first);
+    const second = await run(reply(hold));
+    assert.equal(second.calls.sent.length, 1);
+    failed(second);
+  }
+});
+
 test('only an ordinary title miss can authorize retry after the seed reader fails', async () => {
   const miss = { ...priced, title: 'Shower gel', product_key: 'unrelated', inventory_quantity: 1 };
   for (const change of [
