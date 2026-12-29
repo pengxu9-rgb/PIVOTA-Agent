@@ -3,6 +3,7 @@
 // Signed /mcp requests with a local issuer and separate primary and Shopify fixtures.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { scopeFor } = require('./_support/hostedRankScope.cjs');
 const { createHash, randomBytes } = require('node:crypto');
 const nock = require('nock');
 const { requestTo, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
@@ -42,6 +43,7 @@ test('Only one active OAuth subject can move a proven title on a fresh primary p
     MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: iss, MCP_PURCHASE_RESOURCE: aud,
     MCP_PURCHASE_CLIENT_ID: client, MCP_PURCHASE_AGENT_ID: agent, MCP_PURCHASE_AGENT_KEY: 'purchase-fixture',
     MCP_CATALOG_OAUTH_CLIENT_IDS: client, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', MCP_CATALOG_TESTERS_JSON: grant(),
+    SHOPIFY_HOSTED_TRIAL_SCOPE_JSON: scopeFor(grant()),
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, SEARCH_BUDGET_REQUIRE_MARKER: '1',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1', [flag]: agent,
     AURORA_BFF_USE_MOCK: 'true', SERVE_LIVE_MERCHANT_PRICE: 'false',
@@ -148,6 +150,15 @@ test('Only one active OAuth subject can move a proven title on a fresh primary p
   assert.equal(unlisted.shopify_catalog_results, undefined);
   assert.equal(api.shopify_catalog_results, undefined);
 
+  const moved = [];
+  for (const [label, fresh, headers] of [
+    ['replacement', second, other], ['renewal', grant(now + 4200), mine],
+  ]) {
+    process.env.MCP_CATALOG_TESTERS_JSON = fresh;
+    const changed = titles(await answer(headers));
+    if (JSON.stringify(changed) !== JSON.stringify(old)) moved.push(label);
+    process.env.MCP_CATALOG_TESTERS_JSON = grant();
+  }
   // A winner beyond this page must not affect either page.
   assert.deepEqual(titles(await answer(mine, { page_size: 2 })), old.slice(0, 2));
   assert.deepEqual(titles(await answer(mine, { page_size: 2, page: 2 })), old.slice(2, 4));
@@ -162,7 +173,7 @@ test('Only one active OAuth subject can move a proven title on a fresh primary p
     ['SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION', '1'], ['SHOPIFY_GLOBAL_CATALOG_LANE', 'shadow'],
     ['MCP_CATALOG_TESTERS_JSON', JSON.stringify([...JSON.parse(grant()), ...JSON.parse(second)])],
     ['MCP_CATALOG_TESTERS_JSON', second], ['MCP_CATALOG_TESTERS_JSON', grant(now - 60)],
-    ['SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ', '1'],
+    ['SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ', '1'], ['SHOPIFY_HOSTED_TRIAL_SCOPE_JSON', '[]'],
   ]) {
     const saved = process.env[name];
     withdraw = () => { process.env[name] = setting; };
@@ -171,7 +182,16 @@ test('Only one active OAuth subject can move a proven title on a fresh primary p
     if (saved === undefined) delete process.env[name];
     else process.env[name] = saved;
   }
+  withdraw = () => {
+    process.env.MCP_CATALOG_TESTERS_JSON = grant(now + 4200);
+    process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = scopeFor(grant(now + 4200));
+  };
+  assert.deepEqual(titles(await answer(mine)), old);
+  withdraw = null;
+  process.env.MCP_CATALOG_TESTERS_JSON = grant();
+  process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = scopeFor(grant());
   assert.deepEqual(titles(await answer(mine)), expected);
   assert.doesNotMatch(JSON.stringify(calls), privateData);
   assert.ok(calls.every(c => c.query === 'repair shampoo' && c.market === 'US' && c.currency === 'USD'));
+  assert.deepEqual(moved, [], 'The original title ordering approval must not transfer to a later grant');
 });

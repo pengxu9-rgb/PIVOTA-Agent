@@ -4,6 +4,7 @@
 // The issuer, buyer, primary response and Shopify transport are local fixtures.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { scopeFor } = require('./_support/hostedRankScope.cjs');
 const { createHash, randomBytes } = require('node:crypto');
 const nock = require('nock');
 const { requestTo, serverFor, holdLoopbackPort } = require('./_support/loopbackServer.cjs');
@@ -21,6 +22,8 @@ test('Discovery ranking is private to one signed shopper and preserves the query
   const digest = createHash('sha256').update(JSON.stringify(['search-v1', agent, iss, client, tester])).digest('hex');
   const now = Math.floor(Date.now() / 1000);
   const grant = (end = now + 3600) => JSON.stringify([[digest, now - 120, end, true]]);
+  const approved = scopeFor(grant());
+  const scopeDigest = JSON.parse(approved)[0][0];
   const held = holdLoopbackPort();
   const invoke = 'http://127.0.0.1:' + held.port;
   const key = 'ak_live_' + randomBytes(32).toString('hex');
@@ -44,6 +47,7 @@ test('Discovery ranking is private to one signed shopper and preserves the query
     MCP_PURCHASE_OAUTH_ENABLED: '1', MCP_PURCHASE_ISSUER: iss, MCP_PURCHASE_RESOURCE: aud,
     MCP_PURCHASE_CLIENT_ID: client, MCP_PURCHASE_AGENT_ID: agent, MCP_PURCHASE_AGENT_KEY: 'purchase-fixture',
     MCP_CATALOG_OAUTH_CLIENT_IDS: client, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', MCP_CATALOG_TESTERS_JSON: grant(),
+    SHOPIFY_HOSTED_TRIAL_SCOPE_JSON: approved,
     SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent, [accuracy]: agent, SEARCH_BUDGET_REQUIRE_MARKER: '1',
   };
   nock.disableNetConnect();
@@ -92,6 +96,7 @@ test('Discovery ranking is private to one signed shopper and preserves the query
       .reply(200, (_uri, body) => {
         assert.deepEqual(body.payload.search, input);
         assert.doesNotMatch(JSON.stringify(body.payload), privateData);
+        assert.ok(!JSON.stringify(body.payload).includes(scopeDigest));
         withdraw?.();
         return { success: true, status: 'success', products: [], total: 0 };
       });
@@ -101,6 +106,7 @@ test('Discovery ranking is private to one signed shopper and preserves the query
     assert.notEqual(result.isError, true);
     assert.doesNotMatch(JSON.stringify(result), privateData);
     assert.ok(!JSON.stringify(result).includes(digest));
+    assert.ok(!JSON.stringify(result).includes(scopeDigest));
     assert.equal(requests.length - before, count);
     if (count) {
       const call = requests[before];
@@ -108,10 +114,16 @@ test('Discovery ranking is private to one signed shopper and preserves the query
       assert.equal(call.arguments.catalog.query, query);
       assert.deepEqual(call.arguments.catalog.context, { address_country: 'US', currency: 'USD' });
       assert.doesNotMatch(JSON.stringify(call), privateData);
+      assert.ok(!JSON.stringify(call).includes(scopeDigest));
     }
     return JSON.parse(result.content[0].text);
   }
 
+  // Activation invariant for a trial bound to the ORIGINAL enrollment.
+  // A later, independently authorized search enrollment must not inherit the ranking grant.
+  const moved = [];
+  const replacement = createHash('sha256')
+    .update(JSON.stringify(['search-v1', agent, iss, client, 'other_account'])).digest('hex');
   const rank = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK';
   const discovery = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK';
   // Each request has its own observation time. All other fields must stay identical.
@@ -140,6 +152,30 @@ test('Discovery ranking is private to one signed shopper and preserves the query
       assert.equal(outside.shopify_catalog_results, undefined);
       assert.doesNotMatch(outside.shopify_catalog_note || '', lead);
     }
+    for (const [label, newDigest, credentials] of [
+      ['replacement', replacement, other], ['renewal', digest, mine],
+    ]) {
+      process.env.MCP_CATALOG_TESTERS_JSON = JSON.stringify([[newDigest, now - 60, now + 4200, true]]);
+      const changed = await search(credentials, query);
+      if (lead.test(changed.shopify_catalog_note || '') ||
+          JSON.stringify(listings(changed)) !== JSON.stringify(listings(original))) moved.push(label);
+      process.env.MCP_CATALOG_TESTERS_JSON = grant();
+    }
+    const rotated = await search(mine, query, {
+      withdraw() {
+        process.env.MCP_CATALOG_TESTERS_JSON = grant(now + 4200);
+        process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = scopeFor(grant(now + 4200));
+      },
+    });
+    assert.deepEqual(listings(rotated), listings(original));
+    assert.doesNotMatch(rotated.shopify_catalog_note || '', lead);
+    process.env.MCP_CATALOG_TESTERS_JSON = grant();
+    delete process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON;
+    const late = await search(mine, query, {
+      withdraw() { process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = approved; },
+    });
+    assert.deepEqual(listings(late), listings(original));
+    assert.doesNotMatch(late.shopify_catalog_note || '', lead);
     // Check the in-flight response when the flag or entitlement is removed.
     const disabled = await search(mine, query, { withdraw() { delete process.env[rank]; } });
     assert.deepEqual(listings(disabled), listings(original));
@@ -151,4 +187,5 @@ test('Discovery ranking is private to one signed shopper and preserves the query
     assert.doesNotMatch(expired.shopify_catalog_note || '', lead);
     process.env.MCP_CATALOG_TESTERS_JSON = grant();
   }
+  assert.deepEqual(moved, [], 'The original ranking approval should not transfer to another grant');
 });

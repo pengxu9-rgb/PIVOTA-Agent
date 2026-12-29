@@ -22,7 +22,7 @@ When the visible list changes, a note explains the omission and the previous rec
 
 ## Scope and rollback
 
-The default is off. The additional setting `SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID` must match the single hosted agent. The existing search tester registry must have one entry and that specific request must have the matching active grant at entry and reply. The experiment follows the sole authorized tester. Clear the setting before replacing that tester. The shadow lane must be off. Direct partner, replacement, recall and federated lists must exclude this agent. Sandbox startup refuses the setting. No grant is created or extended.
+The default is off. The additional setting `SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID` must match the single hosted agent. The existing search tester registry must have one entry and that specific request must have the matching active grant at entry and reply. This general guidance follows the sole authorized tester. Clear the setting before replacing that tester. Optional ranking also requires the independent approval below. The shadow lane must be off. Direct partner, replacement, recall and federated lists must exclude this agent. Sandbox startup refuses the setting. No grant is created or extended.
 
 The result annotation requires an explicitly supplied US market on the ordinary first-page native path. Deferred broker results and fallback error pages stay unchanged. A translation offer also needs a successful unrestricted page with a clean query and complete provider response. No guidance is returned for a refused request. Removing the setting stops new guidance. A host that caches tool listings may need to refresh them.
 
@@ -31,6 +31,14 @@ The result annotation requires an explicitly supplied US market on the ordinary 
 Run `node --test tests/hosted_catalog_accuracy*.node.test.cjs` with loopback available. The signed test uses a local issuer and simulated suppliers. It checks the tool listing, request isolation, unchanged search arguments and original purchase options. It cannot prove that a host follows the guidance.
 
 Before any expansion, compare native searches, translated searches and the first suggestion actually shown by the host. Include measurements, exclusions, accessories, product editions, and a nonexistent model. Grade titles independently of price and rank. Require a separate live store preview for the exact option, record stale inventory and keep refusals distinct from empty searches. Keep only aggregate measurements. Check other locales and buyer markets separately.
+
+## Approval for the original search window
+
+Hosted ranking defaults off. In addition to the sole active search tester and the hosted rank switch, exact comparisons, discovery ordering, primary title ordering and transaction ranking require an independently approved `SHOPIFY_HOSTED_TRIAL_SCOPE_JSON`. Ordinary search access remains governed by its existing OAuth and catalog policy. The approval cannot grant access to search, a store, checkout or purchasing.
+
+The private setting contains exactly one row in the form `[[scope_digest, issued, expires, true]]`. The two Unix timestamps are integers in seconds and must exactly match the original approved search window, at most seven days. The lowercase hexadecimal digest is SHA-256 over the UTF-8 bytes of compact JSON `["shopify-hosted-scope-v1", search_digest, issued, expires]`. The search digest is the existing verified `search-v1` fingerprint. Keep this approval independent of the mutable search registry. Never regenerate it automatically on enrollment, replacement or renewal. No individual values belong in a PR, test report or log.
+
+The request checks its original approval on entry, before ranking and after final projection. A missing or malformed approval, a different subject, a new window, revocation or expiry disables ranking. Rotating both settings during a request also invalidates ranking for that response. Removing the approval disables it without removing the ordinary search grant. Sandbox startup refuses the setting.
 
 ## Optional primary title ordering
 

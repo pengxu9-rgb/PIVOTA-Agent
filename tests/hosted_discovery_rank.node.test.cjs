@@ -1,6 +1,7 @@
 'use strict';
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
+const { rankFixture } = require('./_support/hostedRankScope.cjs');
 const flag = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK';
 const agent = 'agent_0123456789abcdef';
 let client, door;
@@ -21,10 +22,10 @@ function product(n, title, labels = ['Default Title']) {
   };
 }
 
-async function search(query, products, { flags, primary = [], active = true, metadata = {} } = {}) {
+async function search(query, products, { flags, primary = [], active = true, metadata = {}, now = Date.now, log } = {}) {
   const env = { [flag]: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent, SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
-    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...flags };
+    ...rankFixture(now()), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', ...flags };
   const auth = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => active ? agent : null };
   let calls = 0;
   const supplier = client.createHostShopifyCatalogClient({
@@ -34,7 +35,7 @@ async function search(query, products, { flags, primary = [], active = true, met
       return { status: 200, json: async () => ({ result: { structuredContent: { ucp: { status: 'success' }, products } } }) };
     },
   });
-  const serve = door.createGlobalCatalogServe({ env, getHostedReader: () => null, search: a => supplier.search(a) });
+  const serve = door.createGlobalCatalogServe({ env, now, log, getHostedReader: () => null, search: a => supplier.search(a) });
   const inner = Object.freeze({ success: true, status: 'success', products: primary, metadata });
   const surface = door.globalCatalogServeSurface({ tools: [], callTool: () => inner }, { serve, invokeContext: () => auth });
   const response = await surface.callTool('search_catalog', { query, market: 'US', page: 1 });
@@ -566,4 +567,18 @@ test('a longer primary compound may describe packaging, so order Shopify alone w
       assert.doesNotMatch(tied.shopify_catalog_note, lead);
     }
   }
+});
+
+test('expiry during final telemetry drops ranking while independent search access preserves ordinary order', async () => {
+  const name = '白色陶瓷茶壶';
+  const rows = [product(1, name + '盖'), product(2, name)];
+  let now = 1900000000000;
+  const normal = await search(name, rows, { now: () => now });
+  assert.deepEqual(titles(normal), [name, name + '盖']);
+  const response = await search(name, rows, {
+    now: () => now, log: { info() { now += 3600000; } },
+  });
+  assert.equal(now, 1900003600000);
+  assert.deepEqual(titles(response), [name + '盖', name]);
+  assert.doesNotMatch(response.shopify_catalog_note, lead);
 });
