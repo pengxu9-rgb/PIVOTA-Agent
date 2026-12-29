@@ -117,6 +117,13 @@ function hasSensitiveCatalogText(text) {
   return /\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text);
 }
 
+// Use one role vocabulary for machine keys, marked labels and category
+// fields. A bare role inside an ordinary query is not a key (e.g. shipper boxes).
+const CONTACT_ROLE = /(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|travell?er|passenger|user|sender|shipper|seller|applicant|guest|requester|orderer)/.source;
+const CONTACT_KEY = new RegExp(CONTACT_ROLE + 's?(?:contact|name|address)|(?:shipto|billto|authorizeduser|accountholder)(?:contact|name)', 'iu');
+const MARKED_ROLE = new RegExp('(?:^|[\\W_])' + CONTACT_ROLE + '\\s*(?:[:=#\\u2012-\\u2015]|\\s-|\\sis\\b)', 'iu');
+const ROLE_CATEGORY = new RegExp('^' + CONTACT_ROLE + '$', 'iu');
+
 // Identity labels are a veto for the whole supplier read. Inspect both the
 // full input and the text that would be sent, independent of language or rank
 // flags. Compacted forms are for detection only, never retrieval or logging.
@@ -127,8 +134,13 @@ function hasContactIdentity(raw) {
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (/(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|traveler|passenger|user|shipto|billto)(?:contact|name)|(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
+  if (CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person)|nameon(?:the)?card/iu.test(compact)) return true;
+  // Delivery notes are free text. Withhold the whole request without
+  // attempting to infer a person's name or forwarding part of a note.
+  if (/(?:delivery|shipping|courier|dropoff|pickup)(?:instructions?|notes?|remarks?|requests?|messages?)/iu.test(compact) ||
+      /\b(?:leave|left) (?:it |this |the (?:parcel|package|order) )?with\b/iu.test(words) ||
+      /\bhand(?:ed)? (?:it |this |over |the (?:parcel|package|order) )?to\b/iu.test(words)) return true;
   if (/\b(?:recipient|consignee|addressee|attn|care of|account ?holder|(?:my|is the) card ?holder)\b/iu.test(words) ||
       /\bc\s*\/\s*o\b/iu.test(text) ||
       (/\battention\b/iu.test(words) && !/^attention training (?:cards?|games?|books?)$/iu.test(words))) return true;
@@ -140,7 +152,8 @@ function hasContactIdentity(raw) {
       /\b(?:delivery|shipping|mailing|billing|purchased|ordered|booked) (?:to|for)\b/iu.test(words)) return true;
   // Keep punctuation for key-value separators, including quoted field names.
   const labels = text.replace(/\p{Quotation_Mark}/gu, '');
-  if (/(?:^|[\W_])(?:name|contact|attention|card[ _-]?holder|shipping|billing|delivery|mailing|buyer|customer|payer|passenger|receiver|order for|purchaser|traveler|guest|sender|seller|applicant|authorized user)\s*(?:[:=#\u2012-\u2015]|\s-)/iu.test(labels) ||
+  if (MARKED_ROLE.test(labels) ||
+      /(?:^|[\W_])(?:name|contact|attention|card[ _-]?holder|order for|authorized user)\s*(?:[:=#\u2012-\u2015]|\s-)/iu.test(labels) ||
       /\b(?:name|contact|customer|buyer|card ?holder) is\b/iu.test(words)) return true;
   // "cardholder" also names a product. Keep narrow merchandise contexts
   // for an unmarked field while still checking the rest of the input.
@@ -152,9 +165,9 @@ function hasContactIdentity(raw) {
     return true;
   }
   if (/(?:姓名|名字|名前|성함|이름)\s*[:=#]/u.test(labels)) return true;
-  return /收[件货貨][人者方]|持卡人|[联聯][系係絡络繫](?:人|方式)|姓名|(?:寄|送|发|發)[给給]|寄[至往]/u.test(compact) ||
-    /氏名|宛[名先]|[おオ]名前|受[けケ]?取[りリ]?[人者]|[おオ]?届[けケ]先|配送先|送付先|請求先|住所|連絡先|カード(?:名義|所有者)/u.test(compact) ||
-    /수령[인자]|수취[인자]|수신인|받(?:는|으시는)(?:분|사람|이)|주문자|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
+  return /(?:[收寄发發送][件货貨]|下[单單]|[订訂][单單购購])[人者方]|(?:配送|送[货貨]|快[递遞])(?:[备備][注註]|要求|留言)|持卡人|[联聯][系係絡络繫](?:人|方式)|姓名|(?:寄|送|发|發)[给給]|寄[至往]/u.test(compact) ||
+    /氏名|宛[名先]|[おオ]名前|受[けケ]?取[りリ]?[人者]|[おオ]?届[けケ]先|送[りリ]?主|差出人|(?:依頼|注文|購入|発送|送付)[主者人]|(?:配送|配達)(?:指示|備考|メモ)|配送先|送付先|請求先|住所|連絡先|カード(?:名義|所有者)/u.test(compact) ||
+    /(?:수령|수취|수신|발송|발신|송하|주문)[인자]|(?:받는|받으시는|보내는|보내시는|주문하신|주문하는)(?:분|사람|이)|배송(?:요청|메모)|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
 }
 
 function hasSensitiveFields(text) {
@@ -265,8 +278,10 @@ function prepareCategoryQuery(query, category, prepare = prepareShopifyQuery) {
   // and again after combining and deduplicating the outgoing words.
   // A whole category segment may be a field label, including a parent
   // discarded before supplier dispatch. Preserve separators like c/o too.
-  const field = [...path, leaf].some(step => /^(?:contact|name|customer|buyer|shipping|billing|delivery|mailing|consignee|receiver|attention|attn|recipient|sender|purchaser|account holder|guest|traveler)$/iu
-    .test(step.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Quotation_Mark}]/gu, '').trim()));
+  const field = [...path, leaf].some(step => {
+    const key = step.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{P}\p{S}\s]/gu, '');
+    return ROLE_CATEGORY.test(key) || /^(?:contact|name|attention|attn|accountholder|authorizeduser)$/iu.test(key);
+  });
   const withheld = field || !prepare(query) || (named.length && !prepare(named[0])) ||
     (original !== joined && !prepare(original));
   const prepared = withheld ? null : prepare(joined);

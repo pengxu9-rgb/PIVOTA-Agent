@@ -7,6 +7,17 @@ const { hasSensitiveCatalogText, prepareShopifyQuery } = require('../src/service
 const { rankFixture } = require('./_support/hostedRankScope.cjs');
 
 const privateInputs = [
+  'mat senderName: Jane Doe', 'mat shipper: Jane Doe', 'mat traveller name Jane Doe',
+  'mat sender is Jane Doe', 'mat shipper’s name Jane Doe',
+  'mat "ＳＥＮＤＥＲ＿ＣＯＮＴＡＣＴ"="Jane Doe"', 'mat traveller: Jane Doe',
+  'mat delivery instructions: Leave with Jane Doe', 'mat deliveryNotes=Jane Doe',
+  'mat please hand the package to Jane Doe', 'mat leave with Jane Doe',
+  'mat '.repeat(48) + 'Jane Doe sender_name',
+  '瑜伽垫 寄件人：小王', '瑜伽垫 发件人：小王', '瑜伽墊 發 件 人：小王',
+  '瑜伽垫 下单人：小王', '瑜伽墊 配送備註：小王',
+  'ヨガマット 送り主：山田', 'ヨガマット ご依頼主：山田', 'ヨガマット 注文者：山田',
+  'ヨガマット 配達指示：山田', '요가 매트 보내는 분: 김가상', '요가 매트 발송인: 김가상',
+  '요가 매트 주문하신 분: 김가상', '요가 매트 배송 요청: 김가상'.normalize('NFD'),
   'mat attention Jane Doe', 'mat Sold To: Jane Doe', 'mat Account Holder: Jane Doe', 'mat Ordered By: Jane Doe',
   'mat ship this order to Jane Doe', 'mat deliver my order to Jane Doe',
   'mat send the whole package to Jane Doe', 'mat purchased_by: Jane Doe',
@@ -48,6 +59,9 @@ const privateInputs = [
 ];
 
 const safeInputs = [
+  'name tag', 'gift cards', 'insulated shipper boxes', 'traveller backpack',
+  'wireless sender receiver', 'delivery bags', 'shipping tape', 'leave in conditioner',
+  'left to right reading cards',
   'credit card holder', 'credit card holder wallet', 'attention training cards', 'ship to shore radio',
   'leather cardholder for women', 'slim cardholder RFID', 'cardholder for men',
   'leather cardholder wallet for women', 'leather cardholder black', 'leather cardholder slim wallet',
@@ -94,6 +108,10 @@ for (const [kind, enabled] of [['hosted', '0'], ['hosted', '1'], ['direct', '0']
     const { calls, ask, primary } = await door(kind, enabled);
     for (const query of privateInputs) assert.equal(await ask(query), primary);
     const split = [
+      ['mat Jane Doe', 'Shipper > Mats'], ['mat Jane Doe', 'Traveller > Mats'],
+      ['mat Jane Doe sender', 'name / Mats'], ['mat Jane Doe', 'Delivery Instructions | Mats'],
+      ['mat Jane Doe', '寄件人 > Mats'], ['mat Jane Doe', '注文者 > Mats'],
+      ['mat Jane Doe', '보내는 분 > Mats'],
       ['mat Jane Doe', 'Sold To > Mats'], ['mat Jane Doe', 'Account Holder > Mats'],
       ['mat Jane Doe Ordered', 'By > Mats'], ['mat Jane Doe', 'Delivered To > Mats'],
       ['mat Jane Doe', 'Contact > Mats'], ['mat Jane Doe', 'Attention > Mats'],
