@@ -125,6 +125,30 @@ const CONTACT_KEY = new RegExp(CONTACT_ROLE + 's?(?:contact|name|address)|(?:shi
 const MARKED_ROLE = new RegExp('(?:^|[\\W_])' + CONTACT_ROLE + '\\s*(?:[:=#\\u2012-\\u2015]|\\s-|\\sis\\b)', 'iu');
 const ROLE_CATEGORY = new RegExp('^' + CONTACT_ROLE + '$', 'iu');
 
+// Compound labels, including machine keys and numbered travelers. Check
+// the label rather than trying to recognize a person's name in its value.
+const CONTACT_PARTY = new RegExp('(?:' + CONTACT_ROLE + '|pickup|dropoff|driver|card|booking|ticket|reservation)' +
+  '(?:person|owner|contact|name)', 'iu');
+function bookingIdentity(words, compact) {
+  return CONTACT_PARTY.test(compact) ||
+    /(?:contact|name)(?:on|for|of|in)(?:the|my|our)?(?:reservation|booking|ticket|boardingpass|transfer|ride|passenger|delivery)/iu.test(compact) ||
+    /(?:book(?:ing|ed)|reserv(?:ation|ed)|ticket(?:ed)?)(?:is)?(?:under|inthenameof)/iu.test(compact) ||
+    /\b(?:passenger|guest|travell?er|rider|pax) (?:number |no )?(?:\p{Nd}+|one|two|three|four|five|six|seven|eight|nine|ten)\b/iu.test(words);
+}
+
+// A six-letter uppercase word may be part of a title. Require a leading
+// brand block or adjacent model, a multiword title and corroboration by
+// other branding, a model or a measured quantity. This never permits a
+// labeled locator, an alphanumeric PNR, or a code tacked onto a search.
+function titleBrand(text, match) {
+  const prefix = text.slice(0, match.index);
+  const tail = text.slice(match.index + match[0].length);
+  if (!/^(?:[A-Z]{2,} )*$/u.test(prefix) &&
+      !/^[A-Z][A-Za-z]+ [A-Z]+\d+ $/u.test(prefix)) return false;
+  if (!/^ (?:\d+[A-Z]+ )?\p{Lu}[\p{L}-]+ (?:& )?\p{Lu}[\p{L}-]+/u.test(tail)) return false;
+  return prefix.length > 0 || /^ [A-Z]{2,} /u.test(tail) || /\b\d+(?:g|kg|ml|oz|gb|mah|mm|cm)\b/iu.test(tail);
+}
+
 // Names, booking references and flight identifiers survive the original
 // address and number scrub. Withhold the whole request when unsure. This
 // conservative local screen is not an identity classifier and must never
@@ -136,7 +160,11 @@ function possibleIdentity(raw) {
   // Email components resemble names. The outer admission guard withholds
   // any redaction. Low-level legacy scrub callers receive only safe words.
   const text = scrubEmails(raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFC'), () => {});
-  if (/\b(?:passengers?|luggage|bags?)\s*[:=#]|\b(?:\d+\s*(?:passengers?|pax)\b|JFK[_ ]?(?:T4|terminal[_ ]4)|GRAND_CENTRAL_TERMINAL|pickup[_ ]local[_ ]datetime)|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/iu.test(text)) return true;
+  // A terminal product number in a named bag title is distinct from
+  // an itinerary field. Preserve other travel, count and contact checks.
+  if (/\b(?:luggage|bags?)\s*#/iu.test(text) &&
+      !/^(?:\p{L}+[ -]){2,}bag #\d{2,5}$/iu.test(text)) return true;
+  if (/\b(?:passengers?\s*[:=#]|(?:luggage|bags?)\s*[:=])|\b(?:\d+\s*(?:passengers?|pax)\b|JFK[_ ]?(?:T4|terminal[_ ]4)|GRAND_CENTRAL_TERMINAL|pickup[_ ]local[_ ]datetime)|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/iu.test(text)) return true;
   if (/(?:[+\uff0b]\s*\d|\(\d{2,4}\))(?:[\s,.·\-/()\u2010-\u2015]*\p{Nd}){6,}/u.test(text) &&
       !scrubQuery(text).redactions) return true;
   if (/(?:%40|%2b\d|%[a-f\d]{2}.*%[a-f\d]{2})/iu.test(text)) return true;
@@ -147,24 +175,35 @@ function possibleIdentity(raw) {
   if (/\b(?:aa|ac|ai|as|ba|b6|ca|cx|dl|ek|ey|jl|ke|lh|nh|oz|qf|qr|sq|ua|vs|wn|6e)[ -]?\d{1,4}[a-z]?\b/iu.test(text) ||
       /(?:^|[^a-zA-Z0-9-])(?:[A-Z]{2}|[A-Z][0-9]|[0-9][A-Z]) \d{3,4}(?![a-zA-Z0-9])/u.test(text.replace(/\b(?:XX?L|XX?S) (?=\d)/gu, ' '))) return true;
   for (const match of text.matchAll(/(?<![a-z0-9-])(?:[a-z]{2}|\d[a-z])-?\d{2,4}(?![a-z0-9])/giu)) {
+    // A dust/water rating must be followed by its specification.
+    if (/^IP[0-6][0-9]$/iu.test(match[0]) &&
+        /^ (?:water|dust)(?:proof|[ -]?resistant|[ -]?resistance)\b/iu.test(text.slice(match.index + match[0].length))) continue;
     // A short uppercase model embedded in a brand + model + product title
     // is different from a free-standing designator appended to a query.
     if (/^[A-Z]{2}\d{2}$/.test(match[0]) && /^\p{Lu}[\p{L}\p{M}]+ $/u.test(text.slice(0, match.index)) &&
         /^ (?:\p{Ll}+ ){1,4}\p{Ll}+$/u.test(text.slice(match.index + match[0].length))) continue;
     return true;
   }
-  for (const [id] of text.matchAll(/(?<![a-zA-Z0-9])[a-zA-Z0-9]{6}(?![a-zA-Z0-9])/gu)) {
-    // Six-letter all-capital locators are ambiguous in every position,
-    // including the middle of a product phrase.
+  for (const match of text.matchAll(/(?<![a-zA-Z0-9])[a-zA-Z0-9]{6}(?![a-zA-Z0-9])/gu)) {
+    const id = match[0];
+    // Screen all positions including the middle of a phrase. Only an
+    // independently supported brand has the title exception.
     // A known category noun standing as a product word (not a code
     // following a label) can also have six letters.
-    if (/^[A-Z]{6}$/.test(id) && (text.trim() === id ||
+    if (/^[A-Z]{6}$/.test(id) && !titleBrand(text, match) && (text.trim() === id ||
         !/^(?:MAKEUP|SERUMS|BEAUTY|COTTON|SHIRTS|GLOVES|LOTION|CREAMS|TOWELS|SHIELD|FILTER)$/u.test(id))) return true;
     if (/[a-z]/i.test(id) && /\d/.test(id) && !/^\d+(?:ml|gb|mah|hz|mg|mm|cm|inch|pk|ct|pcs)$/i.test(id)) return true;
   }
   const tokens = text.match(/[\p{Script=Latin}\p{M}][\p{Script=Latin}\p{M}'’\-]*/gu) || [];
+  // A single given-name token embedded inside an uninterrupted title
+  // has weaker evidence than a name at a boundary, a pair in the name
+  // vocabulary, or text separated from a title by punctuation.
+  const titleCase = tokens.length >= 5 && tokens.every(token => PROPER.test(token)) &&
+    text === tokens.join(' ') && !tokens.some(token => FAMILY.test(token)) &&
+    tokens.filter(token => GIVEN.test(token)).length === 1;
   for (let i = 0; i < tokens.length; i++) {
     const value = tokens[i];
+    if (titleCase && i > 0 && i + 3 < tokens.length) continue;
     if ((GIVEN.test(value) && (i > 0 || tokens.length <= 2 || FAMILY.test(tokens[i + 1]) || (PROPER.test(tokens[i + 1]) && !PROPER.test(tokens[i + 2])))) ||
         (FAMILY.test(value) && i > 0 && (i + 1 === tokens.length || PROPER.test(tokens[i-1])))) return true;
   }
@@ -178,7 +217,11 @@ function possibleIdentity(raw) {
   const label = word => /^(?:avenue|street|road|mugs?|body|hair|face|serums?|tint|oil|set|liner|cream|size|gold|shade)$/iu.test(word);
   // Initial plus surname (or the inverse) is unsafe even without a label.
   if (/(?:^|\s)(?:\p{Lu}\.\s*\p{Lu}\p{Ll}{2,}|\p{Lu}\p{Ll}{2,}\s+\p{Lu}\.)(?=\s|$)/u.test(text)) return true;
-  if ((words.length >= 4 && PROPER.test(words[0]) && PROPER.test(words[1]) &&
+  // A regional adjective and a multiword lower-case description often
+  // follow a brand. Explicit identity and known-name checks still apply.
+  const descriptive = words.length >= 5 && /(?:ian|ean|ese)$/u.test(words[1]) &&
+    words.slice(2).some(word => /(?:ed|ing)$/u.test(word));
+  if ((!descriptive && words.length >= 4 && PROPER.test(words[0]) && PROPER.test(words[1]) &&
        !label(words[1]) && words.slice(2).every(lower)) ||
       (words.length >= 3 && PROPER.test(words.at(-2)) && PROPER.test(words.at(-1)) &&
        !label(words.at(-1)) && words.slice(0, -2).every(lower)) ||
@@ -204,8 +247,8 @@ function hasContactIdentity(raw) {
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
-      /contact(?:info|details|person)|nameon(?:the)?card/iu.test(compact)) return true;
+  if (bookingIdentity(words, compact) || CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
+      /contact(?:info|details|person|number|phone|email)|nameon(?:the)?card/iu.test(compact)) return true;
   // Delivery notes are free text. Withhold the whole request without
   // attempting to infer a person's name or forwarding part of a note.
   if (/(?:delivery|shipping|courier|dropoff|pickup)(?:instructions?|notes?|remarks?|requests?|messages?)/iu.test(compact) ||

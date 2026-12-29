@@ -1,3 +1,5 @@
+import { readSearchCountry } from "./ucpArgumentAdapter.js";
+import { UNPRICED_MARKET_REASON } from "./partnerSearchAnswer.js";
 import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 import { invalidSearchMarket, ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
 import { describeToolError, describeToolErrorReason, noteToolCall, resultCountOf, toolErrorFieldsOf } from "./toolCallOutcome.js";
@@ -116,7 +118,23 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
           // Runs outside all discovery wrappers, including hosted ranking, direct
           // name search and UCP. A rejected request never even reaches the cache.
           if (withheld) {
-            const market = params.arguments?.market;
+            const args = params.arguments;
+            const market = args?.market;
+            if (params.name === "search_catalog" && args?.catalog !== undefined) {
+              // Preserve the country refusal without invoking a search wrapper.
+              readSearchCountry(args.catalog?.context);
+            }
+            // A list of countries is unpriceable. Return the documented
+            // empty page locally, without sending it to the catalog.
+            if (params.name === "search_catalog" && args.catalog === undefined && typeof market === "string" &&
+                /^[a-z]{2,3}(?:\s*,\s*[a-z]{2,3}){1,7}$/i.test(market.trim()) &&
+                !retailPrivacy.privateRetailArgs(params.name, { ...args, market: undefined })) {
+              const value = { status: "success", products: [], total: 0, has_more: false, empty_reason: "filtered_out",
+                metadata: { search_decision: { decision_lock_reason: UNPRICED_MARKET_REASON } } };
+              const reply = ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+              reply.headers["cache-control"] = "private, no-store";
+              return reply;
+            }
             if (params.name === "search_catalog" && market != null && typeof market !== "string") {
               throw invalidSearchMarket(market);
             }

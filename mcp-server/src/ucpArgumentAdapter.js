@@ -1615,7 +1615,7 @@ function readSentMarket(raw, { code, field }) {
   return raw.trim();
 }
 
-function readSearchCountry(context, code) {
+export function readSearchCountry(context, code = SEARCH_REFUSAL_CODE) {
   if (!isPlainObject(context)) return undefined;
   const country = own(context, "address_country");
   if (country === undefined) return undefined;

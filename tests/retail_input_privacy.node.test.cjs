@@ -9,6 +9,9 @@ const { createShopifyGlobalCatalogLane } = require('../src/services/shopifyGloba
 // Never emit the synthetic contact in the test title. Verify at the real
 // shared cache key builder as well as the requests that could reach it.
 const privateInputs = [
+  ...['contact on booking', 'booked under', 'name on reservation', 'reservation under',
+    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket']
+    .map(label => 'socks, ' + label + ': zed example'),
   'G. Sullivan shirt', 'socks Frederic B.', 'Yvette Leroux', 'Chloe Dubois socks', 'socks flight code QX1',
   'socks Rachel Adams', 'Rachel Adams socks', 'Avery Example yoga mat', 'yoga mat Avery Example',
   '王小明 瑜伽垫', 'リップ 黒川雅子', '黒川雅子 リップ', '김민수 요가 매트',
@@ -212,4 +215,25 @@ test('ambiguous title casing keeps the HTTP response private even on a valid pro
   } });
   assert.equal(reads, 1);
   assert.equal(out.headers['cache-control'], 'private, no-store');
+});
+
+test('malformed market replies stay local and a mixed private query still gets a refusal', async () => {
+  const { createRemoteMcpAdapter } = await import('../mcp-server/src/remoteMcpAdapter.js');
+  let reads = 0;
+  const remote = createRemoteMcpAdapter({ tools: [], async callTool() { reads++; return {}; } },
+    { allowUnauthenticated: true });
+  for (const [args, expected] of [
+    [{ query: 'socks', market: 'US, DE' }, 'buyer_market_has_no_pricing_currency'],
+    [{ query: 'socks, name on ticket: zed example', market: 'SG,USA' }, 'INVALID_ARGUMENTS'],
+    [{ catalog: { query: 'socks', context: { address_country: ['private'] } } }, 'ucp_country_string_required'],
+    [{ catalog: { query: 'socks', context: { address_country: 'private@example.org' } } }, 'ucp_market_invalid'],
+  ]) {
+    const response = await remote.handleJsonRpc({ body: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'search_catalog', arguments: args } } });
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    const result = JSON.stringify(response.body.result);
+    assert.match(result, new RegExp(expected));
+    assert.doesNotMatch(result, /zed|private@example|SG,USA|US, DE/);
+  }
+  assert.equal(reads, 0);
 });
