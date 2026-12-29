@@ -1,6 +1,7 @@
 'use strict';
 
 // Used by the partner shadow search and first-party Shopping Agent before any catalog search.
+const { sharedProductLength } = require('./catalogSubject');
 const MAX_QUERY_LENGTH = 200;
 
 // THE SCRUB. What it does, in order, on a string of at most SCRUB_INPUT_MAX characters (so every step is bounded):
@@ -161,6 +162,76 @@ const BOOKING_ITEM = /(?:(?:ticket|booking|reservation|flight|room|seat|order|pa
 const ASSIGNED_ITEM = new RegExp('\\b' + BOOKING_ITEM + '(?: [^ ]+){0,3} ' +
   '(?:held by|made out to|issued to|assigned to|registered to|reserved for|booked for)\\b', 'iu');
 
+// Unknown names in recipient positions need no dictionary or casing.
+// These checks only withhold a query. They cannot override any independent
+// identity, locator or contact veto, or change product matching.
+const LATIN_WORD = /^[\p{Script=Latin}][\p{Script=Latin}\p{M}'’-]{0,39}$/u;
+const HOLDER_ROLE = new RegExp('^' + HOLDER + '$', 'iu');
+const FUNCTION_WORD = /^(?:the|this|that|an|for|with|without|in|on|of|by|to|and|or|all|any|every|your|their|his|her|my|me|our|us|ages?|size|pack|pair|set)$/iu;
+const AUDIENCE = /^(?:kids|children|teens|women|men|adults|students|parents|babies|friend|dogs|cats)$/iu;
+const BODY_AREA = /^(?:skin|hair|eyes?|lash(?:es)?|lips?|brows?|scalp|feet|hands?|thighs?|circles|lines|prone|ends|loss|undertones?)$/iu;
+const USAGE = /^(?:dashboard|frame|box|use|wear|weather|pro|flights?|support|running|hiking|training|sports|night|walks|school|watch|gaming|calls|tag|states|born|bottles?|mugs?|shirts?|pads|earbuds)$/iu;
+const ATTRIBUTE = /^(?:black|brown|white|red|blue|green|pink|silver|gold|cotton|wool|leather|high|low|small|medium|large|clear|new|light|dark|warm|cool|long|short|wide|thin|thick|non|running|hiking|thermal|crew|waterproof|wireless)$/iu;
+function recipientPair(first, second) {
+  if (!first || !second || !LATIN_WORD.test(first) || !LATIN_WORD.test(second)) return false;
+  if (FUNCTION_WORD.test(first) || FUNCTION_WORD.test(second) || AUDIENCE.test(first) || AUDIENCE.test(second)) return false;
+  if (/^walls?$/iu.test(second) && ATTRIBUTE.test(first)) return false;
+  return !BODY_AREA.test(second) && !USAGE.test(second) && !/^(?:a|very|retinol|vitamin|fragrance|wireless|ceramic|walking|hiking)$/iu.test(first);
+}
+
+// Without a recipient preposition, require a separate clause, a change
+// of script, or a personal item distinct from the possible name.
+const WEARABLE = /^(?:socks?|shirts?|jackets?|coats?|gloves?|sneakers?|sandals?|boots?|hats?|hoodies?|shorts|pants|leggings|sweaters?)$/iu;
+// Both words must form an option in this position. A color surname
+// alone is not evidence against a recipient (e.g. a name ending in Brown).
+const APPAREL_OPTION = /^(?:gr[ae]y|heather|sand|moss|navy|stripe|jet|rose|pro|max|petite|tall|extra|xx?|xs|xl|xxl)$/iu;
+function apparelOption(word) { return ATTRIBUTE.test(word) || APPAREL_OPTION.test(word); }
+
+function detachedPair(pair) {
+  return pair.length === 2 && recipientPair(...pair) && !ATTRIBUTE.test(pair[0]) &&
+    !/^(?:wallet|phone|gift|display|ticket|boarding|face|hand|body)$/iu.test(pair[0]);
+}
+function unmarkedRecipient(text) {
+  // A script change can delimit a name without an intervening space.
+  const parts = text.replace(/(?<=\p{Script=Han})(?=\p{Script=Latin})|(?<=\p{Script=Latin})(?=\p{Script=Han})/gu, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}'’\-]+/gu, ' ').trim().split(' ').filter(word => /[\p{L}\p{N}]/u.test(word));
+  if (/^[\p{Script=Latin}\p{M}]+ [\p{Script=Latin}\p{M}]+['’]s /iu.test(text) &&
+      recipientPair(parts[0], parts[1])) return true;
+  for (let i = 0; i + 2 < parts.length; i++) {
+    if (/^for$/iu.test(parts[i]) && !/^(?:search(?:ing)?|look(?:ing)?|shop(?:ping)?)$/iu.test(parts[i - 1])) {
+      // Two coordinated comparative adjectives in a longer benefit
+      // phrase are modifiers, e.g. "for thicker, fuller looking lashes".
+      if (i > 3 && i + 4 < parts.length && /er$/iu.test(parts[i + 1]) && /er$/iu.test(parts[i + 2]) &&
+          /^looking$/iu.test(parts[i + 3]) && /s$/iu.test(parts[i + 4])) continue;
+      if (recipientPair(parts[i + 1], parts[i + 2])) return true;
+    }
+    if (i > 0 && HOLDER_ROLE.test(parts[i - 1] + ' ' + parts[i]) && detachedPair(parts.slice(i + 1, i + 3))) return true;
+  }
+  // Preserve punctuation as evidence before flattening query fields.
+  const clauses = text.trim().split(/[,;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
+  if (clauses.length === 2 && parts.length <= 4 && clauses.some(s =>
+      /^\p{Ll}/u.test(s) && detachedPair(s.split(/\s+/u)))) return true;
+  // A two-word name can also follow an item and precede an option.
+  for (let i = 0; i + 2 < parts.length; i++) {
+    if (WEARABLE.test(parts[i]) && !(apparelOption(parts[i + 1]) && apparelOption(parts[i + 2])) &&
+        detachedPair(parts.slice(i + 1, i + 3)) &&
+        (i + 3 === parts.length || /^size$/iu.test(parts[i + 3]))) return true;
+  }
+  if (parts.length < 3 || parts.length > 4) return false;
+  for (const start of [true, false]) {
+    const pair = start ? parts.slice(0, 2) : parts.slice(-2);
+    if (!detachedPair(pair)) continue;
+    const item = start ? parts.slice(2) : parts.slice(0, -2);
+    if (item.every(t => !/\p{Script=Latin}/u.test(t) && /[\p{Script=Han}\p{Script=Hangul}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(t))) return true;
+    if (parts.every(t => /^\p{Ll}+$/u.test(t))) {
+      if (start && item.length === 1 && WEARABLE.test(item[0]) && !pair.every(apparelOption)) return true;
+      if (item.length === 2 && (sharedProductLength(item, item) === 2 ||
+          /^(?:face|eye) (?:wash|cream|lotion)$/u.test(item.join(' ')))) return true;
+    }
+  }
+  return false;
+}
+
 function contactClause(text, words) {
   const clause = words.replace(/([a-z])([A-Z])/gu, '$1 $2');
   if (ASSIGNED_HOLDER.test(clause) || HOLDER_FIELD.test(text.replace(/[_-]/gu, ' ')) ||
@@ -209,6 +280,8 @@ function titleBrand(text, match) {
 const GIVEN = /^(?:aaron|adam|alex(?:ander|andra)?|alice|alicia|amy|ana|andrew|anna|avery|ben(?:jamin)?|bob|brandon|brian|carlos|charlie|chlo[eé]|chris(?:topher)?|dan(?:iel)?|david|diana|emily|emma|ethan|eva|frank|george|hannah|henry|isabella|james|jane|jack|jacob|jason|jennifer|jessica|jim|john|jonathan|jose|juan|julia|karen|kevin|laura|lisa|linda|lucy|luis|maria|mary|michael|mike|nancy|olivia|paul|peter|priya|rachel|rebecca|richard|robert|sam(?:uel)?|sarah?|sophia|steve|susan|taylor|thomas|william|yvette|zachary)$/iu;
 const FAMILY = /^(?:anderson|chen|davis|doe|dubois|evans|garcia|gupta|hernandez|jackson|johnson|jones|kim|kumar|lee|leroux|li|liu|lopez|martinez|miller|mori|nguyen|patel|rodriguez|sato|singh|smith|suzuki|tanaka|wang|wilson|williams|wong|yamamoto|zhang)$/iu;
 const PROPER = /^\p{Lu}[\p{Ll}\p{M}]{1,30}(?:['’\-]\p{Lu}?[\p{Ll}\p{M}]+)?$/u;
+const HAN_SURNAME = /[王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭林何罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖田董袁潘于余叶葉杜苏蘇魏吕呂丁沈江钟鍾蔡程方邹鄒熊金陆陸]/u;
+const HAN_NAME = new RegExp(HAN_SURNAME.source + '\\p{Script=Han}{1,2}(?!\\p{Script=Han})', 'u');
 function possibleIdentity(raw) {
   // Email components resemble names. The outer admission guard withholds
   // any redaction. Low-level legacy scrub callers receive only safe words.
@@ -282,8 +355,16 @@ function possibleIdentity(raw) {
   const compact = text.replace(/[\p{P}\p{S}\s]+/gu, '');
   // Check original boundaries too. Compaction joins a leading Han name
   // to a subsequent product noun, hiding its end boundary.
-  const hanName = /[王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭林何罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖田董袁潘于余叶葉杜苏蘇魏吕呂丁沈江钟鍾蔡程方邹鄒熊金陆陸][\p{Script=Han}]{1,2}(?!\p{Script=Han})/u;
-  return hanName.test(text) || hanName.test(compact) ||
+  // 李 in the intact compound 行李箱 (suitcase) is part of the noun.
+  // Preserve the boundary: a name next to a count or another word
+  // can otherwise disappear into a long Han run. Keep color and material
+  // morphemes attached to the noun, and numeric comparators, out of this
+  // check alone. Other privacy checks still see the original string.
+  const hasHanName = text.includes('行李箱')
+    ? HAN_SURNAME.test(text.replace(/(?:[黄黃金]色|[铝鋁]合金)?行李箱(?:\s*[黄黃金]色)?/gu, ' ')
+        .replace(/[低高小大等]于(?=\s*\d)/gu, ' '))
+    : HAN_NAME.test(text) || HAN_NAME.test(compact);
+  return hasHanName ||
     /(?:^|[\s\p{P}])\p{Script=Han}{2,3}(?:子|郎|美|香|也|雄|夫|恵|介|奈|彦|之|枝)(?=$|[\s\p{P}])/u.test(text) ||
     /(?:山田|田中|佐藤|佐々木|鈴木|高橋|伊藤|渡辺|山本|中村|小林|加藤|吉田|山口|松本|井上|木村|林田|斎藤|清水|山崎|太郎|花子)/u.test(compact) ||
     /(?:^|[^가-힣])(?:김|박|최|정|조|윤|장|임|한|오|서|신|권|황|안|송|전|홍|문|배|강|남|이)[가-힣]{2}(?![가-힣])/u.test(text) ||
@@ -300,7 +381,7 @@ function hasContactIdentity(raw) {
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (contactClause(text, words) || localizedContact(text, compact) || bookingIdentity(text, words, compact) ||
+  if (unmarkedRecipient(text) || contactClause(text, words) || localizedContact(text, compact) || bookingIdentity(text, words, compact) ||
       CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person|number|phone|email)|nameon(?:the)?card/iu.test(compact)) return true;
   // Delivery notes are free text. Withhold the whole request without

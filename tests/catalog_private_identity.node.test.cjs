@@ -27,6 +27,20 @@ const labels = [
   'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
 ];
 const privateInputs = [
+  // Neither word in these synthetic pairs has to be in a name dictionary.
+  'socks for zed example', 'ticket holder zed example', 'ticket holder for zed example',
+  'thermal socks for tess morgan', 'new socks for émilie o’neill', 'shirt for cléo de la cruz',
+  'hat for R. Velasquez', 'socks FOR MILO SHAW', 'socks for noa-han mertens',
+  'backpack for rafi khan in black', 'socks for \u200bnoa klein, size 7',
+  'sandals for jules quill and friends', 'shirt for yuki.sorano', 'coat for tess_wells',
+  'ｔｉｃｋｅｔ ｈｏｌｄｅｒ ｍａｘ ｄｕｎｎ', 'boarding pass holder carla torres',
+  'socks, zed example', 'zed example, socks', 'pencil; nadine fournier', 'élodie devaux: gloves',
+  'socks for marta guerra 2 pack', 'for marta guerra socks', 'milo shaw’s thermal socks',
+  'socks '.repeat(39) + 'for tess morgan',
+  'socks for spencer mercer', 'socks for tavi king', 'socks for emery brown', 'ticket holder tavi black',
+  'tavi king socks', 'socks luma norven', 'sneakers tavi relmont', 'noa klein jacket',
+  'yoga mat rina telden', 'rina telden yoga mat', 'face cream tavi relmont', 'socks — marta guerra',
+  'cotton socks (rina telden)', '行李箱 rina telden', '紅色行李箱, luma norven', '行李箱 for luma norven',
   // Keep the values unrecognizable as names without the surrounding
   // relationship. Exercise descriptions, mixed scripts and machine keys.
   ...[
@@ -54,6 +68,15 @@ const privateInputs = [
   'socks, pickup at airport for zed example', 'socks, flight: qx123',
   'socks '.repeat(39) + 'name on ticket: zed example',
   'shirt, bags #2', 'shirt, luggage: 2', 'shirt, bag = 2',
+  'hoodie for tavi grey', 'socks for maren brown', 'jacket tavi white',
+  'socks for joan holder', 'socks for nicole walls', 'shirt, Tavi relmont', 'socks tavi Relmont',
+  'socks tavi relmont, size L', 'running socks tavi relmont', '行李箱tavi relmont',
+  '金色行李箱李明', '铝合金行李箱 张小明', '行李箱 黄色，李明', '行李箱价格低于300元 赵明',
+  // Do not erase a separate surname, including a name abutting the noun.
+  '李箱', '行，李箱', '行李箱李明', '李明行李箱', '王小明行李箱', '行李箱張小明',
+  '李·小·明，行李箱', '24寸行李箱，李 明', '行李箱，李\u200b明，行李箱',
+  '王小明两件套行李箱', '李·明，两件套行李箱', '行李箱，李明两件套',
+  '行李箱、收件人：小王', '28英寸行李箱，预订人：zed example', '行李箱 UA1234',
 ];
 
 for (const [i, query] of privateInputs.entries()) {
@@ -68,6 +91,8 @@ for (const [i, query] of privateInputs.entries()) {
 
 test('check original category text before dropping parent labels or joining words', () => {
   for (const [query, category] of [
+    ['socks for', 'tess morgan'],
+    ['ticket holder', 'noa klein'],
     ['socks zed example', 'Pickup Person > Socks'],
     ['socks zed example contact on', 'Booking / Socks'],
     ['socks zed example', 'Card Owner | Accessories'],
@@ -75,17 +100,36 @@ test('check original category text before dropping parent labels or joining word
     ['socks zed example booking made', 'Under'],
     ['socks zed example name on', 'Order'],
     ['socks zed example name for', 'Pickup'],
+    ['行李箱', '李明 > 旅行用品'],
+    ['李小明', '行李箱'],
   ]) {
     assert.equal(prepareCategoryQuery(query, category).prepared, null);
   }
 });
 
+test('keep suitcase measurements through normal width folding and category composition', () => {
+  assert.deepEqual(prepareShopifyQuery('行李箱，２８英寸'), { text: '行李箱,28英寸', redactions: 0 });
+  assert.deepEqual(prepareCategoryQuery('24寸', '旅行用品 > 行李箱').prepared, { text: '24寸 行李箱', redactions: 0 });
+});
+
 const titles = [
+  'ticket holders with lanyard', 'ticket holder gift box', 'ticket holder display frame',
+  'ticket holder wallet black', 'ticket holder for children', 'ticket holder for car dashboard use',
+  'cotton socks for men', 'cotton socks for wide feet', 'moisturizer for dry skin',
+  'shoes for trail running', 'primer for dark walls', 'foundation shade for olive skin',
+  'pink case for iPhone 15 Pro', 'headphones for kids ages 2-5',
+  'shampoo for hair loss', 'moisturizer for very dry skin', 'replacement pads for Zenon AB-1200XY4',
+  'socks for long walks', 'ticket holder for luggage tag', 'running socks women',
+  'Hoodie grey heather', 'hoodie sand moss', 'hoodie pro max',
+  'cotton crew socks', 'thermal hiking socks', 'yoga mat non slip', 'lid for water bottle',
   '登机牌保护套', '登機證收納夾', '取货码标签打印机', '預訂版模型',
   '搭乗券ホルダー', '予約限定フィギュア', '受け取りボックス', '航空券ケース',
   '픽업 트럭 매트', '예약 판매 피규어', '탑승권 지갑', '배송 박스',
   'ticket holder', 'ticket holder for car dashboard', 'boarding pass holder for travel',
   'name tag holder', 'business card holder',
+  '行李箱', '24寸行李箱', '28英寸行李箱', '20吋行李箱', '行李箱 2个',
+  '金色行李箱', '铝合金行李箱', '行李箱 黄色', '行李箱价格低于300元',
+  '黑色行李箱', '行李箱,28英寸', '两件套行李箱', '行李箱×2',
   'Mojawa Purra Swim: IP68 Waterproof Swimming Headphones with 32GB MP3',
   'Tarte Amazonian clay baked blush',
   'MISSHA Time Revolution Night Repair Ampoule Mask 30g 10ea',

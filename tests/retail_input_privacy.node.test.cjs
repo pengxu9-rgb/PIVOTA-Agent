@@ -9,6 +9,9 @@ const { createShopifyGlobalCatalogLane } = require('../src/services/shopifyGloba
 // Never emit the synthetic contact in the test title. Verify at the real
 // shared cache key builder as well as the requests that could reach it.
 const privateInputs = [
+  'socks for zed example', 'ticket holder zed example', 'ticket holder for zed example',
+  'socks for tavi relmont', 'shirt, tavi relmont', '行李箱 for tavi relmont',
+  '行李箱 李明', '24寸行李箱李明', '李明行李箱', '28英寸行李箱 张小明',
   ...['contact on booking', 'booked under', 'name on reservation', 'reservation under',
     'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket',
     'name printed on ticket', 'name on airline ticket', 'booking made under', 'name associated with reservation',
@@ -198,6 +201,7 @@ test('real remote wrapper vetoes private fields before either supplier or shared
     'cotton socks', 'credit card holder', 'ticket holder', 'boarding pass holder', 'leather ticket holder',
     'custom name necklace', 'passenger side mirror', 'pickup truck floor mats', 'name tag holder',
     'business card holder',
+    '行李箱', '24寸行李箱', '28英寸行李箱', 'ticket holder for car dashboard', 'sunscreen for oily skin',
   ];
   for (const [i, query] of products.entries()) {
     await run({ query, market: 'US' });
