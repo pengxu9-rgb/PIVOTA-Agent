@@ -88,6 +88,13 @@ function nativeListing(requested, title, option, raw) {
     option.title.replace(/ +/g, "").toLowerCase() === title.amount;
 }
 
+function conflictingAmount(requested, title) {
+  if (!requested.amount || !title?.amount) return false;
+  const unit = amount => amount.replace(/^[0-9.]+/, "");
+  return unit(requested.amount) === unit(title.amount) &&
+    parseFloat(requested.amount) !== parseFloat(title.amount);
+}
+
 // Never use a variant, brand, or description to establish the thing being
 // sold. The suffix after "for" can instead name what the accessory fits.
 function request(query) {
@@ -290,8 +297,20 @@ export function discoveryMatches(query) {
           catalog.specificProductText(query, [...primary, ...rows].map(row => row?.brand).filter(Boolean))) return null;
       // A relevant primary card is already visible. Resolve ties in its
       // favor. Do not imply a primary offer is available for purchase.
+      let keepPrimaryPriority = false;
       if (primary.some(row => {
         if (requested.native) {
+          const printed = nativeName(row?.title);
+          if (conflictingAmount(requested.native, printed)) return false;
+          // A longer compound starting with the name could be packaging
+          // or a part. Order the supplier list by a complete literal match
+          // but withhold cross-source advice on this ambiguous primary.
+          if (printed && !printed.amount && !requested.native.amount &&
+              printed.name !== requested.native.name && printed.name.startsWith(requested.native.name) &&
+              nativeName(rows[index].title)?.name === requested.native.name) {
+            keepPrimaryPriority = true;
+            return false;
+          }
           // Give a potentially relevant primary the benefit of extra
           // wording, different spacing or a different modifier order.
           const label = words(row?.title).join("").normalize("NFC");
@@ -301,6 +320,7 @@ export function discoveryMatches(query) {
         return titleSupports(requested, title, true) && containsAll(requested.required, title);
       })) return null;
       const ordered = index ? [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)] : rows;
+      if (keepPrimaryPriority) return index ? { ordered, note: "" } : null;
       return { ordered, note: "Compare shopify_catalog_results row 1 first (counting from 1). Listing wording only. " +
         "Option coverage may be incomplete. Check the requested attributes, price and stock. No option is selected." };
     },

@@ -529,3 +529,41 @@ test('independent option labels must support the sold item even without a with c
   const mug = product(2, 'Ceramic coffee mug 12 oz', ['Mug only']);
   assert.equal(titles(await search('coffee mug', [product(1, 'Other'), mug]))[0], mug.title);
 });
+
+test('an explicitly different primary capacity cannot displace a complete same-size listing', async () => {
+  for (const [name, accessory] of [
+    ['保温水壶', '保温水壶盖'], ['保温ボトル', '保温ボトル用カバー'], ['보온 물병', '보온 물병 뚜껑'],
+  ]) {
+    const query = name + ' 350ml';
+    const rows = [product(1, accessory + ' 350ml'), product(2, query)];
+    const check = async (sizes, promote) => {
+      const primary = sizes.map(size => ({ title: name + size }));
+      const answer = await search(query, rows, { primary });
+      assert.equal(lead.test(answer.shopify_catalog_note), promote, query + JSON.stringify(sizes));
+      assert.equal(titles(answer)[0], rows[Number(promote)].title);
+    };
+    await check([' ７５０ mL'], true);
+    for (const sameOrUnknown of ['', ' 350.0ml', ' 0.35L', ' 350ml / 750ml']) {
+      await check([' 750ml', sameOrUnknown], false);
+    }
+  }
+});
+
+test('a longer primary compound may describe packaging, so order Shopify alone without cross-source advice', async () => {
+  for (const [query, part, longer] of [
+    ['ガラス製の花瓶', 'ガラス製の花瓶用台座', 'ガラス製の花瓶用包装箱'],
+    ['白色陶瓷茶壶', '白色陶瓷茶壶盖', '白色陶瓷茶壶收纳箱'],
+    ['유리 물병', '유리 물병 뚜껑', '유리 물병 포장용 상자'],
+  ]) {
+    const rows = [product(1, part), product(2, query)];
+    const primary = Object.freeze([{ title: longer }]);
+    const response = await search(query, rows, { primary });
+    assert.deepEqual(titles(response), [query, part]);
+    assert.doesNotMatch(response.shopify_catalog_note, lead);
+    for (const title of [query, query + ' 500ml']) {
+      const tied = await search(query, rows, { primary: [...primary, { title }] });
+      assert.deepEqual(titles(tied), [part, query]);
+      assert.doesNotMatch(tied.shopify_catalog_note, lead);
+    }
+  }
+});
