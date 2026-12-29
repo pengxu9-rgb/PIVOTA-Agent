@@ -44,7 +44,7 @@ test('THE FLAG ACTS ON /mcp ONLY: the gateway reaches this module through the /m
   // The catalog shadow passes answers through. The outer catalog and recall views affect listed searches only.
   assert.match(server, /const primary = partnerDoorSurface\(getOffersEmptyReasonSurface\(mcpStorefrontCartSurface\(surface\)\), \{ log: logger \}\);/);
   assert.match(server, /const legacy = recallServeSurface\(globalCatalogServeSurface\(globalCatalogShadowSurface\(primary, shadowOptions\),\s*globalCatalogServeOptions\('mcp'\)\), recallServeOptions\(\)\);(?:\s*const \{[^}]+\} = await import\([^)]+\);)*\s*const federated = federatedCatalogSurface\(legacy, \{\s*\.\.\.globalCatalogServeOptions\('mcp'\), primary,/);
-  assert.match(server, /const withNameSearch = partnerNameSearchSurface\(federated, \{[\s\S]*?const withSlimTools = partnerSlimToolSurface\(withNameSearch, \{[\s\S]*?return createRemoteMcpAdapter\(partnerSearchAnswerSurface\(withSlimTools\), \{/);
+  assert.match(server, /const withNameSearch = partnerNameSearchSurface\(federated, \{[\s\S]*?const withSlimTools = partnerSlimToolSurface\(withNameSearch, \{[\s\S]*?const native = recommendServicesSurface\(partnerSearchAnswerSurface\(withSlimTools\), \{[\s\S]*?return createRemoteMcpAdapter\(native, \{/);
   assert.equal((server.match(/mcpStorefrontCartSurface\(/g) || []).length, 1);
   assert.equal((server.match(/getOffersEmptyReasonSurface\(/g) || []).length, 1);
   // The UCP projection of the bare surface, under the same outer shadow view.
