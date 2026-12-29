@@ -3908,12 +3908,13 @@ function buyerOfferScopeCacheKeyPart(request) {
   return marketScope ? { buyer_offer_scope: marketScope.market } : {};
 }
 
-function buildDiscoveryContextCacheKey(request) {
+function buildDiscoveryContextCacheKey(request, directReadOn = isDiscoveryFeedDirectReadEnabled()) {
   const explicitBuyerMarket = String(request?.buyer_market || '').trim().toUpperCase();
-  const directReadOn = isDiscoveryFeedDirectReadEnabled();
   const categories = uniqStrings(request?.scope?.categories, 4).map((value) => normalizeCacheText(value));
   return JSON.stringify({
     ...buyerOfferScopeCacheKeyPart(request),
+    // Ordinary HTTP browse has no serving_market. Keep the historical key
+    // unless the offer scope above or the direct reader actually prices it.
     ...(directReadOn && explicitBuyerMarket
       ? {
           buyer_market: explicitBuyerMarket,
@@ -3927,7 +3928,7 @@ function buildDiscoveryContextCacheKey(request) {
     auth_state: String(request?.context?.auth_state || '').trim(),
     scope: {
       brand_names: uniqStrings(request?.scope?.brand_names, 4).map((value) => normalizeCacheText(value)),
-      ...(directReadOn && categories.length > 0 ? { categories } : {}),
+      ...(categories.length > 0 ? { categories } : {}),
     },
     query: {
       text: normalizeCacheText(request?.query?.text),
@@ -3944,8 +3945,7 @@ function buildDiscoveryContextCacheKey(request) {
   });
 }
 
-function getBrowsePoolCache(request, requiredLimit) {
-  const key = buildDiscoveryContextCacheKey(request);
+function getBrowsePoolCache(request, requiredLimit, key = buildDiscoveryContextCacheKey(request)) {
   const entry = browsePoolCache.get(key);
   if (!entry) return null;
   if (Date.now() - entry.storedAt > getDiscoveryPoolCacheTtlMs()) {
@@ -3965,8 +3965,8 @@ function getBrowsePoolCache(request, requiredLimit) {
   };
 }
 
-function setBrowsePoolCache(request, products, recallSummary) {
-  const key = buildDiscoveryContextCacheKey(request);
+function setBrowsePoolCache(keyOrRequest, products, recallSummary) {
+  const key = typeof keyOrRequest === 'string' ? keyOrRequest : buildDiscoveryContextCacheKey(keyOrRequest);
   browsePoolCache.set(key, {
     storedAt: Date.now(),
     products: Array.isArray(products) ? [...products] : [],
@@ -4602,8 +4602,12 @@ async function loadProductsSearchCandidates({
     getDiscoveryCandidateFetchCap(request),
   );
   const provider = 'products_search';
-  if (request?.surface === 'browse_products') {
-    const cacheEntry = getBrowsePoolCache(request, safeLimit);
+  // The reader and its cache partition must agree even if the rollout
+  // changes while awaiting SQL or HTTP.
+  const directReadOn = isDiscoveryFeedDirectReadEnabled();
+  const browseKey = request?.surface === 'browse_products' ? buildDiscoveryContextCacheKey(request, directReadOn) : null;
+  if (browseKey) {
+    const cacheEntry = getBrowsePoolCache(request, safeLimit, browseKey);
     if (cacheEntry) {
       const cacheAgeMs = Date.now() - cacheEntry.storedAt;
       recordDiscoveryRecallStep({
@@ -4634,7 +4638,7 @@ async function loadProductsSearchCandidates({
     }
   }
 
-  if (isDiscoveryFeedDirectReadEnabled()) {
+  if (directReadOn) {
     const recallPlan = buildDiscoveryRecallPlan(request, profile, safeLimit);
     const market =
       resolveDiscoveryBuyerMarket(request) || resolveDiscoveryExternalSeedMarketConfig().market;
@@ -4660,8 +4664,8 @@ async function loadProductsSearchCandidates({
     const recallSummary = Array.isArray(directResult?.recallSummary)
       ? directResult.recallSummary.map((step) => ({ provider, ...step }))
       : [];
-    if (request?.surface === 'browse_products' && mergedProducts.length > 0 && directResult?.complete !== false) {
-      setBrowsePoolCache(request, mergedProducts, recallSummary);
+    if (browseKey && mergedProducts.length > 0 && directResult?.complete !== false) {
+      setBrowsePoolCache(browseKey, mergedProducts, recallSummary);
     }
     return {
       products: mergedProducts,
@@ -4894,8 +4898,8 @@ async function loadProductsSearchCandidates({
     };
   }
 
-  if (request?.surface === 'browse_products' && mergedProducts.length > 0) {
-    setBrowsePoolCache(request, mergedProducts, recallSummary);
+  if (browseKey && mergedProducts.length > 0) {
+    setBrowsePoolCache(browseKey, mergedProducts, recallSummary);
   }
 
   return {

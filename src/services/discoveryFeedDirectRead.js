@@ -372,11 +372,13 @@ function buildCatalogDirectQuery({
   }
 
   const limitBind = bind(candidateLimit);
-  const effectiveUrlSql = "coalesce(nullif(trim(p.canonical_url), ''), nullif(trim(p.pivota_canonical_url), ''), '')";
-  const pinnedUrlVariantSql = `substring(${effectiveUrlSql} FROM '[?&]variant=([^&#]+)')`;
+  const canonPinSql = "substring(coalesce(p.canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const pivotaPinSql = "substring(coalesce(p.pivota_canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const pinnedUrlVariantSql = `coalesce(nullif(${canonPinSql}, ''), nullif(${pivotaPinSql}, ''))`;
   const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
-  const urlHasVariantSql = `${effectiveUrlSql} ~ '[?&]variant='`;
-  const urlHasConflictSql = `(${effectiveUrlSql} ~ '[?&]selling_plan=' OR ${effectiveUrlSql} ~ '[?&]variant=([&#]|$)' OR ${effectiveUrlSql} ~ '[?&]variant=[^&#]+.*[?&]variant=' OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND substring(p.canonical_url FROM '[?&]variant=([^&#]+)') <> substring(p.pivota_canonical_url FROM '[?&]variant=([^&#]+)')))`;
+  const urlHasVariantSql = "(coalesce(p.canonical_url, '') ~ '[?&]variant=' OR coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=')";
+  const singleUrlConflictSql = (col) => `(coalesce(${col}, '') ~ '[?&]selling_plan=' OR coalesce(${col}, '') ~ '[?&]variant=([&#]|$)' OR coalesce(${col}, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')`;
+  const urlHasConflictSql = `(${singleUrlConflictSql('p.canonical_url')} OR ${singleUrlConflictSql('p.pivota_canonical_url')} OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND ${canonPinSql} <> ${pivotaPinSql}))`;
   const offerOuterPriceCheckedSql = includePriceCheckedAt ? '\n      offer.price_checked_at,' : '';
   const offerInnerPriceCheckedSql = includePriceCheckedAt ? '\n             o.price_checked_at,' : '';
   const skuSelectSql = includeCatalogSkus ? 's.source_variant_id' : 'NULL::text AS source_variant_id';
@@ -1075,17 +1077,18 @@ function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.e
         : null);
   const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
   const rawSkuVariant = row.source_variant_id != null ? canonicalDirectVariantToken(row.source_variant_id, restateIds) : null;
-  const pinnedUrl = parseDirectUrlVariant(effectiveCatalogUrl, restateIds);
+  const canonPinnedUrl = parseDirectUrlVariant(row.canonical_url, restateIds);
   const fallbackPinnedUrl = parseDirectUrlVariant(row.pivota_canonical_url, restateIds);
-  if (pinnedUrl.conflict || fallbackPinnedUrl.conflict) return null;
-  if (pinnedUrl.variantId && fallbackPinnedUrl.variantId && pinnedUrl.variantId !== fallbackPinnedUrl.variantId) return null;
-  if (pinnedUrl.variantId && rawSkuVariant && pinnedUrl.variantId !== rawSkuVariant) return null;
+  if (canonPinnedUrl.conflict || fallbackPinnedUrl.conflict) return null;
+  if (canonPinnedUrl.variantId && fallbackPinnedUrl.variantId && canonPinnedUrl.variantId !== fallbackPinnedUrl.variantId) return null;
+  const anyPinnedVariantId = canonPinnedUrl.variantId || fallbackPinnedUrl.variantId || null;
+  if (anyPinnedVariantId && rawSkuVariant && anyPinnedVariantId !== rawSkuVariant) return null;
   const payload = isObject(row.product_payload) ? row.product_payload : {};
   const payloadSeed = isObject(payload.seed_data) ? payload.seed_data : {};
   if (hasConflictingDirectProductUrls([row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url])) {
     return null;
   }
-  if (pinnedUrl.variantId && !rawSkuVariant) {
+  if (anyPinnedVariantId && !rawSkuVariant) {
     const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
     const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
     const pinnedCheck = resolveDirectVariantFacts({
@@ -1124,7 +1127,7 @@ function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.e
   const url = effectiveCatalogUrl;
   if (hasDemoDomainPrefix(row.source_domain) || hasDemoDomainPrefix(url)) return null;
   const source = String(row.platform || '').trim().toLowerCase() === 'external_seed' ? 'external_seed' : 'catalog';
-  const sourceVariantId = rawSkuVariant || pinnedUrl.variantId || null;
+  const sourceVariantId = rawSkuVariant || anyPinnedVariantId || null;
   const hasPriceCheckedAt = Object.prototype.hasOwnProperty.call(row, 'price_checked_at');
   const priceCheckedIso = hasPriceCheckedAt ? isoOrNull(row.price_checked_at, nowMs) : null;
 

@@ -604,11 +604,13 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     )`;
   const offerOuterExtraSql = `${includePriceCheckedAt ? '\n      offer.price_checked_at,' : ''}${includePriceReadAt ? '\n      offer.is_first_party,' : ''}`;
   const offerInnerExtraSql = `${includePriceCheckedAt ? '\n             o.price_checked_at,' : ''}${includePriceReadAt ? '\n             o.is_first_party,' : ''}`;
-  const effectiveUrlSql = "coalesce(nullif(trim(p.canonical_url), ''), nullif(trim(p.pivota_canonical_url), ''), '')";
-  const pinnedUrlVariantSql = `substring(${effectiveUrlSql} FROM '[?&]variant=([^&#]+)')`;
+  const canonPinSql = "substring(coalesce(p.canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const pivotaPinSql = "substring(coalesce(p.pivota_canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const pinnedUrlVariantSql = `coalesce(nullif(${canonPinSql}, ''), nullif(${pivotaPinSql}, ''))`;
   const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
-  const urlHasVariantSql = `${effectiveUrlSql} ~ '[?&]variant='`;
-  const urlHasConflictSql = `(${effectiveUrlSql} ~ '[?&]selling_plan=' OR ${effectiveUrlSql} ~ '[?&]variant=([&#]|$)' OR ${effectiveUrlSql} ~ '[?&]variant=[^&#]+.*[?&]variant=' OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND substring(p.canonical_url FROM '[?&]variant=([^&#]+)') <> substring(p.pivota_canonical_url FROM '[?&]variant=([^&#]+)')))`;
+  const urlHasVariantSql = "(coalesce(p.canonical_url, '') ~ '[?&]variant=' OR coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=')";
+  const singleUrlConflictSql = (col) => `(coalesce(${col}, '') ~ '[?&]selling_plan=' OR coalesce(${col}, '') ~ '[?&]variant=([&#]|$)' OR coalesce(${col}, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')`;
+  const urlHasConflictSql = `(${singleUrlConflictSql('p.canonical_url')} OR ${singleUrlConflictSql('p.pivota_canonical_url')} OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND ${canonPinSql} <> ${pivotaPinSql}))`;
 
   const sql = `
     SELECT
@@ -1341,21 +1343,22 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     fallbackAvailability: row.availability || null,
     fallbackInventoryQuantity: row.inventory_quantity ?? null,
   });
-  const pinnedUrlSel = parseUrlVariantSelector(effectiveCatalogUrl, restateIds);
+  const canonUrlSel = parseUrlVariantSelector(row.canonical_url, restateIds);
   const fallbackUrlSel = parseUrlVariantSelector(row.pivota_canonical_url, restateIds);
+  const anyPinnedUrlVariant = canonUrlSel.variantId || fallbackUrlSel.variantId || null;
   const skuConflictsWithPinnedUrl = Boolean(
-    pinnedUrlSel.conflict
+    canonUrlSel.conflict
     || fallbackUrlSel.conflict
-    || (pinnedUrlSel.variantId && fallbackUrlSel.variantId && pinnedUrlSel.variantId !== fallbackUrlSel.variantId)
+    || (canonUrlSel.variantId && fallbackUrlSel.variantId && canonUrlSel.variantId !== fallbackUrlSel.variantId)
     || urlPinCheck.conflict
-    || (pinnedUrlSel.variantId && rawSkuVariant && rawSkuVariant !== pinnedUrlSel.variantId),
+    || (anyPinnedUrlVariant && rawSkuVariant && rawSkuVariant !== anyPinnedUrlVariant),
   );
-  // If the URL pins a specific variant and the SQL row did not bind that exact SKU (e.g. an unscoped mock or
+  // If any listing URL pins a specific variant and the SQL row did not bind that exact SKU (e.g. an unscoped mock or
   // product-grain row), use the pinned variant's own payload facts rather than a sibling offer's price/stock.
-  const usePayloadPinnedFacts = Boolean(!skuConflictsWithPinnedUrl && pinnedUrlSel.variantId && !rawSkuVariant);
+  const usePayloadPinnedFacts = Boolean(!skuConflictsWithPinnedUrl && anyPinnedUrlVariant && !rawSkuVariant);
   const effectiveSourceVariantId = skuConflictsWithPinnedUrl
     ? null
-    : (rawSkuVariant || pinnedUrlSel.variantId || null);
+    : (rawSkuVariant || anyPinnedUrlVariant || null);
   const normalized = {
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,

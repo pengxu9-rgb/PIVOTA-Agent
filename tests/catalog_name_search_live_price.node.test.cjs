@@ -1206,4 +1206,57 @@ test('Wave 5-6 recheck regressions: variant aliases/conflicts, live handle/GID/s
   );
   assert.equal(conflictLiveCalls, 0);
   assert.notEqual(conflictOverlay.products[0]?.price_source, 'merchant_live');
+
+  // 8. Unselected non-empty canonical_url/destination_url never masks a contradictory ?variant= in pivota_canonical_url.
+  const unselectedCanonWithSoldPivota = makeCatalogRow({
+    product_key: 'pk_unselected_canon_sold_pivota',
+    title: 'Hydrating Serum',
+    canonical_url: 'https://shop.example/products/mint',
+    pivota_canonical_url: 'https://shop.example/products/mint?variant=407',
+    source_variant_id: '416',
+    price: 5,
+    availability: 'in_stock',
+  });
+  const unselectedOut = await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US', in_stock_only: true, price_max: 25 },
+    { env: {}, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ catalogRows: [unselectedCanonWithSoldPivota] }) },
+  );
+  assert.deepEqual(unselectedOut.products, []);
+
+  let unselectedLiveCalls = 0;
+  const unselectedOverlay = await overlayLiveMerchantSearchPrices(
+    {
+      products: [
+        {
+          product_id: 'serum_unselected',
+          source_variant_id: '416',
+          destination_url: 'https://shop.example/products/serum-unselected',
+          pivota_canonical_url: 'https://shop.example/products/serum-unselected?variant=407',
+          product_url: 'https://shop.example/products/serum-unselected',
+          canonical_url: 'https://shop.example/products/serum-unselected',
+          price: 9,
+          currency: 'USD',
+          in_stock: true,
+        },
+      ],
+    },
+    {
+      env: { [LIVE_PRICE_FLAG]: '1' },
+      market: 'US',
+      fetchImpl: async () => {
+        unselectedLiveCalls += 1;
+        return Response.json({
+          product: {
+            handle: 'serum-unselected',
+            variants: [
+              { id: 407, available: false, price: '199.00', price_currency: 'USD' },
+              { id: 416, available: true, price: '5.00', price_currency: 'USD' },
+            ],
+          },
+        });
+      },
+    },
+  );
+  assert.equal(unselectedLiveCalls, 0);
+  assert.notEqual(unselectedOverlay.products[0]?.price_source, 'merchant_live');
 });

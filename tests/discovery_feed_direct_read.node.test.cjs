@@ -1026,4 +1026,63 @@ test('Wave 5-6 recheck regressions: attached_variant_id, stock aliases/duplicate
     { queryWithBudget: async (sql) => ({ rows: sql.includes('FROM catalog_products p') ? [mismatchedFallbackCat] : [] }) },
   );
   assert.deepEqual(fbOut.products, []);
+
+  // Unselected non-empty canonical_url also respects a variant pin on pivota_canonical_url.
+  const unselectedCanonFallbackCat = makeCatalogRow({
+    product_key: 'pk_unselected_canon_pivota_pin',
+    title: 'Barrier Serum Unselected',
+    canonical_url: 'https://skin.example/products/serum',
+    pivota_canonical_url: 'https://skin.example/products/serum?variant=199001',
+    source_variant_id: '5001',
+    price: 5,
+    currency: 'USD',
+    availability: 'in_stock',
+  });
+  const fbUnselectedOut = await readDiscoveryFeedDirectCandidates(
+    { queries: ['barrier serum'], market: 'US', limit: 10 },
+    { queryWithBudget: async (sql) => ({ rows: sql.includes('FROM catalog_products p') ? [unselectedCanonFallbackCat] : [] }) },
+  );
+  assert.deepEqual(fbUnselectedOut.products, []);
+
+  // 7. Browse pool cache separates categories in both modes (0 and 1) and keeps mid-read mode changes in the original reader pool.
+  const feedInternals = require('../src/services/discoveryFeed')._internals;
+  const prevDirectEnv = process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED;
+  try {
+    const mkBrowse = (cat) =>
+      feedInternals.normalizeDiscoveryRequest({
+        surface: 'browse_products',
+        page: 1,
+        limit: 1,
+        buyer_market: 'SG',
+        scope: { categories: [cat] },
+        context: { auth_state: 'anonymous', locale: 'en-US', recent_views: [], recent_queries: [] },
+      });
+    for (const mode of ['0', '1']) {
+      process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = mode;
+      const reqA = mkBrowse('serum');
+      const reqB = mkBrowse('cleanser');
+      assert.notEqual(
+        feedInternals.buildDiscoveryContextCacheKey(reqA),
+        feedInternals.buildDiscoveryContextCacheKey(reqB),
+      );
+    }
+    const midFlipReq = mkBrowse('skincare_midflip_unique');
+    let directReads = 0;
+    const directReadFn = async () => {
+      directReads += 1;
+      process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = '0';
+      return { complete: true, products: [{ product_id: 'sg_mid', merchant_id: 'm', currency: 'SGD' }] };
+    };
+    const runLookup = () => feedInternals.loadProductsSearchCandidates({ request: midFlipReq, profile: {}, limit: 24, directReadFn });
+    process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = '1';
+    assert.equal((await runLookup()).products.length, 1);
+    const httpPool = await runLookup();
+    assert.equal(httpPool.products.length, 0);
+    process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = '1';
+    assert.equal((await runLookup()).recallSummary[0].cache_hit, true);
+    assert.equal(directReads, 1);
+  } finally {
+    if (prevDirectEnv === undefined) delete process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED;
+    else process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = prevDirectEnv;
+  }
 });

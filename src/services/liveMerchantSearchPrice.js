@@ -265,12 +265,13 @@ function targetOf(card) {
     if (own && (isRestatedProductId(own, productKey) || isRestatedProductId(own, sourceProductId)
       || own === 'default' || own.endsWith('-default') || own.endsWith('::canonical'))) own = '';
 
-    // Every merchant URL field on the card must agree on storefront host, port, product handle, and any ?variant=.
+    // Every URL field on the card must agree on any ?variant=/selling_plan selector, and every merchant URL must agree on host, port, and handle.
     const urlVariantNorms = new Set();
     let rawUrlVariant = '';
     for (const candidateRaw of [
       card?.destination_url,
       card?.canonical_url,
+      card?.pivota_canonical_url,
       card?.product_url,
       card?.merchant_canonical_url,
       card?.source_url,
@@ -283,9 +284,9 @@ function targetOf(card) {
         return null;
       }
       const candHost = hostKey(cu.href);
-      if (isPivotaWrapperHost(candHost)) continue;
+      const isPivotaHost = isPivotaWrapperHost(candHost);
       if (cu.protocol !== 'https:' || cu.username || cu.password) return null;
-      if (candHost !== primaryHost || (cu.port || '') !== primaryPort) return null;
+      if (!isPivotaHost && (candHost !== primaryHost || (cu.port || '') !== primaryPort)) return null;
       for (const [k] of cu.searchParams.entries()) {
         if (k.trim().toLowerCase() === 'selling_plan') return null;
       }
@@ -302,8 +303,10 @@ function targetOf(card) {
         urlVariantNorms.add(uniqNorm[0]);
         if (!rawUrlVariant) rawUrlVariant = vParams[0].raw;
       }
-      const candMatch = cu.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
-      if (candMatch && candMatch[1].toLowerCase() !== primaryHandle) return null;
+      if (!isPivotaHost) {
+        const candMatch = cu.pathname.match(/^\/products\/([a-z0-9][a-z0-9-]*)\/?$/i);
+        if (candMatch && candMatch[1].toLowerCase() !== primaryHandle) return null;
+      }
     }
     if (urlVariantNorms.size > 1) return null;
     if (own && urlVariantNorms.size === 1) {
