@@ -54,6 +54,7 @@ const originalEnv = { ...process.env };
 let app;
 let sign;
 let refusal;
+let onPrepare;
 let promotion;
 let purchaseView;
 
@@ -112,6 +113,7 @@ test.before(async () => {
         payment_token: 'private-token', rail_purchase_id: ap, next_action: { url: 'https://secret.example' } };
       return Response.json({ orders: [{ ...receipt, ...extra }], next_before: null, ...extra });
     }
+    if (url === purchases + '/prepare' && onPrepare) onPrepare();
     if (refusal && (url === purchases || (!refusal.onlyCreate && url === purchases + '/prepare'))) {
       if (refusal.transportError) throw new Error('fixture transport interrupted');
       return Response.json(refusal.body, { status: refusal.status });
@@ -120,7 +122,7 @@ test.before(async () => {
       promotion,
       selection: {
         merchant_domain: item.merchant_domain, market: 'US', currency: 'USD', unit_price_minor: 1234, quantity: 1,
-        product_key: 'private-product-key', variant_key: 'private-variant-key', variant_id: item.variant_id,
+        product_key: onPrepare ? 'shopify_live:v1:fixture' : 'private-product-key', variant_key: 'private-variant-key', variant_id: item.variant_id,
         product_name: 'Sample', variant_title: 'Small', item_source: 'cart_link',
       },
       execution_rail: 'a2a', ...(init.headers['X-Pivota-Purchase-OAuth'] || JSON.parse(init.body).item_source === 'url_partner' ? {
@@ -177,6 +179,78 @@ test('a named search tester gets no purchase tools and cannot prepare a purchase
   assert.ok(!(await rpc(token)).some(tool => ['prepare_purchase', 'start_purchase'].includes(tool.name)));
   assert.ok((await rpc(token, 'prepare_purchase', prepare)).error);
   assert.equal(calls.length, 0);
+});
+
+test('the original hosted trial opts out of advisory carts for one US item across every preview attempt', async t => {
+  const { scopeFor } = require('../_support/hostedRankScope.cjs');
+  const now = Math.floor(Date.now() / 1000);
+  const grant = (sub, end = now + 3600) => JSON.stringify([[require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(['search-v1', 'agent_chatgpt', issuer, 'mcpc_chatgpt', sub])).digest('hex'),
+    now - 30, end, true]]);
+  const original = grant('same-buyer');
+  const scope = scopeFor(original);
+  const previous = process.env;
+  process.env = { ...previous, AGENPAZ_GUEST_BROWSER_GATEWAY_ENABLED: '1',
+    SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: 'agent_chatgpt', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    MCP_CATALOG_OAUTH_CLIENT_IDS: 'mcpc_chatgpt', MCP_CATALOG_TESTERS_JSON: original, SHOPIFY_HOSTED_TRIAL_SCOPE_JSON: scope };
+  t.after(() => { process.env = previous; onPrepare = undefined; });
+  const mine = await sign('chatgpt', { scope: 'pivota.checkout pivota.account' });
+  const other = await sign('chatgpt', { sub: 'buyer' });
+  const ask = async (token, args = prepare) => {
+    const res = await request(app).post('/mcp').set('Host', 'commerce.example').set('Authorization', 'Bearer ' + token)
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'prepare_purchase', arguments: args } }).expect(200);
+    assert.doesNotMatch(res.text, /same-buyer|noTrialCart|originalHostedScope|HOSTED_TRIAL|[a-f0-9]{64}/);
+    return res.body.result;
+  };
+  const header = 'X-Pivota-Cart-Check';
+  const peer = await sign('grok');
+  const results = await Promise.all([ask(mine), ask(other), ask(peer)]);
+  assert.ok(results.every(r => !r.isError && JSON.parse(r.content[0].text).selection.variant_id === item.variant_id));
+  assert.equal(calls.length, 3);
+  assert.equal(calls.filter(c => c.headers[header] === undefined).length, 1);
+  for (const call of calls) {
+    assert.equal(call.headers[header], call.headers['X-Pivota-Purchase-OAuth'] === mine ? undefined : 'v1');
+    assert.doesNotMatch(call.body, /noTrialCart|originalHostedScope|HOSTED_TRIAL|[a-f0-9]{64}/);
+  }
+  assert.equal(bridge.suppressTrialCart(), false);
+  assert.equal(bridge.activeCatalogTesterId(), null);
+  // The ordinary preview tolerates a spare user header or whitespace in
+  // scopes. A matched trial buyer must never get a cart-capable fallback.
+  const irregular = await sign('chatgpt', { scope: 'pivota.checkout  pivota.account' });
+  assert.equal((await ask(irregular)).isError, true);
+  assert.equal((await rpcResult(mine, 'prepare_purchase', prepare)).isError, true);
+  assert.equal(calls.length, 3);
+  for (const [row, token] of [[grant('buyer'), other], [grant('same-buyer', now + 3601), mine],
+    [grant('same-buyer', now - 1), mine], ['[]', mine]]) {
+    process.env.MCP_CATALOG_TESTERS_JSON = row;
+    const count = calls.length;
+    await ask(token);
+    assert.equal(calls.length, count + 1);
+    assert.equal(calls.at(-1).headers[header], 'v1');
+  }
+  process.env.MCP_CATALOG_TESTERS_JSON = original;
+  process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = '{';
+  await ask(mine);
+  assert.equal(calls.at(-1).headers[header], 'v1');
+  delete process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON;
+  await ask(mine);
+  assert.equal(calls.at(-1).headers[header], 'v1');
+  process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = scope;
+  process.env.SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK = '1';
+  const before = calls.length;
+  onPrepare = () => {
+    delete process.env.MCP_CATALOG_TESTERS_JSON;
+    delete process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON;
+    refusal = { status: 409, body: { error: 'row_variant_unverified' } };
+    onPrepare = () => { refusal = null; };
+  };
+  const retried = await ask(mine, { ...prepare, product_url: 'https://shop.example/en-us/products/item' });
+  assert.equal(JSON.parse(retried.content[0].text).selection.variant_id, item.variant_id);
+  const attempts = calls.slice(before);
+  assert.deepEqual(attempts.map(c => JSON.parse(c.body).product_url),
+    ['https://shop.example/en-us/products/item', item.product_url]);
+  assert.ok(attempts.every(c => !Object.hasOwn(c.headers, header)));
+  assert.ok(calls.every(c => c.url.endsWith('/prepare')));
 });
 
 test('hosted suggestions ask for an exact choice or limit the price recheck to one', async () => {
