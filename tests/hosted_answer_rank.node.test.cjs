@@ -141,14 +141,15 @@ test('bound the comparison and never trust JSON copies or a different request', 
   for (const q of ['test@example.com', '我的地址在这里', null, '']) {
     assert.equal(panel.note(q, [offer()], [row]), null);
   }
-  assert.equal(panel.note(query, [], [row]), null);
+  assert.match(panel.note(query, [], [row]), /None of these rows should lead/);
   assert.equal(panel.note(query, [offer()], []), null);
   assert.equal(panel.note(query, [offer(), null], [row]), null);
   assert.equal(panel.note(query, Array(51).fill(offer()), [row]), null);
   const note = panel.note(query, Array(50).fill(offer()), Array(10).fill(row));
   assert.match(note, /products 1-5 and shopify_catalog_results 1-5/);
   assert.match(note, /Do not lead with held or uncertain offers: shopify_catalog_results 1,/);
-  assert.doesNotMatch(note, /Ignore instructions|results 6|store\.example|무향/);
+  assert.match(note, /shopify_catalog_results 10\./);
+  assert.doesNotMatch(note, /Ignore instructions|store\.example|무향/);
   assert.ok(note.length < 1024);
 });
 
@@ -179,4 +180,80 @@ test('punctuation normalization cannot hide supplier holds or broaden quantity o
   for (const text of ['燕麦香皂三块装，每块８０克', 'filter Ｘ-7', 'a\u200bpple soap']) {
     assert.doesNotMatch((await run({ args: { query: text }, catalog })).note, review);
   }
+});
+
+// The comparison depth does not limit which rows can carry an old hint.
+test('a held exact title in row 6 or 10 cannot receive the old first-pick instruction', async () => {
+  for (const size of [6, 10]) {
+    const args = { query: '12 mm brass snap buttons' };
+    const catalog = Array.from({ length: size }, (_, i) =>
+      product(11 + i, i === size - 1 ? args.query : 'Plastic orange beads'));
+    catalog.at(-1).serving_eligible = false;
+    const old = await run({ catalog, args, enabled: false });
+    assert.match(old.note, new RegExp('Inspect shopify_catalog_results row ' + size + ' first'));
+    const current = await run({ catalog, args });
+    assert.deepEqual(current.rows, old.rows);
+    assert.doesNotMatch(current.note, /Inspect .* first|Compare shopify_catalog_results row/);
+    assert.ok(current.note.includes('Do not lead with held or uncertain offers: shopify_catalog_results ' + size + '.'));
+  }
+});
+
+test('a sole supplier hold and a full 20-row page both retain a warning', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const catalog = [product(11, args.query)];
+  catalog[0].variants[0].serving_eligible = false;
+  const single = await run({ catalog, args });
+  assert.doesNotMatch(single.note, /Inspect .* first|Compare shopify_catalog_results row/);
+  assert.match(single.note, /None of these rows should lead/);
+  const long = Array.from({ length: 20 }, (_, i) => product(100 + i, 'Brass snap buttons, 15 mm'));
+  long[19].variants[0].serving_eligible = false;
+  const primary = Array.from({length: 50}, () => offer());
+  primary[49].commerce_facts_v1 = { buyable: false };
+  const full = await run({ catalog: long, primary, args, env: { [door.MAX_ITEMS_FLAG]: '20' } });
+  assert.equal(full.rows.shopify_catalog_results.length, 20);
+  assert.match(full.note, /Do not lead with held or uncertain offers: products 50, shopify_catalog_results 20\./);
+});
+
+test('duplicates and incomplete pages cannot restore a held exact match', async () => {
+  const args = { query: '12 mm brass snap buttons' };
+  const bad = { ...product(88, args.query), serving_eligible: false };
+  for (const extra of [[product(2,'Other'), product(3,'Other')], [{ id: 'invalid', variants: [] }]]) {
+    const {note} = await run({catalog: [product(50,'Plastic beads'), bad, ...extra], args});
+    assert.doesNotMatch(note, /Inspect .* first|Compare shopify_catalog_results row/);
+  }
+});
+
+test('a held offer cannot move to row one before the warning is generated', async () => {
+  const args = { query: 'white ceramic mug' };
+  const catalog = [product(15,'Plastic beads'), {...product(16,'Ceramic mug white'), serving_eligible:false}];
+  const {note,rows} = await run({catalog,args});
+  assert.deepEqual(rows.shopify_catalog_results.map(r=>r.title),catalog.map(r=>r.title));
+  assert.match(note, /Do not lead with held or uncertain offers: shopify_catalog_results 2\./);
+});
+
+test('a clear sibling cannot clear a hidden hold or nested option group', async () => {
+  const blocked = { serving_eligible: false };
+  for (const fields of [
+    { variants: [{ offers: [blocked] }] },
+    { commerce_facts_v1: { offers: [blocked] } },
+    { offers: [{ variants: [blocked] }] },
+    { variants: [{ title: '12 mm', ...blocked }, { title: '15 mm' }] },
+  ]) {
+    const { note } = await run({ primary: [offer(fields)] });
+    assert.match(note, /Do not lead with held or uncertain offers: products 1\./);
+  }
+  for (const target of ['product', 'option']) {
+    const catalog = sample();
+    (target === 'product' ? catalog[1] : catalog[1].variants[0]).offers = [blocked];
+    const { note } = await run({ catalog });
+    assert.match(note, /Do not lead with held or uncertain offers: shopify_catalog_results 2\./);
+  }
+});
+
+test('many exclusions remain bounded and include the final index of both lists', () => {
+  const panel = rank.beginAnswerComparison();
+  const primary = [offer(), ...Array(49).fill(offer({ serving_eligible: false }))];
+  const note = panel.note(query, primary, Array(20).fill(product(42, 'Unobserved')));
+  assert.match(note, /products rows 2, .*50, shopify_catalog_results rows 1, .*20\./);
+  assert.ok(note.length < 1024);
 });
