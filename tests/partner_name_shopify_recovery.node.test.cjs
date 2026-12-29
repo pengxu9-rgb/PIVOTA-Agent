@@ -46,7 +46,7 @@ async function run(options = {}) {
     },
   });
   const serve = createGlobalCatalogServe({
-    env, search: request => client.search(request), deadlineMs: options.deadline,
+    env, search: request => client.search(request), deadlineMs: options.deadline, log: options.log,
     queryWithheld: () => !!state.withheld,
     sharedBudget: {
       async reserve() { calls.quota++; await options.reserve?.(state); return options.quota !== false; },
@@ -57,7 +57,7 @@ async function run(options = {}) {
   const inner = { tools: [], async callTool() { calls.primary++; return { status: 'success', products: [] }; } };
   const mount = { env, isSynthetic: () => !!ctx.synthetic, invokeContext: () => ctx };
   const wrapped = partnerNameSearchSurface(inner, {
-    ...mount,
+    ...mount, log: options.log,
     nameRecovery: {
       serve, dialect: options.dialect ?? 'mcp', queryWithheld: () => !!state.withheld,
       async queryWithBudget(_sql, [domains]) {
@@ -451,13 +451,43 @@ test('direct privacy refusal precedes the primary SQL, policy and supplier budge
     'booking holder', 'ticket holder', 'reservation holder', 'passenger details', 'name for pickup',
     'person picking up', 'name on order', 'ticket issued to']
     .map(label => ({ query: 'socks, ' + label + ': zed example' }));
-  for (const input of [...contacts, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
+  const instructions = [
+    'booking holder is zed example', 'ticket holder is zed example', 'reservation holder is zed example',
+    'booking holder - zed example', 'ticket holder=zed example', 'ticket holder, zed example',
+    'this ticket belongs to zed example', 'hotel booked in the name of zed example',
+    'order placed in the name of zed example', 'order holder: zed example', 'booked for zed example',
+    'name on the order: zed example', 'recipient of goods: zed example', 'travelling under the name zed example',
+    'boarding pass in the name of zed example', 'ticket in the name of zed example', 'pick up by zed example',
+    'to be picked up by zed example', 'pick-up by zed example', 'collecting on behalf of zed example',
+    'signed for by zed example', 'delivery accepted by zed example', 'delivered by zed example',
+    'addressed to zed example', 'guest of record: zed example', 'child passenger: zed example', '乘客姓名：zed example',
+    '预订人：zed example', '取件人：zed example', '予約者名：zed example', '搭乗者氏名：zed example', '受取人：zed example',
+    '예약자명: zed example', '탑승자명: zed example', '수령인: zed example',
+  ].map(field => ({ query: 'socks, ' + field }));
+  const logs = [];
+  const log = { info(...args) { logs.push(args); }, warn(...args) { logs.push(args); } };
+  for (const input of [...contacts, ...instructions, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
     { query: 'マット 山田太郎' }, { query: '매트 김민수' }, { query: 'suitcase UA1234' },
     { query: 'suitcase PNR K5GP1T' }, { query: 'case buyer@example.com' },
     { query: 'socks +1 212 555 1234' }, { pickup: 'JFK_T4' }, { passenger_count: 1 }]) {
-    const { calls, page } = await run({ input });
+    const { calls, page } = await run({ input, log });
     assert.equal(calls.db + calls.policy + calls.primary + calls.quota + calls.sent.length, 0);
     assert.deepEqual(page.products, []);
+    assert.doesNotMatch(JSON.stringify(page), /zed example/i);
+  }
+  assert.deepEqual(logs, []);
+});
+
+test('ordinary product titles with a role or holder still reach authorized recovery', async () => {
+  for (const query of [
+    'cotton socks', 'credit card holder', 'ticket holder', 'boarding pass holder', 'leather ticket holder',
+    'custom name necklace', 'passenger side mirror', 'pickup truck floor mats', 'name tag holder',
+    'business card holder',
+  ]) {
+    const { calls } = await run({ input: { query } });
+    assert.equal(calls.quota, 1, query);
+    assert.equal(calls.sent.length, 1, query);
+    assert.equal(calls.sent[0].query, query);
   }
 });
 

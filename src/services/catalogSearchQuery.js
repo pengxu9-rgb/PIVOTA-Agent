@@ -150,6 +150,35 @@ function markedPersonalField(text) {
   return false;
 }
 
+// A bare "ticket holder" or "boarding pass holder" can be merchandise.
+// Look for an assigned role, a value in another clause or a named action,
+// including descriptions where the person appears before the role.
+const HOLDER = /(?:booking|reservation|ticket|boarding ?pass|order|voucher|pass|account) ?holders?/.source;
+const ASSIGNED_HOLDER = new RegExp('\\b(?:' + HOLDER + ' (?:is|are|was|will be|named?|details|contact|of record)' +
+  '|(?:is|as|was|will be) (?:the |our |my )?' + HOLDER + ')\\b', 'iu');
+const HOLDER_FIELD = new RegExp('(?:\\b' + HOLDER + '\\s*[,;|/]|[,;|]\\s*' + HOLDER + '\\s+\\p{L})', 'iu');
+const BOOKING_ITEM = /(?:(?:ticket|booking|reservation|flight|room|seat|order|parcel|package|shipment|voucher|account)s?|pass(?:es)?|delivery)/.source;
+const ASSIGNED_ITEM = new RegExp('\\b' + BOOKING_ITEM + '(?: [^ ]+){0,3} ' +
+  '(?:held by|made out to|issued to|assigned to|registered to|reserved for|booked for)\\b', 'iu');
+
+function contactClause(text, words) {
+  const clause = words.replace(/([a-z])([A-Z])/gu, '$1 $2');
+  if (ASSIGNED_HOLDER.test(clause) || HOLDER_FIELD.test(text.replace(/[_-]/gu, ' ')) ||
+      ASSIGNED_ITEM.test(clause) || /\b(?:in|under) (?:the |my |our )?name\b|\b(?:on behalf of|in care of|belongs? to)\b/iu.test(clause)) return true;
+  // A handover or signature can identify a person even without a booking.
+  return /\b(?:pick(?:ed|ing)? ?up|collect(?:ed|ing|ion)?|receiv(?:e|ed|ing)|sign(?:ed|ing)?(?: for)?|accept(?:ed|ing)?|deliver(?:ed|ing|y)?|hand(?:ed|ing)? over|drop(?:ped|ping)? off|claim(?:ed|ing)?|dispatch(?:ed|ing)?) by\b/iu.test(clause) ||
+    /\b(?:will|can|shall|is to|authorized to) (?:pick ?up|collect|sign for|receive|accept delivery)\b/iu.test(clause);
+}
+
+// Match role + person labels, including split and full-width forms.
+// A bare reservation or pickup word can describe the product itself.
+function localizedContact(text, compact) {
+  return /(?:[预預][订訂定约約]|[订訂购購][票座]|[领領]取|取[件货貨票]|提[货貨]|[签簽]收|代收|登[机機]|乘[车車机機]|入住)[人者]|(?:乘客|旅客|乘[员員])(?:姓?名|信息|[资資]料)/u.test(compact) ||
+    /(?:予約|搭乗|乗車|宿泊|引き?取り?|受領|申し?込み?)[者人主]|(?:予約|航空券|チケット|搭乗券)(?:の)?名義/u.test(compact) ||
+    /(?:예약|예매|탑승|승차|투숙|인수|픽업|신청|구매|결제)[인자]|(?:예약|예매|탑승객?|승객|투숙객|항공권|픽업|수령|배송)(?:성명|이름|성함|명의|고객명)/u.test(compact) ||
+    /(?:乘客|旅客|乗客|승객|투숙객)\s*[:=#]/u.test(text);
+}
+
 function bookingIdentity(text, words, compact) {
   return markedPersonalField(text) || CONTACT_PARTY.test(compact) ||
     /(?:contact|name)(?:printed|shown|listed|registered|associated|linked)?(?:on|for|of|in|with)(?:the|my|our)?(?:airline|flight|train|hotel|travel)?(?:reservation|booking|ticket|boardingpass|transfer|ride|passenger|delivery|pickup|collection|order|invoice|receipt)/iu.test(compact) ||
@@ -271,7 +300,8 @@ function hasContactIdentity(raw) {
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (bookingIdentity(text, words, compact) || CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
+  if (contactClause(text, words) || localizedContact(text, compact) || bookingIdentity(text, words, compact) ||
+      CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person|number|phone|email)|nameon(?:the)?card/iu.test(compact)) return true;
   // Delivery notes are free text. Withhold the whole request without
   // attempting to infer a person's name or forwarding part of a note.
