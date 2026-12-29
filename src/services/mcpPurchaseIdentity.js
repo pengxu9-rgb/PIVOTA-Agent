@@ -200,6 +200,10 @@ function urlPilotMode() {
   return credentials.getStore()?.urlMode;
 }
 
+function suppressTrialCart() {
+  return credentials.getStore()?.noTrialCart === true;
+}
+
 function withPurchaseIdentity(context, run, env = process.env) {
   const { req, outcome, session } = context;
   // The Shopify supplement and federation have independent lists. Both need
@@ -253,7 +257,12 @@ function withPurchaseIdentity(context, run, env = process.env) {
   // Bind a stateless call to the verified grant, never a caller's session header.
   const sid = createHash('sha256').update(JSON.stringify([c.iss, c.client_id, c.sub, c.jti])).digest('hex');
   const headers = { 'X-API-Key': key, 'X-Pivota-Purchase-OAuth': token };
-  return credentials.run({ headers, historyGranted, urlMode },
+  // Keep this opt-out for every attempt in this tool call, even after a
+  // withdrawal. Never attach the trial to the session or share search access.
+  const noTrialCart = name === 'prepare_purchase' && !urlMode && args?.market_country === 'US' && args.quantity === 1 &&
+    c.client_id === legacyClientId(env) && env.SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS === agent &&
+    context.originalHostedScope?.(env, Date.now()) === true && catalogIdentity(context, env).testerActive?.() === true;
+  return credentials.run({ headers, historyGranted, urlMode, noTrialCart },
     () => run({ ...pilotSession, agent_id: agent, acp_session_id: sid, hosted_purchase: true }));
 }
 
@@ -400,4 +409,4 @@ function purchaseClientTools(out, context, env = process.env) {
   return { ...out, body: { ...out.body, result: { ...result, tools } } };
 }
 
-module.exports = { pilotChannel, urlPilotMode, catalogAgentId, activeCatalogTesterId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };
+module.exports = { pilotChannel, urlPilotMode, suppressTrialCart, catalogAgentId, activeCatalogTesterId, testersOnly, hostedSearchScope, withPurchaseIdentity, purchaseHeaders, recentOrdersAllowed, purchaseToolsForSession, purchaseClientTools, hostedPreviewResult };

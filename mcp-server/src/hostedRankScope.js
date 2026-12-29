@@ -1,5 +1,5 @@
-// A private approval narrows ranking only. The caller must also verify the
-// authenticated, active search tester at entry and again on the response.
+// The private window grants no access. Callers must separately verify the
+// authenticated search tester. Ranking must recheck at response time.
 import { createHash } from "node:crypto";
 
 function singleton(raw) {
@@ -19,7 +19,7 @@ function singleton(raw) {
 }
 
 function approval(env, nowMs) {
-  if (env.SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK !== "1" || !Number.isFinite(nowMs)) return null;
+  if (!Number.isFinite(nowMs)) return null;
   const scope = singleton(env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON);
   if (!scope) return null;
   const [digest, issued, expires] = scope;
@@ -32,9 +32,18 @@ function approval(env, nowMs) {
   return expected === digest ? digest : null;
 }
 
+// A preview can decline the optional cart even when ranking is disabled.
+export function originalHostedScope(env, nowMs) {
+  return approval(env, nowMs) !== null;
+}
+
 // Keep only a request-local predicate. Swapping both settings to another
 // valid pair during the request must not authorize the in-flight result.
 export function beginHostedRank(envOf, now) {
-  const original = approval(envOf(), now());
-  return original ? () => approval(envOf(), now()) === original : null;
+  const current = () => {
+    const env = envOf();
+    return env.SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK === "1" ? approval(env, now()) : null;
+  };
+  const original = current();
+  return original ? () => current() === original : null;
 }

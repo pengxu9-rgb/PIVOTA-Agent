@@ -32776,6 +32776,7 @@ function buildAgentPurchaseCreateClient(log, deps = {}) {
     authHeaders: purchaseAuthHeaders,
     isolatedPilot: urlPilotDispatch.isolatedPilot,
     urlPilotMode: mcpPurchaseIdentity.urlPilotMode,
+    suppressTrialCart: mcpPurchaseIdentity.suppressTrialCart,
     // The gateway's purchase identity on EVERY purchase POST (create and prepare); built on its first ask.
     gatewayIdentity: { getToken: () => getStartPurchaseGatewayIdentity().getToken() },
     logger: log,
@@ -36470,8 +36471,10 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
             const sessionContext = mcpOAuthOutcome.mode === 'oauth'
               ? buildOAuthCommerceCtx(req, mcpOAuthOutcome)
               : partnerSession || await deriveStrictCommerceCtxAsync(req);
+            const originalHostedScope = req.body?.params?.name === 'prepare_purchase' && process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON
+              ? (await import('../mcp-server/src/hostedRankScope.js')).originalHostedScope : undefined;
             const dispatch = () => mcpPurchaseIdentity.withPurchaseIdentity(
-              { req, outcome: mcpOAuthOutcome, door, session: sessionContext, profile },
+              { req, outcome: mcpOAuthOutcome, door, session: sessionContext, profile, originalHostedScope },
               verified => adapter.handleJsonRpc(withMcpToolCallObserver({
                 headers: req.headers || {},
                 body: req.body,
