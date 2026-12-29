@@ -188,6 +188,14 @@ function verifiedPrice(body, variantId) {
     ? variants.filter((v) => String(v?.id || '') === variantId || String(v?.admin_graphql_api_id || '') === variantId)
     : variants;
   if (variantId && matching.length !== 1) return null;
+  for (const v of matching) {
+    if (v?.id != null && v?.admin_graphql_api_id != null) {
+      if (String(v.admin_graphql_api_id) !== `gid://shopify/ProductVariant/${String(v.id)}`) return null;
+    }
+    if (variantId && !String(variantId).startsWith('gid://') && v?.id != null && String(v.id) !== String(variantId)) {
+      return null;
+    }
+  }
   const prices = matching.map((v) => {
     const raw = String(v?.price ?? '');
     const currency = String(v?.price_currency || '').trim().toUpperCase();
@@ -463,15 +471,21 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         if (fetched.cacheHit) cacheHits += 1;
         if (fetched.gone) goneIndexes.add(index);
         let price = fetched.body && verifiedPrice(fetched.body, target.variant);
+        const product = fetched.body?.product;
+        const expectedHandle = handleOf(target.url);
+        if (price && product?.handle != null && String(product.handle).trim() && expectedHandle) {
+          if (String(product.handle).trim().toLowerCase() !== expectedHandle) {
+            price = null;
+          }
+        }
         // A recall check must prove exactly the requested SKU, even if every
         // variant costs the same. Reject conflicting IDs before cache writes.
         let selected;
         if (price && recallLive) {
-          const product = fetched.body.product;
           selected = product.variants.find(v => String(v?.id) === target.variant);
           if (!target.variant || !selected ||
               (selected.admin_graphql_api_id != null && selected.admin_graphql_api_id !== `gid://shopify/ProductVariant/${target.variant}`) ||
-              (product.handle != null && product.handle !== handleOf(target.url))) price = null;
+              (product.handle != null && product.handle !== expectedHandle)) price = null;
         }
         if (!price || price.currency !== String(card.currency).toUpperCase()) {
           cards[index] = { ...card, price_source: card.price_source || 'catalog_offer' };
@@ -488,6 +502,12 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         liveSettled.add(index);
         if (fetched.cacheHit && !fetched.ownRead) cachedAnswerStamps.push(fetched.asOf);
         if (priceCache && !fetched.cacheHit) recordJsonAnswer(priceCache, target, fetched.body, options.market, fetched.asOf);
+        const matchedVariants = Array.isArray(product?.variants)
+          ? (target.variant
+              ? product.variants.filter((v) => String(v?.id || '') === target.variant || String(v?.admin_graphql_api_id || '') === target.variant)
+              : product.variants)
+          : [];
+        const provenOutOfStock = matchedVariants.length > 0 && matchedVariants.every((v) => v?.available === false);
         // Matching prices across variants are insufficient to establish the selected variant's stock.
         let live_read;
         if (recallLive && !fetched.cacheHit) {
@@ -502,6 +522,14 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
           ...card, price: price.amount, price_amount: price.amount,
           currency: price.currency, price_currency: price.currency,
           price_source: 'merchant_live', price_as_of: fetched.asOf,
+          ...(provenOutOfStock
+            ? {
+                in_stock: false,
+                availability: 'out_of_stock',
+                ...(typeof card.available === 'boolean' ? { available: false } : {}),
+                ...(Object.prototype.hasOwnProperty.call(card, 'inventory_quantity') ? { inventory_quantity: 0 } : {}),
+              }
+            : {}),
           ...(recallLive ? { live_read } : {}),
         };
       }

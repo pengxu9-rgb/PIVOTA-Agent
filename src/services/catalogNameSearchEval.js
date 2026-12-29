@@ -919,10 +919,21 @@ async function runCatalogNameSearchEval(options = {}) {
         ...(q.merchant_id ? { merchant_id: q.merchant_id } : {}),
       };
 
-      const res = await searchCatalogByName(input, { queryWithBudget: effectiveQueryWithBudget, env, now });
+      const evalEnv = { ...(env || {}), NAME_SEARCH_LIVE_PRICE_ENABLED: '0' };
+      const res = await searchCatalogByName(input, {
+        queryWithBudget: effectiveQueryWithBudget,
+        env: evalEnv,
+        overlayLivePrices: async (payload) => payload,
+        now,
+      });
       const products = Array.isArray(res.products) ? res.products.slice(0, topK) : [];
       const servedIds = products.map((p) => p.product_id);
-      const degraded = res.success === false || res.empty_reason === 'upstream_degraded';
+      const degraded =
+        res.success === false ||
+        res.empty_reason === 'upstream_degraded' ||
+        res.metadata?.primary_recall_degraded === true ||
+        res.metadata?.partial === true ||
+        Boolean(res.metadata?.degraded_reason);
       if (liveDb) latencies.push(Number(res.metadata?.name_search?.latency_ms || 0));
 
       const relevantSet = new Set(Array.isArray(q.relevant_ids) ? q.relevant_ids : []);

@@ -3909,14 +3909,25 @@ function buyerOfferScopeCacheKeyPart(request) {
 }
 
 function buildDiscoveryContextCacheKey(request) {
+  const explicitBuyerMarket = String(request?.buyer_market || '').trim().toUpperCase();
+  const directReadOn = isDiscoveryFeedDirectReadEnabled();
+  const categories = uniqStrings(request?.scope?.categories, 4).map((value) => normalizeCacheText(value));
   return JSON.stringify({
     ...buyerOfferScopeCacheKeyPart(request),
+    ...(explicitBuyerMarket
+      ? {
+          buyer_market: explicitBuyerMarket,
+          serving_currency: resolveServingCurrency(explicitBuyerMarket) || null,
+        }
+      : {}),
+    ...(directReadOn ? { direct_read: true } : {}),
     surface: request?.surface || 'unknown',
     sort: request?.sort || 'popular',
     locale: String(request?.context?.locale || '').trim(),
     auth_state: String(request?.context?.auth_state || '').trim(),
     scope: {
       brand_names: uniqStrings(request?.scope?.brand_names, 4).map((value) => normalizeCacheText(value)),
+      ...(categories.length > 0 ? { categories } : {}),
     },
     query: {
       text: normalizeCacheText(request?.query?.text),
@@ -13727,8 +13738,21 @@ function getBuyerMarketPoolMaxStaleMs() {
 // market x query text x limit -> { products, recallSummary, storedAt, ttlMs }. Bounded; oldest evicted.
 // Paging within a market reads this: page 2 of SG is the same pool, not four more hops.
 const buyerMarketPoolCache = new Map();
-function buyerMarketPoolCacheKey({ market, queryText }) {
-  return JSON.stringify({ market, q: String(queryText || '').trim().toLowerCase() });
+function buyerMarketPoolCacheKey({ market, queryText, servingCurrency = null, brandNames = null, categories = null, directRead = false }) {
+  const brands = Array.isArray(brandNames)
+    ? uniqStrings(brandNames, 8).map((v) => normalizeCacheText(v)).filter(Boolean)
+    : [];
+  const cats = Array.isArray(categories)
+    ? uniqStrings(categories, 8).map((v) => normalizeCacheText(v)).filter(Boolean)
+    : [];
+  return JSON.stringify({
+    market,
+    q: String(queryText || '').trim().toLowerCase(),
+    ...(servingCurrency ? { currency: String(servingCurrency).trim().toUpperCase() } : {}),
+    ...(brands.length > 0 ? { brands } : {}),
+    ...(cats.length > 0 ? { categories: cats } : {}),
+    ...(directRead ? { direct_read: true } : {}),
+  });
 }
 // An entry past its TTL is still returned, marked stale: the page is served from it while a fresh
 // round runs in the background (one per key at a time; `buyerMarketRoundsInFlight`).
@@ -13948,7 +13972,15 @@ async function fetchBuyerMarketSearchRows({
 } = {}) {
   const queryText = String(request?.query?.text || '').trim();
   const safeLimit = BUYER_MARKET_HOP_LIMIT;
-  const cacheKey = buyerMarketPoolCacheKey({ market, queryText });
+  const directReadOn = isDiscoveryFeedDirectReadEnabled();
+  const cacheKey = buyerMarketPoolCacheKey({
+    market,
+    queryText,
+    servingCurrency: directReadOn ? servingCurrency : null,
+    brandNames: request?.scope?.brand_names,
+    categories: request?.scope?.categories,
+    directRead: directReadOn,
+  });
   // `refresh`: the warm's retry of a PARTIAL pool. A fresh entry is not an answer then; a round runs
   // (or the one in flight is joined) and the page-shaped return below reports it.
   const cached = readBuyerMarketPoolCache(cacheKey, now());
@@ -13975,7 +14007,7 @@ async function fetchBuyerMarketSearchRows({
     };
   };
   if (cached && !cached.stale && !refresh) return cacheAnswer(cached);
-  if (isDiscoveryFeedDirectReadEnabled()) {
+  if (directReadOn) {
     const queries = (queryText ? [queryText] : getDiscoveryColdStartQueries()).slice(0, BUYER_MARKET_FALLBACK_MAX_QUERIES);
     const directResult = await directReadFn({
       request,

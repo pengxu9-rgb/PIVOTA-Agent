@@ -27,6 +27,9 @@ const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedS
 const { resolveServingCurrency } = require('./buyerMarket');
 const { servedMarkets } = require('./servedMarkets');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
+const { isTestMerchantId, TEST_STORE_DOMAIN_PREFIXES } = require('./testMerchantPolicy');
+const { PRICE_READ_AT } = require('./searchOldPrice');
+const { isoOrNull } = require('./listPriceTiers');
 
 const DIRECT_READ_ENABLED_FLAG = 'DISCOVERY_FEED_DIRECT_READ_ENABLED';
 const SKIP_SERVING_INDEX_FLAG = 'DISCOVERY_FEED_SKIP_SERVING_INDEX';
@@ -183,7 +186,21 @@ function isUnavailableBlocker(obj) {
   return false;
 }
 
+function isAllowedSeedTool(rawTool) {
+  if (rawTool === undefined || rawTool === null) return true;
+  const t = String(rawTool).trim().toLowerCase();
+  return t === '' || t === '*' || t === 'discovery_feed' || t === 'creator_agents' || t === 'shopping_agent';
+}
+
+function hasDemoDomainPrefix(rawHostOrUrl) {
+  const s = String(rawHostOrUrl ?? '').trim().toLowerCase();
+  if (!s) return false;
+  const stripped = s.replace(/^https?:\/\//, '').split('/')[0].replace(/^www\./, '');
+  return TEST_STORE_DOMAIN_PREFIXES.some((prefix) => stripped.startsWith(String(prefix).toLowerCase()));
+}
+
 function isSeedSuppressed(row, seedData, snapshot) {
+  if (!isAllowedSeedTool(row?.tool ?? seedData?.tool ?? snapshot?.tool)) return true;
   if (row?.status !== undefined && row?.status !== null) {
     const status = String(row.status).trim().toLowerCase();
     if (status && status !== 'active') return true;
@@ -273,7 +290,7 @@ function classifyDbFailureReason(err) {
   return 'query_error';
 }
 
-function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, categoryScope, candidateLimit, env }) {
+function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, categoryScope, candidateLimit, includePriceCheckedAt = true, env }) {
   const params = [];
   const bind = (value) => {
     params.push(value);
@@ -290,6 +307,20 @@ function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, cat
     'p.suppressed_at IS NULL',
     "coalesce(p.sync_status, 'live') = 'live'",
     activeCatalogProductSourceWhere('p', 'm'),
+    `NOT EXISTS (
+      SELECT 1 FROM external_product_seeds eps_att
+      WHERE (eps_att.attached_product_key = p.product_key OR eps_att.external_product_id = p.source_product_id)
+        AND (
+          lower(coalesce(eps_att.seed_data#>>'{source_unavailable_v1,status}', '')) = 'source_unavailable'
+          OR coalesce(eps_att.seed_data#>>'{source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+          OR lower(coalesce(eps_att.seed_data#>>'{transaction_readiness_blocker_v1,status}', '')) = 'source_unavailable'
+          OR coalesce(eps_att.seed_data#>>'{transaction_readiness_blocker_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+          OR lower(coalesce(eps_att.seed_data#>>'{snapshot,source_unavailable_v1,status}', '')) = 'source_unavailable'
+          OR coalesce(eps_att.seed_data#>>'{snapshot,source_unavailable_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+          OR lower(coalesce(eps_att.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,status}', '')) = 'source_unavailable'
+          OR coalesce(eps_att.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,contract_version}', '') = 'external_seed.source_unavailable.v1'
+        )
+    )`,
     `(
       COALESCE(p.platform, '') <> 'external_seed'
       OR (p.recall_market IS NULL OR upper(p.recall_market) = ANY(${marketsBind}::text[]))
@@ -335,6 +366,8 @@ function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, cat
   const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
   const urlHasVariantSql = "coalesce(p.canonical_url, '') ~ '[?&]variant='";
   const urlHasConflictSql = "(coalesce(p.canonical_url, '') ~ '[?&]selling_plan=' OR coalesce(p.canonical_url, '') ~ '[?&]variant=([&#]|$)' OR coalesce(p.canonical_url, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')";
+  const offerOuterPriceCheckedSql = includePriceCheckedAt ? '\n      offer.price_checked_at,' : '';
+  const offerInnerPriceCheckedSql = includePriceCheckedAt ? '\n             o.price_checked_at,' : '';
   const sql = `
     SELECT
       COALESCE(m.merchant_id, p.merchant_id) AS merchant_id,
@@ -363,7 +396,7 @@ function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, cat
       COALESCE(offer.merchant_effective_price, offer.list_price) AS price,
       offer.availability,
       offer.inventory_quantity,
-      offer.availability_tier,
+      offer.availability_tier,${offerOuterPriceCheckedSql}
       'catalog_products'::text AS source_table
     FROM catalog_products p
     INNER JOIN index_pipeline_state ips
@@ -372,11 +405,12 @@ function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, cat
     LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id
     CROSS JOIN LATERAL (
       SELECT s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
-             o.inventory_quantity, ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier
+             o.inventory_quantity,${offerInnerPriceCheckedSql} ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier
       FROM catalog_offers o
       LEFT JOIN catalog_skus s
         ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
+        AND o.merchant_id = p.merchant_id
         AND (s.sku_key IS NULL OR s.suppressed_at IS NULL)
         AND NOT ${urlHasConflictSql}
         AND (NOT (${urlHasVariantSql}) OR (${normSkuVariantSql} <> '' AND ${normSkuVariantSql} = ${pinnedUrlVariantSql}))
@@ -400,7 +434,7 @@ function buildCatalogDirectQuery({ querySpec, markets, currency, brandScope, cat
   return { sql, params };
 }
 
-function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categoryScope, candidateLimit }) {
+function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categoryScope, candidateLimit, includeAttachedVariantId = true, includeTool = true }) {
   const params = [];
   const bind = (value) => {
     params.push(value);
@@ -411,12 +445,22 @@ function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categ
   const rawPrice =
     "coalesce(nullif(trim(eps.price_amount::text), ''), nullif(trim(eps.seed_data->>'price_amount'), ''), nullif(trim(eps.seed_data#>>'{snapshot,price_amount}'), ''), '')";
   const numericPrice = `(CASE WHEN ${rawPrice} ~ '^[ ]*[0-9]+([.][0-9]+)?[ ]*$' THEN (${rawPrice})::numeric END)`;
+  const seedMerchantIdSql =
+    "coalesce(nullif(trim(eps.seed_data->>'merchant_id'), ''), nullif(trim(eps.seed_data->>'catalog_merchant_id'), ''), nullif(trim(eps.seed_data#>>'{snapshot,merchant_id}'), ''))";
 
   const whereClauses = [
     "eps.status = 'active'",
     `upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])`,
     `${seedCurrencySql('eps')} = ${currencyBind}`,
     `${numericPrice} > 0`,
+    ...(includeTool
+      ? ["(eps.tool IS NULL OR trim(eps.tool) = '' OR trim(eps.tool) = '*' OR lower(trim(eps.tool)) IN ('discovery_feed', 'creator_agents', 'shopping_agent'))"]
+      : []),
+    `(${seedMerchantIdSql} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM catalog_merchants cm_seed
+      WHERE cm_seed.merchant_id = ${seedMerchantIdSql}
+        AND lower(trim(coalesce(cm_seed.status, ''))) NOT IN ('active', 'observed')
+    ))`,
     "coalesce(lower(eps.seed_data#>>'{suppression_flags,exclude_from_recall}'), 'false') <> 'true'",
     "coalesce(lower(eps.seed_data#>>'{derived,recall,suppression_flags,exclude_from_recall}'), 'false') <> 'true'",
     "lower(coalesce(eps.seed_data#>>'{source_unavailable_v1,status}', '')) <> 'source_unavailable'",
@@ -432,13 +476,11 @@ function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categ
       OR NOT EXISTS (
         SELECT 1 FROM catalog_products cp_link
         WHERE cp_link.product_key = eps.attached_product_key
-          AND cp_link.suppressed_at IS NULL
       )
     )`,
     `NOT EXISTS (
       SELECT 1 FROM catalog_products cp_src
       WHERE cp_src.source_product_id = eps.external_product_id
-        AND cp_src.suppressed_at IS NULL
     )`,
   ];
 
@@ -457,6 +499,8 @@ function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categ
     whereClauses.push(`(${categoryClauses.join(' OR ')})`);
   }
 
+  const attachedVariantSelectSql = includeAttachedVariantId ? '\n      eps.attached_variant_id,' : '';
+  const toolSelectSql = includeTool ? '\n      eps.tool,' : '';
   const limitBind = bind(candidateLimit);
   const sql = `
     SELECT
@@ -470,9 +514,10 @@ function buildSeedsDirectQuery({ querySpec, markets, currency, brandScope, categ
       eps.price_amount,
       eps.price_currency,
       eps.availability,
-      eps.attached_product_key,
+      eps.attached_product_key,${attachedVariantSelectSql}${toolSelectSql}
       eps.status,
       eps.seed_data,
+      eps.seed_data->'snapshot'->>'extracted_at' AS extracted_at,
       ${numericPrice} AS price,
       ${seedCurrencySql('eps')} AS currency,
       'external_product_seeds'::text AS source_table
@@ -535,18 +580,22 @@ function parseDirectUrlVariant(rawUrl, restateIds = []) {
   return { variantId: uniq[0], conflict: false };
 }
 
-function directVariantEntryTokens(v, restateIds = []) {
-  if (!isObject(v)) return [];
-  const out = new Set();
-  for (const cand of [v.variant_id, v.id, v.shopify_variant_id, v.source_variant_id, v.sku_id, v.sku]) {
+function extractDirectVariantIdentity(v, restateIds = []) {
+  if (!isObject(v)) return { token: null, conflict: false };
+  const tokens = new Set();
+  for (const cand of [v.variant_id, v.id, v.shopify_variant_id, v.source_variant_id, v.admin_graphql_api_id]) {
+    if (cand === null || cand === undefined || (typeof cand === 'string' && !cand.trim())) continue;
     const tok = canonicalDirectVariantToken(cand, restateIds);
-    if (tok) out.add(tok);
+    if (!tok) return { token: null, conflict: true };
+    tokens.add(tok);
   }
-  if (typeof v.url === 'string' && v.url.includes('variant=')) {
+  if (typeof v.url === 'string' && v.url.trim()) {
     const parsed = parseDirectUrlVariant(v.url, restateIds);
-    if (!parsed.conflict && parsed.variantId) out.add(parsed.variantId);
+    if (parsed.conflict) return { token: null, conflict: true };
+    if (parsed.variantId) tokens.add(parsed.variantId);
   }
-  return [...out];
+  if (tokens.size > 1) return { token: null, conflict: true };
+  return { token: tokens.size === 1 ? [...tokens][0] : null, conflict: false };
 }
 
 function resolveDirectVariantFacts({
@@ -578,6 +627,9 @@ function resolveDirectVariantFacts({
   let pinnedId = pins.size === 1 ? [...pins][0] : null;
 
   const cleanVariants = Array.isArray(variants) ? variants.filter(isObject) : [];
+  for (const v of cleanVariants) {
+    if (extractDirectVariantIdentity(v, restateIds).conflict) return null;
+  }
   if (!pinnedId && cleanVariants.length > 1 && typeof title === 'string' && title.trim()) {
     const suffixMatch = /\s+[-–—|]\s+([^-–—|]+)$/.exec(title.trim());
     if (suffixMatch) {
@@ -585,37 +637,63 @@ function resolveDirectVariantFacts({
       if (suffixFold && !/^default(?:\s+title)?$/.test(suffixFold)) {
         const titleMatches = cleanVariants.filter((v) => foldText(v.title || v.name || '') === suffixFold);
         if (titleMatches.length === 1) {
-          const toks = directVariantEntryTokens(titleMatches[0], restateIds);
-          if (toks.length > 0) pinnedId = toks[0];
+          const ident = extractDirectVariantIdentity(titleMatches[0], restateIds);
+          if (ident.token) pinnedId = ident.token;
         }
       }
     }
   }
 
   const readVariantMoneyAndStock = (v) => {
-    const cur = String(v.price_currency ?? v.currency ?? v.currency_code ?? servingCurrency ?? '').trim().toUpperCase();
-    if (!cur || cur !== servingCurrency) return null;
     let rawAmt = v.price_amount ?? v.price ?? v.amount;
-    if (isObject(rawAmt)) rawAmt = rawAmt.current ? rawAmt.current.amount : rawAmt.amount;
+    let rawCur = v.price_currency ?? v.currency ?? v.currency_code ?? v.currencyCode ?? null;
+    if (isObject(rawAmt)) {
+      if (isObject(rawAmt.current)) {
+        rawCur = rawAmt.current.currency ?? rawAmt.current.currencyCode ?? rawAmt.current.currency_code ?? rawAmt.current.price_currency ?? rawCur;
+        rawAmt = rawAmt.current.amount;
+      } else {
+        rawCur = rawAmt.currency ?? rawAmt.currencyCode ?? rawAmt.currency_code ?? rawAmt.price_currency ?? rawCur;
+        rawAmt = rawAmt.amount;
+      }
+    }
+    const cur = String(rawCur ?? servingCurrency ?? '').trim().toUpperCase();
+    if (!cur || cur !== servingCurrency) return null;
     const p = parsePositivePrice(rawAmt);
     if (p === null) return null;
     const inv = v.inventory_quantity !== null && v.inventory_quantity !== undefined && String(v.inventory_quantity).trim() !== ''
       ? Number(v.inventory_quantity)
       : null;
     let avail = v.availability ?? null;
-    if (v.available === false || v.in_stock === false) avail = 'out_of_stock';
-    else if (!avail && (v.available === true || v.in_stock === true)) avail = 'in_stock';
+    if (
+      v.available === false ||
+      v.in_stock === false ||
+      v.inStock === false ||
+      v.availableForSale === false ||
+      v.available_for_sale === false
+    ) {
+      avail = 'out_of_stock';
+    } else if (
+      !avail &&
+      (v.available === true ||
+        v.in_stock === true ||
+        v.inStock === true ||
+        v.availableForSale === true ||
+        v.available_for_sale === true)
+    ) {
+      avail = 'in_stock';
+    }
     const inStock = resolveInStockFlag(avail, inv);
     return { price: p, availability: avail, inventoryQuantity: inv, inStock };
   };
 
   if (pinnedId) {
     if (cleanVariants.length > 0) {
-      const matches = cleanVariants.filter((v) => directVariantEntryTokens(v, restateIds).includes(pinnedId));
+      const matches = cleanVariants.filter((v) => extractDirectVariantIdentity(v, restateIds).token === pinnedId);
       if (matches.length === 0) return null;
       const parsed = matches.map(readVariantMoneyAndStock);
       if (parsed.some((x) => !x)) return null;
       if (parsed.some((x) => Math.abs(x.price - parsed[0].price) > 0.001)) return null;
+      if (parsed.some((x) => x.inStock !== parsed[0].inStock)) return null;
       if (parsed[0].inStock === false) return null;
       return {
         sourceVariantId: pinnedId,
@@ -642,8 +720,8 @@ function resolveDirectVariantFacts({
     for (const v of cleanVariants) {
       const parsed = readVariantMoneyAndStock(v);
       if (!parsed || parsed.inStock === false) continue;
-      const toks = directVariantEntryTokens(v, restateIds);
-      sellable.push({ ...parsed, sourceVariantId: toks[0] || null });
+      const ident = extractDirectVariantIdentity(v, restateIds);
+      sellable.push({ ...parsed, sourceVariantId: ident.token || null });
     }
     if (sellable.length === 0) return null;
     sellable.sort((a, b) => a.price - b.price);
@@ -661,7 +739,7 @@ function resolveDirectVariantFacts({
   };
 }
 
-function normalizeDirectRow(row, sourceTable, servingCurrency) {
+function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.env, nowMs = Date.now() } = {}) {
   if (!row || typeof row !== 'object') return null;
   const table = row.source_table || sourceTable;
 
@@ -705,9 +783,15 @@ function normalizeDirectRow(row, sourceTable, servingCurrency) {
       snapshot.merchant_id,
     ].find((value) => typeof value === 'string' && value.trim());
     const merchantId = rawSellerId ? rawSellerId.trim() : null;
+    if (merchantId && isTestMerchantId(merchantId, env)) return null;
     const url = row.canonical_url || row.destination_url || snapshot.canonical_url || snapshot.destination_url || null;
+    if (hasDemoDomainPrefix(row.domain) || hasDemoDomainPrefix(url)) return null;
+    const rawExtractedAt = Object.prototype.hasOwnProperty.call(row, 'extracted_at')
+      ? row.extracted_at
+      : snapshot.extracted_at;
+    const readIso = isoOrNull(rawExtractedAt, nowMs);
 
-    return {
+    const card = {
       source_table: 'external_product_seeds',
       source: 'external_seed',
       platform: 'external_seed',
@@ -732,9 +816,12 @@ function normalizeDirectRow(row, sourceTable, servingCurrency) {
       source_system: 'external_product_seeds',
       price: resolved.price,
       currency,
+      ...(readIso ? { price_as_of: readIso } : {}),
       availability: resolved.availability || undefined,
       in_stock: resolved.inStock,
     };
+    if (rawExtractedAt !== undefined) card[PRICE_READ_AT] = readIso;
+    return card;
   }
 
   if (isCatalogRowSuppressedOrInactive(row)) return null;
@@ -786,13 +873,16 @@ function normalizeDirectRow(row, sourceTable, servingCurrency) {
 
   const merchantId = String(row.merchant_id || '').trim();
   const productId = String(row.product_key || row.source_product_id || '').trim();
-  if (!merchantId || !productId) return null;
+  if (!merchantId || !productId || isTestMerchantId(merchantId, env)) return null;
 
   const url = row.canonical_url || row.pivota_canonical_url || null;
+  if (hasDemoDomainPrefix(row.source_domain) || hasDemoDomainPrefix(url)) return null;
   const source = String(row.platform || '').trim().toLowerCase() === 'external_seed' ? 'external_seed' : 'catalog';
   const sourceVariantId = rawSkuVariant || pinnedUrl.variantId || null;
+  const hasPriceCheckedAt = Object.prototype.hasOwnProperty.call(row, 'price_checked_at');
+  const priceCheckedIso = hasPriceCheckedAt ? isoOrNull(row.price_checked_at, nowMs) : null;
 
-  return {
+  const card = {
     source_table: 'catalog_products',
     source,
     platform: row.platform || null,
@@ -817,10 +907,13 @@ function normalizeDirectRow(row, sourceTable, servingCurrency) {
     ...(row.source_system ? { source_system: row.source_system } : {}),
     price,
     currency,
+    ...(priceCheckedIso ? { price_checked_at: priceCheckedIso } : {}),
     ...(finalAvailability ? { availability: finalAvailability } : {}),
     ...(Number.isFinite(finalInventory) ? { inventory_quantity: finalInventory } : {}),
     in_stock: inStock,
   };
+  if (hasPriceCheckedAt) card[PRICE_READ_AT] = priceCheckedIso;
+  return card;
 }
 
 function scoreNormalizedCard(card, { querySpec, brandScope, categoryScope }) {
@@ -887,13 +980,21 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
 
   const rawMarket = typeof input.market === 'string' ? input.market.trim().toUpperCase() : '';
   const marketAssumed = !rawMarket;
-  const resolvedCurrency = input.servingCurrency
-    ? String(input.servingCurrency).trim().toUpperCase()
-    : resolveServingCurrency(input.market, env);
   const baseServed = servedMarkets(env);
   const resolvedMarket = marketAssumed ? baseServed[0] : rawMarket;
+  const marketExpectedCurrency = marketAssumed
+    ? resolveServingCurrency(resolvedMarket, env)
+    : resolveServingCurrency(rawMarket, env);
+  const explicitServingCurrency = input.servingCurrency
+    ? String(input.servingCurrency).trim().toUpperCase()
+    : '';
+  const resolvedCurrency = explicitServingCurrency || marketExpectedCurrency;
 
-  if (!resolvedCurrency || (!marketAssumed && !resolveServingCurrency(rawMarket, env))) {
+  if (
+    !resolvedCurrency ||
+    (!marketAssumed && !marketExpectedCurrency) ||
+    (explicitServingCurrency && marketExpectedCurrency && explicitServingCurrency !== marketExpectedCurrency)
+  ) {
     return {
       products: [],
       complete: false,
@@ -946,9 +1047,29 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
         brandScope,
         categoryScope,
         candidateLimit,
+        includePriceCheckedAt: true,
         env,
       });
-      const res = await queryFn(built.sql, built.params, { timeoutMs: catalogRemainingMs });
+      let res;
+      try {
+        res = await queryFn(built.sql, built.params, { timeoutMs: catalogRemainingMs });
+      } catch (colErr) {
+        if (String(colErr?.code || '') === '42703' && /price_checked_at/.test(String(colErr?.message || ''))) {
+          const retryBuilt = buildCatalogDirectQuery({
+            querySpec,
+            markets,
+            currency: resolvedCurrency,
+            brandScope,
+            categoryScope,
+            candidateLimit,
+            includePriceCheckedAt: false,
+            env,
+          });
+          res = await queryFn(retryBuilt.sql, retryBuilt.params, { timeoutMs: Math.max(1, deadlineAt - now()) });
+        } else {
+          throw colErr;
+        }
+      }
       const rows = Array.isArray(res?.rows) ? res.rows : [];
       rawCatalogRows.push(...rows);
       catalogSucceeded = true;
@@ -988,7 +1109,7 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
         cache_hit: false,
         degraded: true,
         failure_reason: failureReason,
-        error: err?.message || String(err),
+        error: failureReason,
       });
     }
   } else {
@@ -1026,8 +1147,30 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
         brandScope,
         categoryScope,
         candidateLimit,
+        includeAttachedVariantId: true,
+        includeTool: true,
       });
-      const res = await queryFn(built.sql, built.params, { timeoutMs: seedRemainingMs });
+      let res;
+      try {
+        res = await queryFn(built.sql, built.params, { timeoutMs: seedRemainingMs });
+      } catch (seedColErr) {
+        const msg = String(seedColErr?.message || '');
+        if (String(seedColErr?.code || '') === '42703' && (/attached_variant_id/.test(msg) || /\btool\b/.test(msg))) {
+          const fallbackBuilt = buildSeedsDirectQuery({
+            querySpec,
+            markets,
+            currency: resolvedCurrency,
+            brandScope,
+            categoryScope,
+            candidateLimit,
+            includeAttachedVariantId: !/attached_variant_id/.test(msg),
+            includeTool: !/\btool\b/.test(msg),
+          });
+          res = await queryFn(fallbackBuilt.sql, fallbackBuilt.params, { timeoutMs: Math.max(1, deadlineAt - now()) });
+        } else {
+          throw seedColErr;
+        }
+      }
       const rows = Array.isArray(res?.rows) ? res.rows : [];
       rawSeedRows.push(...rows);
       seedsSucceeded = true;
@@ -1067,7 +1210,7 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
         cache_hit: false,
         degraded: true,
         failure_reason: failureReason,
-        error: err?.message || String(err),
+        error: failureReason,
       });
     }
   } else if (!hadError) {
@@ -1095,9 +1238,10 @@ async function readDiscoveryFeedDirectCandidates(input = {}, deps = {}) {
 
   const scored = [];
   const seenKeys = new Set();
+  const normalizeNowMs = now();
   const ingestRows = (rows, sourceTable) => {
     for (const row of rows) {
-      const card = normalizeDirectRow(row, sourceTable, resolvedCurrency);
+      const card = normalizeDirectRow(row, sourceTable, resolvedCurrency, { env, nowMs: normalizeNowMs });
       if (!card) continue;
       const score = scoreNormalizedCard(card, { querySpec, brandScope, categoryScope });
       if (score === null) continue;

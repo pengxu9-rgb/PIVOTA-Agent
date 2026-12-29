@@ -827,3 +827,124 @@ test('direct read never serves a $5 sibling price on a sold-out $199 variant (#2
   );
   assert.deepEqual(res.products, []);
 });
+
+test('Wave 5-6 recheck regressions: attached_variant_id, stock aliases/duplicates, nested currency, freshness, sanitized errors, and auditor containment (#2917)', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { priceStanding } = require('../src/services/searchOldPrice');
+  const { auditGatewayEnvSettings, _internals: auditInternals } = require('../scripts/audit_gateway_env_settings.cjs');
+  const { _internals: directInternals } = require('../src/services/discoveryFeedDirectRead');
+
+  // 1. SQL projects eps.attached_variant_id, eps.tool, and o.price_checked_at, and enforces o.merchant_id = p.merchant_id.
+  const querySpec = directInternals.extractQuerySpec(['serum']);
+  const catSql = directInternals.buildCatalogDirectQuery({
+    querySpec,
+    markets: ['US'],
+    currency: 'USD',
+    brandScope: [],
+    categoryScope: [],
+    candidateLimit: 40,
+  }).sql;
+  const seedSql = directInternals.buildSeedsDirectQuery({
+    querySpec,
+    markets: ['US'],
+    currency: 'USD',
+    brandScope: [],
+    categoryScope: [],
+    candidateLimit: 40,
+  }).sql;
+  assert.ok(catSql.includes('o.merchant_id = p.merchant_id'));
+  assert.ok(catSql.includes('o.price_checked_at'));
+  assert.ok(seedSql.includes('eps.attached_variant_id'));
+  assert.ok(seedSql.includes('eps.tool'));
+
+  // 2. Variant alias (availableForSale: false), duplicate stock conflict, nested SGD currency, test seller, and other tool are rejected.
+  const baseFull = { variant_id: '199001', title: '100ml', price_amount: 199, price_currency: 'USD', available: false };
+  const baseSample = { variant_id: '5001', title: '2ml', price_amount: 5, price_currency: 'USD', available: true };
+  const badSeeds = [
+    makeSeedRow({
+      id: 's_attached', external_product_id: 's_attached', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/attached', destination_url: 'https://skin.example/products/attached',
+      attached_variant_id: '199001', price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [baseFull, baseSample] },
+    }),
+    makeSeedRow({
+      id: 's_alias', external_product_id: 's_alias', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/alias?variant=199001', destination_url: 'https://skin.example/products/alias?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...baseFull, available: undefined, availableForSale: false }, baseSample] },
+    }),
+    makeSeedRow({
+      id: 's_dup', external_product_id: 's_dup', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/dup?variant=199001', destination_url: 'https://skin.example/products/dup?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ ...baseFull, available: true }, baseFull] },
+    }),
+    makeSeedRow({
+      id: 's_ccy', external_product_id: 's_ccy', title: 'Barrier Serum',
+      canonical_url: 'https://skin.example/products/ccy?variant=199001', destination_url: 'https://skin.example/products/ccy?variant=199001',
+      price_amount: 5, price_currency: 'USD', currency: 'USD',
+      seed_data: { variants: [{ variant_id: '199001', price: { amount: '11', currencyCode: 'SGD' }, available: true }, baseSample] },
+    }),
+    makeSeedRow({
+      id: 's_test_merch', external_product_id: 's_test_merch', title: 'Barrier Serum',
+      price_amount: 25, price_currency: 'USD', currency: 'USD',
+      seed_data: { merchant_id: 'merch_test_ownist_001' },
+    }),
+    makeSeedRow({
+      id: 's_other_tool', external_product_id: 's_other_tool', title: 'Barrier Serum',
+      price_amount: 25, price_currency: 'USD', currency: 'USD', tool: 'another_tool',
+    }),
+  ];
+  const freshCatalog = makeCatalogRow({
+    product_key: 'pk_fresh_good',
+    title: 'Barrier Serum Fresh',
+    currency: 'USD',
+    price: 29,
+    price_checked_at: new Date(Date.now() - 1000).toISOString(),
+  });
+  const goodRes = await readDiscoveryFeedDirectCandidates(
+    { queries: ['barrier serum'], market: 'US', limit: 10 },
+    {
+      queryWithBudget: async (sql) => ({
+        rows: sql.includes('FROM catalog_products p') ? [freshCatalog] : badSeeds,
+      }),
+    },
+  );
+  assert.deepEqual(goodRes.products.map((p) => p.product_id), ['pk_fresh_good']);
+  assert.equal(priceStanding(goodRes.products[0]), 'fresh');
+
+  // 3. Conflicting market vs servingCurrency fails closed, and DB failure error string is sanitized.
+  const conflictRes = await readDiscoveryFeedDirectCandidates(
+    { queries: ['serum'], market: 'SG', servingCurrency: 'USD' },
+    { queryWithBudget: async () => ({ rows: [freshCatalog] }) },
+  );
+  assert.equal(conflictRes.products.length, 0);
+
+  const errRes = await readDiscoveryFeedDirectCandidates(
+    { queries: ['serum'], market: 'US' },
+    { queryWithBudget: async () => { throw new Error('SECRET_INTERNAL_DB_HOST_SENTINEL'); } },
+  );
+  assert.equal(JSON.stringify(errRes).includes('SECRET_INTERNAL_DB_HOST_SENTINEL'), false);
+  assert.equal(errRes.recallSummary[0].error, 'query_error');
+
+  // 4. Env auditor ignores out-of-root symlinks, detects env?.FOO, and parses --set-env-vars=FIRST=...
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-audit-test-'));
+  try {
+    const repoDir = path.join(tmpBase, 'repo');
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpBase, '.env'), 'OUTSIDE_SECRET_VAR=leak\n');
+    fs.symlinkSync('../.env', path.join(repoDir, '.env.example'));
+    fs.writeFileSync(path.join(repoDir, '.env.sample'), 'SHOPIFY_CATALOG_BREAKER_FAILURES=1\n');
+    fs.writeFileSync(path.join(repoDir, 'src', 'a.js'), 'const v = env?.SHOPIFY_CATALOG_BREAKER_FAILURES;\n');
+    const report = auditGatewayEnvSettings(repoDir);
+    assert.equal(JSON.stringify(report).includes('OUTSIDE_SECRET_VAR'), false);
+    assert.ok(report.classified.read_by_runtime.some((i) => i.name === 'SHOPIFY_CATALOG_BREAKER_FAILURES'));
+    const yamlParsed = auditInternals.extractDeclaredAndReadFromYaml('run: gcloud --set-env-vars=FIRST_SETTING=a,SECOND_SETTING=b');
+    assert.equal(yamlParsed.declared.has('FIRST_SETTING'), true);
+    assert.equal(yamlParsed.declared.has('SECOND_SETTING'), true);
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});

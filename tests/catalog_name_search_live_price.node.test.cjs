@@ -874,3 +874,146 @@ test('sold-out $199 variant never displays $5 sibling price across seeds, catalo
   assert.equal(overlayGuardRes.products[0].in_stock, false);
   assert.equal(overlayGuardRes.products[0].source_variant_id, '199002');
 });
+
+test('Wave 5-6 recheck regressions: variant aliases/conflicts, live handle/GID/stock, sandbox, pagination, and SQL binds (#2917)', async () => {
+  const { overlayLiveMerchantSearchPrices } = require('../src/services/liveMerchantSearchPrice');
+  const { sandboxConfigProblems } = require('../src/config/sandbox');
+  const { createInMemoryQueryWithBudget, runCatalogNameSearchEval } = require('../src/services/catalogNameSearchEval');
+  const evalFixture = require('./fixtures/catalog_name_search_eval_v1.json');
+
+  // 1. SKU alias, embedded conflicting URL, conflicting GID, and duplicate conflicting stock are rejected.
+  for (const [label, variants] of [
+    ['id-alias', [{ variant_id: '456', sku: '123', price: '5', available: true }]],
+    ['id-url', [{ variant_id: '456', url: 'https://shop.example/products/item?variant=123', price: '5', available: true }]],
+    ['gid-conflict', [{ id: '123', admin_graphql_api_id: 'gid://shopify/ProductVariant/456', price: '5', available: true }]],
+    ['stock-duplicate', [{ variant_id: '123', price: '5', available: true }, { variant_id: '123', price: '5', available: false }]],
+  ]) {
+    const seed = makeSeedRow({
+      external_product_id: `ep_${label}`,
+      title: 'Hydrating Serum',
+      canonical_url: 'https://shop.example/products/item?variant=123',
+      destination_url: 'https://shop.example/products/item?variant=123',
+      price_amount: '5.00',
+      price: 5,
+      availability: 'in_stock',
+      seed_data: { variants_incomplete: true, variants },
+    });
+    const res = await searchCatalogByName(
+      { query: 'hydrating serum', market: 'US', in_stock_only: true, price_max: 25 },
+      { env: {}, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ seedRows: [seed] }) },
+    );
+    assert.deepEqual(res.products, [], label);
+  }
+
+  // 2. Live .json rejects wrong handle & wrong GID, and marks sold-out pinned / all-sold-out unscoped items out of stock.
+  for (const [label, url, handle, variants] of [
+    ['sold', 'https://shop.example/products/sold?variant=123', 'sold', [
+      { id: 123, available: false, price: '199.00', price_currency: 'USD' },
+      { id: 456, available: true, price: '5.00', price_currency: 'USD' },
+    ]],
+    ['wrong-gid', 'https://shop.example/products/gid?variant=123', 'gid', [
+      { id: 123, available: true, price: '17.00', price_currency: 'USD', admin_graphql_api_id: 'gid://shopify/ProductVariant/456' },
+    ]],
+    ['wrong-handle', 'https://shop.example/products/expected?variant=123', 'unrelated', [
+      { id: 123, available: true, price: '17.00', price_currency: 'USD' },
+    ]],
+    ['all-sold-unscoped', 'https://shop.example/products/noid', 'noid', [
+      { id: 123, available: false, price: '17.00', price_currency: 'USD' },
+      { id: 456, available: false, price: '17.00', price_currency: 'USD' },
+    ]],
+  ]) {
+    const staleRow = makeCatalogRow({
+      product_key: `pk_${label}`,
+      title: 'Hydrating Serum',
+      canonical_url: url,
+      source_variant_id: url.includes('variant=123') ? '123' : undefined,
+      price: 20,
+      availability: 'in_stock',
+      inventory_quantity: 5,
+      price_checked_at: STALE_ISO,
+    });
+    const res = await searchCatalogByName(
+      { query: 'hydrating serum', market: 'US', in_stock_only: true },
+      {
+        env: { [LIVE_PRICE_FLAG]: '1', SEARCH_OLD_PRICE_WITHHOLD: 'on' },
+        now: () => NOW_MS,
+        queryWithBudget: mockQueryWithBudget({ catalogRows: [staleRow] }),
+        overlayLivePrices: (payload, opts) =>
+          overlayLiveMerchantSearchPrices(payload, {
+            ...opts,
+            fetchImpl: async () => Response.json({ product: { handle, variants } }),
+          }),
+      },
+    );
+    assert.deepEqual(res.products, [], label);
+  }
+
+  // 3. Sandbox blocks live reads AND sandboxConfigProblems reports NAME_SEARCH_LIVE_PRICE_ENABLED.
+  const sbxEnv = { PIVOTA_ENV: 'sandbox', [LIVE_PRICE_FLAG]: '1' };
+  assert.ok(sandboxConfigProblems(sbxEnv).some((s) => s.includes('NAME_SEARCH_LIVE_PRICE_ENABLED')));
+  let sbxCalls = 0;
+  await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US' },
+    {
+      env: sbxEnv,
+      now: () => NOW_MS,
+      queryWithBudget: mockQueryWithBudget({ catalogRows: [makeCatalogRow({ product_key: 'pk_sbx_live', title: 'Hydrating Serum' })] }),
+      overlayLivePrices: async (payload) => { sbxCalls += 1; return payload; },
+    },
+  );
+  assert.equal(sbxCalls, 0);
+
+  // 4. Pagination with SEARCH_OLD_PRICE_WITHHOLD=on never repeats items on page 2 or changes total.
+  const pageRows = [
+    makeCatalogRow({ product_key: 'a', title: 'Hydrating Serum A', canonical_url: 'https://shop.example/products/a', price_checked_at: STALE_ISO }),
+    ...['b', 'c', 'd', 'e'].map((id) =>
+      makeCatalogRow({ product_key: id, title: `Hydrating Serum ${id.toUpperCase()}`, canonical_url: `https://shop.example/products/${id}`, price_checked_at: FRESH_ISO }),
+    ),
+  ];
+  const p1 = await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US', in_stock_only: true, page: 1, page_size: 2 },
+    { env: { SEARCH_OLD_PRICE_WITHHOLD: 'on' }, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ catalogRows: pageRows }) },
+  );
+  const p2 = await searchCatalogByName(
+    { query: 'hydrating serum', market: 'US', in_stock_only: true, page: 2, page_size: 2 },
+    { env: { SEARCH_OLD_PRICE_WITHHOLD: 'on' }, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ catalogRows: pageRows }) },
+  );
+  assert.deepEqual(p1.products.map((p) => p.product_id), ['b', 'c']);
+  assert.deepEqual(p2.products.map((p) => p.product_id), ['d', 'e']);
+  assert.equal(p1.total, 4);
+  assert.equal(p2.total, 4);
+
+  // 5. All 209 eval queries bind contiguous $1..$k SQL placeholders, and partial secondary-query failure counts as degraded.
+  const sim = createInMemoryQueryWithBudget(evalFixture.corpus);
+  for (const qs of Object.values(evalFixture.suites)) {
+    for (const q of qs) {
+      await searchCatalogByName(
+        { query: q.query, market: q.market, page_size: 10 },
+        {
+          env: {},
+          now: () => 0,
+          queryWithBudget: async (sql, params, opts) => {
+            const positions = new Set(Array.from(sql.matchAll(/\$(\d+)/g), (m) => Number(m[1])));
+            assert.equal(positions.size, params.length, `SQL param gap on ${q.id}: ${q.query}`);
+            return sim(sql, params, opts);
+          },
+        },
+      );
+    }
+  }
+  let injectedFault = false;
+  const partialReport = await runCatalogNameSearchEval({
+    fixture: { ...evalFixture, suites: { exact_beauty_64: [evalFixture.suites.exact_beauty_64[0]] } },
+    suite: 'exact_beauty_64',
+    env: { [LIVE_PRICE_FLAG]: '1' },
+    queryWithBudget: async (sql, params, opts) => {
+      if (!injectedFault && sql.includes('FROM external_product_seeds eps')) {
+        injectedFault = true;
+        throw new Error('simulated secondary failure');
+      }
+      return sim(sql, params, opts);
+    },
+  });
+  assert.equal(partialReport.suites.exact_beauty_64.degraded_queries, 1);
+  assert.equal(partialReport.thresholds.passed, false);
+});

@@ -473,6 +473,8 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'RECALL_AFFILIATE_GRANTS_JSON' },
   { name: 'RECALL_SOURCE_AFFILIATE' },
   { name: 'RECALL_LIVE_READ' },
+  // Partner name-only catalog search live storefront price overlay (src/services/catalogNameSearch.js).
+  { name: 'NAME_SEARCH_LIVE_PRICE_ENABLED' },
   // First-party US Shopping Agent catalog search.
   { name: 'SHOPPING_AGENT_SHOPIFY_DISCOVERY_ENABLED' },
   // Production-only observation and purchase-intent writes.

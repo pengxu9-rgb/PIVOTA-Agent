@@ -85,11 +85,32 @@ function isLikelyDocEnvName(name) {
   return KNOWN_GATEWAY_ENV_PREFIX_RE.test(name) || KNOWN_GATEWAY_ENV_SUFFIX_RE.test(name);
 }
 
+function isContainedRegularFile(absRoot, realRoot, relPath) {
+  try {
+    const full = path.resolve(absRoot, relPath);
+    if (full !== absRoot && !full.startsWith(absRoot + path.sep)) return false;
+    const lstat = fs.lstatSync(full);
+    if (!lstat.isFile() || lstat.isSymbolicLink()) return false;
+    const realFull = fs.realpathSync(full);
+    if (realFull !== realRoot && !realFull.startsWith(realRoot + path.sep)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function listFiles(rootDir) {
-  const gitDir = path.join(rootDir, '.git');
+  const absRoot = path.resolve(rootDir);
+  let realRoot = absRoot;
+  try {
+    realRoot = fs.realpathSync(absRoot);
+  } catch {
+    realRoot = absRoot;
+  }
+  const gitDir = path.join(absRoot, '.git');
   if (fs.existsSync(gitDir)) {
     try {
-      const stdout = execFileSync('git', ['-C', rootDir, 'ls-files', '-z'], {
+      const stdout = execFileSync('git', ['-C', absRoot, 'ls-files', '-z'], {
         encoding: 'utf8',
         maxBuffer: 20 * 1024 * 1024,
       });
@@ -98,7 +119,7 @@ function listFiles(rootDir) {
         .map((p) => p.replace(/\\/g, '/').trim())
         .filter(Boolean)
         .filter((p) => !isSecretOrBlockedFile(p))
-        .filter((p) => fs.existsSync(path.join(rootDir, p)))
+        .filter((p) => isContainedRegularFile(absRoot, realRoot, p))
         .sort();
     } catch {
       // Fallback to bounded directory walk for synthetic test trees without git init.
@@ -115,16 +136,17 @@ function listFiles(rootDir) {
     }
     for (const entry of entries) {
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      if (typeof entry.isSymbolicLink === 'function' && entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
-      const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+      const rel = path.relative(absRoot, full).replace(/\\/g, '/');
       if (entry.isDirectory()) {
         walk(full);
-      } else if (entry.isFile() && !isSecretOrBlockedFile(rel)) {
+      } else if (entry.isFile() && !isSecretOrBlockedFile(rel) && isContainedRegularFile(absRoot, realRoot, rel)) {
         out.push(rel);
       }
     }
   };
-  walk(rootDir);
+  walk(absRoot);
   return out.sort();
 }
 
@@ -156,7 +178,7 @@ function extractCodeEnvReads(text) {
   const constMap = extractStringConstMap(text);
 
   // 1. Direct property access: process.env.FOO_BAR, env.FOO_BAR, or env?.FOO_BAR
-  const dotRe = /(?:process\.env|(?<![A-Za-z0-9_$])env)(?:\?\.)?\.([A-Z][A-Z0-9_]{1,})\b/g;
+  const dotRe = /(?:process\.env|(?<![A-Za-z0-9_$])env)(?:\?\.|\.)([A-Z][A-Z0-9_]{1,})\b/g;
   let m;
   while ((m = dotRe.exec(text)) !== null) {
     if (isValidEnvName(m[1])) names.add(m[1]);
@@ -300,7 +322,7 @@ function extractDeclaredAndReadFromYaml(text) {
 
     // Cloud Run / CLI env flags inside workflow lines (never extract values!).
     if (/--(?:set|update)-env-vars|--set-secrets/.test(line)) {
-      const flagAssignRe = /(?:^|[\s,"'])([A-Z][A-Z0-9_]{1,})=/g;
+      const flagAssignRe = /(?:^|[\s,"'=])([A-Z][A-Z0-9_]{1,})=/g;
       let fm;
       while ((fm = flagAssignRe.exec(line)) !== null) {
         if (isValidEnvName(fm[1])) declared.add(fm[1]);
@@ -369,6 +391,12 @@ function mapToSortedObjectEntries(map) {
 
 function auditGatewayEnvSettings(rootDir) {
   const absRoot = path.resolve(rootDir);
+  let realRoot = absRoot;
+  try {
+    realRoot = fs.realpathSync(absRoot);
+  } catch {
+    realRoot = absRoot;
+  }
   const files = listFiles(absRoot);
 
   const declared = new Map();
@@ -378,10 +406,11 @@ function auditGatewayEnvSettings(rootDir) {
 
   const readTextSafe = (rel) => {
     try {
-      const full = path.join(absRoot, rel);
-      const stat = fs.statSync(full);
-      if (stat.size > 16 * 1024 * 1024) return null;
-      return fs.readFileSync(full, 'utf8');
+      if (!isContainedRegularFile(absRoot, realRoot, rel)) return null;
+      const full = path.resolve(absRoot, rel);
+      const lstat = fs.lstatSync(full);
+      if (lstat.size > 16 * 1024 * 1024) return null;
+      return fs.readFileSync(fs.realpathSync(full), 'utf8');
     } catch {
       return null;
     }
