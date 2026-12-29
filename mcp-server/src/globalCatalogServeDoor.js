@@ -954,7 +954,7 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search using the opt-in fleet-wide shared RPS budget and soft circuit-breaker. Never rejects. */
-  function startShared(p, _currentEnv, breaker) {
+  function startShared(p, breaker) {
     if (p.sgAlternatives && now() < breaker.openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     let budget = null;
     try { budget = resolveSharedBudget(); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
@@ -972,6 +972,10 @@ export function createGlobalCatalogServe({
     let settled = false;
     let reserved = false;
     let timer;
+    const remaining = () => (p.waitMs || deadlineMs) - (now() - p.startedAtMs);
+    const authorized = () => {
+      try { return sharedBudgetOn(envOf()) && mayServe(p); } catch { return false; }
+    };
     const run = (async () => {
       let allowed = false;
       try {
@@ -979,12 +983,16 @@ export function createGlobalCatalogServe({
       } catch {
         return { reason: "quota_unavailable" };
       }
-      if (settled) return { reason: "timeout" };
-      if (!allowed) {
-        let nowOpen = false;
-        try { nowOpen = Boolean(budget.isOpen?.()); } catch { /* keep inner answer */ }
-        return { reason: nowOpen ? "breaker_open" : "rate_limited" };
+      // A quota slot is not permission to send. The store lookup can outlast
+      // the buyer's grant, the search deadline or a switch to a different route.
+      if (settled || remaining() <= 0) return { reason: "timeout" };
+      try {
+        if (budget.isOpen?.() || (p.sgAlternatives && now() < breaker.openUntilMs)) return { reason: "breaker_open" };
+      } catch {
+        return { reason: "quota_unavailable" };
       }
+      if (allowed !== true) return { reason: "rate_limited" };
+      if (!authorized()) return { reason: "query_withheld" };
       reserved = true;
       let call;
       try {
@@ -997,7 +1005,11 @@ export function createGlobalCatalogServe({
         call = Promise.reject(error);
       }
       return call.then(
-        (products) => ({ reason: "ok", products }),
+        (products) => {
+          // A resolved promise can run before an overdue timer on a busy event loop.
+          if (remaining() <= 0) return { reason: "timeout" };
+          return authorized() ? { reason: "ok", products } : { reason: "query_withheld" };
+        },
         (error) => {
           const status = error && (error.status ?? error.statusCode);
           const reason = ERROR_REASONS[error && error.code] || (status === 429 ? "rate_limited" : "error");
@@ -1008,7 +1020,7 @@ export function createGlobalCatalogServe({
     run.then(() => { inFlight -= 1; }, () => { inFlight -= 1; });
     const late = new Promise((resolve) => {
       // Not unref'd: a caller is waiting on it (it is cleared as soon as the search answers).
-      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, (p.waitMs || deadlineMs) - (now() - p.startedAtMs)));
+      timer = setTimeout(() => resolve({ reason: "timeout" }), Math.max(0, remaining()));
     });
     return Promise.race([run, late]).then((r) => {
       settled = true;
@@ -1021,7 +1033,8 @@ export function createGlobalCatalogServe({
           : undefined;
         if (r.reason === "ok") {
           if (p.sgAlternatives) noteOutcome("ok", breaker);
-          try { budget.recordSuccess(); } catch { /* keep inner answer */ }
+          // An older request may finish after another caller received a 429.
+          try { if (!budget.isOpen?.()) budget.recordSuccess(); } catch { /* keep inner answer */ }
         } else if (BREAKER_REASONS.has(r.reason)) {
           if (p.sgAlternatives && !is429) {
             noteOutcome(r.reason, breaker);
@@ -1039,8 +1052,7 @@ export function createGlobalCatalogServe({
   function start(p) {
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
-    const currentEnv = envOf();
-    if (sharedBudgetOn(currentEnv)) return startShared(p, currentEnv, breaker);
+    if (sharedBudgetOn(envOf())) return startShared(p, breaker);
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });

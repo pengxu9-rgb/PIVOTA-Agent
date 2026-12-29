@@ -779,3 +779,171 @@ test('dead file replyComposer.js and retired pre-split root Python cluster remai
     );
   }
 });
+
+function latch() {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  return { wait, release };
+}
+
+test('shared reservations never authorize a stale query, route, grant, deadline or breaker', async t => {
+  const door = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const id = 'agent_0123456789abcdef';
+  const malay = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_MALAY_AGENT_ID';
+  const sg = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_ALTERNATIVES_AGENT_ID';
+  for (const [mode, change, expected] of [
+    ['US', 'unchanged', 'ok'], ['Malay', 'unchanged', 'ok'], ['SG', 'unchanged', 'ok'],
+    ['US', 'withhold', 'query_withheld'], ['US', 'tester off', 'query_withheld'],
+    ['US', 'subject revoked', 'query_withheld'], ['US', 'budget off', 'query_withheld'],
+    ['US', 'breaker opened', 'breaker_open'], ['US', 'deadline elapsed', 'timeout'],
+    ['Malay', 'grant expired', 'query_withheld'], ['Malay', 'route off', 'query_withheld'],
+    ['SG', 'route off', 'query_withheld'], ['SG', 'withhold', 'query_withheld'],
+  ]) {
+    await t.test(mode + ': ' + change, async () => {
+      let active = true, hosted = true, withheld = false, clock = 1000;
+      const env = {
+        [door.HOSTED_AGENTS_FLAG]: id, MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', [door.SHARED_BUDGET_FLAG]: '1',
+        ...(mode === 'SG' ? { [sg]: id } : mode === 'Malay' ? { [malay]: id } : {}),
+      };
+      const calls = [], counter = latch(), reserving = latch();
+      const budget = createShopifyCatalogSharedBudget({
+        env, now: () => clock,
+        store: { incrementCounterBelow() { reserving.release(); return counter.wait; } },
+      });
+      const serve = door.createGlobalCatalogServe({
+        env, sharedBudget: budget, now: () => clock, deadlineMs: 1000,
+        queryWithheld: () => withheld, shadowOff: () => true,
+        search(args) { calls.push(args.query); return []; },
+      });
+      const p = serve.plan({
+        toolName: 'search_catalog', dialect: 'mcp', sgAlternatives: mode === 'SG',
+        toolArgs: { query: mode === 'Malay' ? 'beg galas kalis air' : 'garden tray', market: mode === 'US' ? 'US' : 'SG' },
+        agentId: () => id, hostedAgentId: () => hosted ? id : null, activeCatalogTesterId: () => active ? id : null,
+      });
+      assert.ok(p);
+      if (mode === 'Malay') assert.ok(p.malay);
+      const pending = serve.start(p);
+      await reserving.wait;
+      assert.equal(calls.length, 0);
+      if (change === 'withhold') withheld = true;
+      if (change === 'tester off') env.MCP_CATALOG_OAUTH_TESTERS_ONLY = '0';
+      if (change === 'subject revoked') hosted = false;
+      if (change === 'grant expired') active = false;
+      if (change === 'budget off') delete env[door.SHARED_BUDGET_FLAG];
+      if (change === 'route off') delete env[mode === 'SG' ? sg : malay];
+      if (change === 'breaker opened') budget.recordFailure({ status: 429, retryAfterMs: 5000 });
+      if (change === 'deadline elapsed') clock += 1000;
+      counter.release(1);
+      assert.equal((await pending).reason, expected);
+      assert.deepEqual(calls, expected === 'ok' ? [mode === 'Malay' ? 'waterproof backpack' : 'garden tray'] : []);
+      assert.equal(serve.stateForTest().inFlight, 0);
+      assert.equal(budget.getState().consecutiveFailures, 0);
+    });
+  }
+});
+
+test('overlapping catalog replies cannot erase a newer shared Retry-After', async t => {
+  const door = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const id = 'agent_0123456789abcdef';
+  const env = {
+    [door.SHARED_BUDGET_FLAG]: '1', SHOPIFY_CATALOG_SHARED_BUDGET_ENABLED: '1',
+    SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: id, SHOPIFY_CATALOG_SHARED_RPS_LIMIT: '10',
+  };
+  for (const first of ['MCP', 'discovery']) {
+    await t.test(first + ' answers last', async () => {
+      let clock = 1000;
+      const now = () => clock;
+      const budget = createShopifyCatalogSharedBudget({ env, now, store: await loadInMemoryKvStore(now) });
+      const sent = latch(), release = latch();
+      const slow = async value => { sent.release(); await release.wait; return value; };
+      let calls = 0;
+      const serve = door.createGlobalCatalogServe({ env, now, sharedBudget: budget, search() {
+        if (++calls === 1 && first === 'MCP') return slow([]);
+        throw Object.assign(new Error('limited'), { status: 429, retryAfterMs: 5000 });
+      } });
+      const ask = () => serve.start(serve.plan({
+        dialect: 'mcp', toolName: 'search_catalog', toolArgs: payload, agentId: () => id,
+      }));
+      const pending = first === 'MCP' ? ask()
+        : mountFixture({ env, sharedBudget: budget, answer: () => slow(ok()) }).post();
+      await sent.wait;
+      assert.equal((await ask()).reason, 'rate_limited');
+      const opensUntil = clock + 5000;
+      assert.equal(budget.getState().openUntilMs, opensUntil);
+      release.release();
+      if (first === 'MCP') assert.equal((await pending).reason, 'ok');
+      else assert.equal((await pending).status, 200);
+      clock = opensUntil - 1;
+      assert.equal((await ask()).reason, 'breaker_open');
+      assert.equal(budget.getState().openUntilMs, opensUntil);
+      clock++;
+      assert.equal(budget.isOpen(), false);
+    });
+  }
+});
+
+test('discovery rechecks the shared breaker after its reservation resolves', async () => {
+  const env = { SHOPIFY_CATALOG_SHARED_BUDGET_ENABLED: '1' };
+  const counter = latch(), reserving = latch();
+  const budget = createShopifyCatalogSharedBudget({
+    env, store: { incrementCounterBelow() { reserving.release(); return counter.wait; } },
+  });
+  const view = mountFixture({ env, sharedBudget: budget });
+  const pending = view.post();
+  await reserving.wait;
+  budget.recordFailure({ status: 429, retryAfterMs: 5000 });
+  counter.release(1);
+  assert.equal((await pending).status, 429);
+  assert.equal(view.calls.length, 0);
+  assert.ok(budget.isOpen());
+});
+
+test('a late provider response cannot supply shared results after the deadline or a withdrawal', async t => {
+  const door = await import('../mcp-server/src/globalCatalogServeDoor.js');
+  const id = 'agent_0123456789abcdef';
+  for (const change of ['deadline', 'withdrawn']) {
+    await t.test(change, async () => {
+      let clock = 1000;
+      const env = { [door.SHARED_BUDGET_FLAG]: '1', SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: id };
+      const now = () => clock;
+      const budget = createShopifyCatalogSharedBudget({ env, now, store: await loadInMemoryKvStore(now) });
+      const sent = latch(), response = latch();
+      const serve = door.createGlobalCatalogServe({
+        env, sharedBudget: budget, now, deadlineMs: 1000,
+        search() { sent.release(); return response.wait; },
+      });
+      const pending = serve.start(serve.plan({
+        toolName: 'search_catalog', toolArgs: payload, dialect: 'mcp', agentId: () => id,
+      }));
+      await sent.wait;
+      if (change === 'deadline') clock += 1001;
+      else delete env[door.SHARED_BUDGET_FLAG];
+      response.release([product]);
+      const result = await pending;
+      assert.equal(result.reason, change === 'deadline' ? 'timeout' : 'query_withheld');
+      assert.equal(result.products, undefined);
+    });
+  }
+});
+
+test('shared discovery withholds on withdrawal during reservation or before delivery', async t => {
+  for (const phase of ['reservation', 'delivery']) {
+    await t.test(phase, async () => {
+      let withdrawn = false;
+      const pause = latch(), reached = latch();
+      const wait = async () => { reached.release(); await pause.wait; };
+      const view = mountFixture({
+        env: { SHOPIFY_CATALOG_SHARED_BUDGET_ENABLED: '1' },
+        queryWithheld: () => withdrawn,
+        reserve: async () => { if (phase === 'reservation') await wait(); return true; },
+        answer: async () => { if (phase === 'delivery') await wait(); return ok(); },
+      });
+      const pending = view.post();
+      await reached.wait;
+      withdrawn = true;
+      pause.release();
+      assert.equal((await pending).status, 429);
+      if (phase === 'reservation') assert.equal(view.calls.length, 0);
+    });
+  }
+});
