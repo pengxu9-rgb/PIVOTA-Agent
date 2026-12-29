@@ -954,9 +954,19 @@ async function searchCatalogByName(input = {}, deps = {}) {
         !marketAssumed && page === 1 && !merchantId && priceMin == null && priceMax == null && !inStockOnly &&
         !scrubbed.redactions && scrubbed.text === rawQuery && !parsed.excludedPhrases.length &&
         !parsed.excludedIngredientIds.length && excludedCount === rawRows.length &&
-        (precedingRead === null || (clearRead(precedingRead) && !precedingRead.metadata &&
-          Array.isArray(precedingRead.rows) && precedingRead.rows.every(row => eligibleRawRow(row, resolvedMarket)))) &&
-        rawRows.every(row => foldNameText(row.title) && !availabilityTierOf(row))) {
+        (precedingRead === null || (clearRead(precedingRead, undefined, resolvedMarket, servingCurrency) && !precedingRead.metadata &&
+          Array.isArray(precedingRead.rows) && precedingRead.rows.length === rawRows.length &&
+          precedingRead.rows.every(row => eligibleRawRow(row, resolvedMarket, servingCurrency) &&
+            ((!Object.hasOwn(row, 'price') && !Object.hasOwn(row, 'currency')) ||
+              (['number', 'string'].includes(typeof row.price) && Number.isFinite(Number(row.price)) &&
+                Number(row.price) > 0 && row.currency === servingCurrency))))) &&
+        rawRows.every(row => {
+          // A withheld accessory with the right head is not a plain title miss.
+          const title = foldNameText(row.title);
+          return title && !matchesProductHead(title, parsed) && !availabilityTierOf(row) &&
+            (typeof row.availability === 'string' && /^(?:in[_ -]?stock|available|true)$/i.test(row.availability.trim())
+              || (row.availability == null && Number(row.inventory_quantity) > 0));
+        })) {
       readFailures.set(ticket, { input, answer, parsed, snapshot: JSON.stringify([input, answer]) });
     }
     return answer;

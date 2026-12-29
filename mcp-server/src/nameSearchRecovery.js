@@ -30,17 +30,17 @@ function enrolled(env, ctx, id) {
 
 // Keep only a single positively priced, available default option with no
 // sibling choice. Inspect seller and suppression flags before normalization.
-function singleOffer(raw, market) {
+function singleOffer(raw, market, currency) {
   const v = raw.variants[0];
   return raw.variant_count === 1 && raw.variants.length === 1 && !raw.options?.length &&
-    eligibleRawRow(raw, market) && eligibleRawRow(v, market) && !v.options?.length &&
+    eligibleRawRow(raw, market, currency) && eligibleRawRow(v, market, currency) && !v.options?.length &&
     (v.title === "Default Title" || v.title === raw.title) &&
     v.availability?.available === true && v.price?.amount > 0;
 }
 
-function validReply(body) {
+function validReply(body, market, currency) {
   const data = body.result.structuredContent;
-  return [body, body.result, data, data.ucp].every(v => clearRead(v) && !v.metadata);
+  return [body, body.result, data, data.ucp].every(v => clearRead(v, undefined, market, currency) && !v.metadata);
 }
 
 async function recover(opts, args, parsed, computeNameMatch, authorized, primary) {
@@ -55,12 +55,13 @@ async function recover(opts, args, parsed, computeNameMatch, authorized, primary
   const allowed = () => !signal.aborted && Date.now() < stop && authorized() === plan.agentId;
   const observed = new WeakSet();
   function observe(raw, normalized) {
-    if (singleOffer(raw, plan.market) && rankEvidenceIntact(normalized, normalized.variants[0])) observed.add(normalized);
+    if (singleOffer(raw, plan.market, plan.currency) && rankEvidenceIntact(normalized, normalized.variants[0])) observed.add(normalized);
   }
   const max = Math.min(plan.max, SERVE_MAX_ITEMS);
   const run = async () => {
     if (!allowed()) return primary;
-    const { reason, products } = await serve.start({ ...plan, max, waitMs: 0, nameRecovery: { allowed, observe, validReply } });
+    const nameRecovery = { allowed, observe, validReply: body => validReply(body, plan.market, plan.currency) };
+    const { reason, products } = await serve.start({ ...plan, max, waitMs: 0, nameRecovery });
     if (!allowed() || reason !== "ok" || !products?.length || products[incompleteCatalog]) return primary;
     const eligible = new Set(products.filter(p => observed.has(p)).map(({ variants: [v] }) => v.source_id ?? v.id));
     if (!eligible.size) return primary;
@@ -82,7 +83,8 @@ async function recover(opts, args, parsed, computeNameMatch, authorized, primary
     if (!candidates.length || !allowed() || stop - Date.now() < 180) return primary;
     const queryWithBudget = async (...params) => {
       const result = await opts.queryWithBudget(...params);
-      if (!clearRead(result) || result.metadata || !result.rows?.every(row => clearRead(row))) return null;
+      if (!clearRead(result, undefined, market, currency) || result.metadata ||
+          !result.rows?.every(row => clearRead(row, undefined, market, currency))) return null;
       return result;
     };
     const admitted = await admittedCandidates(candidates, { market, signal, queryWithBudget });

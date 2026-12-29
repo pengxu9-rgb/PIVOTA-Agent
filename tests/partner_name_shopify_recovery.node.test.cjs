@@ -15,6 +15,7 @@ const enrolled = {
   SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED: '1',
 };
 const code = (value, extra) => Object.assign(new Error('private db detail'), { code: value, ...extra });
+const priced = { price: 12, currency: 'USD', availability: 'in_stock' };
 const offer = () => ({
   id: 'gid://shopify/Product/23', title: 'Yoga Mat', variant_count: 1,
   variants: [{
@@ -137,7 +138,7 @@ test('CENTELLIAN24 seed timeout after 40 ordinary name misses can recover the ex
     else process.env.MCP_GENERAL_CATALOG_SEARCH_ENABLED = old;
   });
   const query = 'CENTELLIAN24 Madeca Cream Power Boosting Formula AD 50ml';
-  const rows = Array.from({ length: 40 }, (_, i) => ({ title: 'Madeca Cream ' + i, product_key: 'item-' + i }));
+  const rows = Array.from({ length: 40 }, (_, i) => ({ ...priced, title: 'Madeca Cream ' + i, product_key: 'item-' + i }));
   const options = {
     input: { query }, first: { rows }, error: code('DB_BUDGET_QUERY_TIMEOUT', { budget_ms: 1500, waited_ms: 1502 }),
     products: [{ ...offer(), title: query }],
@@ -147,7 +148,7 @@ test('CENTELLIAN24 seed timeout after 40 ordinary name misses can recover the ex
   assert.equal(result.calls.db, 2);
   assert.equal(result.original.metadata.name_search.excluded_count, 40);
   failed(await run({ ...options, products: [{ ...offer(), title: query.replace('50ml', '30ml') }] }));
-  rows.push({ title: query, product_key: 'matched' });
+  rows.push({ ...priced, title: query, product_key: 'matched' });
   const partial = await run(options);
   veto(partial);
   assert.equal(partial.page.products[0].title, query);
@@ -159,10 +160,104 @@ test('withholding, contradictory reads or suppressed rows cannot count as ordina
     { serving_eligible: false }, { suppressed_at: 'before' }, { in_stock: false }, { availability: 'out_of_stock' },
     { product_payload: { commerce_facts_v1: { buyable: false } } },
     { product_payload: { commerce_verification: { price_trusted: false } } },
-  ]) veto(await run({ first: { rows: [{ title: 'Shower gel', ...extra }] } }));
+  ]) veto(await run({ first: { rows: [{ ...priced, title: 'Shower gel', ...extra }] } }));
   for (const extra of [{ statusCode: 403 }, { rows_withheld: true }, { error_code: 'CATALOG_BUSY' }]) {
     veto(await run({ first: { rows: [], ...extra } }));
   }
+});
+
+test('only clean inventory and seller evidence permits recovery after a second reader fails', async () => {
+  const first = product_payload => ({ rows: [{
+    ...priced, title: 'Shower gel', product_key: 'other', inventory_quantity: 1, product_payload,
+  }] });
+  const clean = {
+    available: true, quantity_available: 1, catalog_available: true, inventory: { stockQuantity: 2 },
+    seller: { withdrawn: false }, suppression_flags: { exclude_from_recall: false }, errors: [],
+  };
+  recovered(await run({ first: first(clean) }), 'db_error');
+  for (const change of [
+    { currentlyNotInStock: true }, { quantity_available: 0 }, { stockQuantity: 0 }, { catalog_available: false },
+    { inventory: { quantity_available: 0 } }, { commerce_facts_v1: { stockQuantity: 0 } },
+    { seller: { status: 'withheld' } }, { seller: { withdrawn: true } },
+    { suppression_flags: { exclude_from_recall: true } }, { errors: [{ status: 403 }] },
+    { seed_data: { derived: { recall: { suppression_flags: { exclude_from_recall: true } } } } },
+    { metadata: { errors: [{ status: 403 }] } }, { availability: 'out_of_stock' },
+    { variants: [{ inventory: { stock_quantity: -1 } }] }, { catalog_variants: [{ availableQuantity: 0 }] },
+    { commerceFactsV1: { available_quantity: 0 } }, { offer: { quantity: 0 } },
+    { inventory: { availability_status: 'sold_out' } }, { quantityAvailable: true }, { stockQuantity: '1' },
+    { sellers: [{ withdrawn_at: 'before' }] }, { suppression_flags: 'unreadable' },
+    { seller: { errors: { status: 403 } } }, { seller: { available: true, withdrawn: true } },
+    { live_read: { variant_in_stock: false } }, { suppressionFlags: { excludeFromRecall: true } },
+    { seller: { withdrawnAt: 'before' } }, { catalogAvailable: false },
+    { offers: Array.from({ length: 33 }, () => ({ available: true })) },
+  ]) {
+    const result = await run({ first: first({ ...clean, ...change }) });
+    assert.equal(result.calls.db, 2);
+    assert.equal(result.calls.quota, 0, JSON.stringify(change));
+    veto(result);
+    failed(result);
+  }
+});
+
+test('reject contradictory stock, seller, market and price evidence on both sides of recovery', async () => {
+  const miss = { ...priced, title: 'Shower gel', product_key: 'other', inventory_quantity: 1 };
+  const clean = {
+    market_country: 'US', is_in_stock: true, is_on_backorder: false,
+    pricing: { current: { currency: 'USD', amount: 1200, price_trusted: true } },
+  };
+  const product = patch => {
+    const p = offer();
+    Object.assign(p.variants[0], patch);
+    return p;
+  };
+  recovered(await run({ first: { rows: [{ ...miss, product_payload: clean }] }, products: [product(clean)] }), 'db_error');
+  for (const patch of [
+    { is_on_backorder: true }, { isOnBackorder: true }, { is_in_stock: false }, { isInStock: false },
+    { market_country: 'JP' }, { marketCountry: 'JP' }, { price_currency: 'SGD' },
+    { variant: { available: false } }, { seller: { domain: 'seller.example', catalog_track: 'citation' } },
+    { pricing: { current: { amount: 12, price_trusted: false } } }, { offer_price: { currency: 'SGD' } },
+    { inventory: { onBackorder: true } }, { inventory: { is_in_stock: null } },
+    ...[{ price_trusted: false }, { seller: { withdrawn: true } }, { currency: 'SGD' },
+      { inventory_quantity: 0 }, { market_country: 'JP' }].flatMap(state => [
+      { price: { amount: 1200, currency: 'USD', current: state } },
+      { price: { amount: 1200, currency: 'USD', sale: state } },
+    ]),
+  ]) {
+    const prior = await run({ first: { rows: [{ ...miss, product_payload: patch }] } });
+    assert.equal(prior.calls.db, 2);
+    assert.equal(prior.calls.quota, 0, JSON.stringify(patch));
+    veto(prior);
+    const reply = await run({ products: [product(patch)] });
+    assert.equal(reply.calls.sent.length, 1);
+    failed(reply);
+  }
+  veto(await run({ first: { rows: [], market_country: 'JP' } }));
+  failed(await run({ data: { currency: 'SGD' } }));
+  failed(await run({ admission: { rows: [{ n: 1, allowed: true, market_country: 'JP' }] } }));
+});
+
+test('only an ordinary title miss can authorize retry after the seed reader fails', async () => {
+  const miss = { ...priced, title: 'Shower gel', product_key: 'unrelated', inventory_quantity: 1 };
+  for (const change of [
+    { title: 'Yoga Mat Accessory' }, { title: '' }, { price: undefined }, { price: 0 }, { price: 'bad' },
+    { currency: 'SGD' }, { currency: undefined }, { availability: null, inventory_quantity: null },
+  ]) {
+    const result = await run({ first: { rows: [miss, { ...miss, ...change }] } });
+    assert.equal(result.calls.db, 2);
+    assert.equal(result.calls.quota, 0);
+    veto(result);
+  }
+});
+
+test('errors and holds remain binding on the read envelope, supplier and admission', async () => {
+  const errors = [{ status: 403 }];
+  veto(await run({ first: { rows: [], errors } }));
+  veto(await run({ first: { rows: [], route_health: { upstream_status: 403 } } }));
+  veto(await run({ first: { rows: [{ ...priced, title: 'Gel' }, { ...priced, title: 'Soap', seller: { withdrawn: true } }] } }));
+  failed(await run({ data: { errors } }));
+  failed(await run({ products: [{ ...offer(), seller: { withdrawn: true } }] }));
+  failed(await run({ admission: { rows: [{ n: 1, allowed: true, errors }] } }));
+  failed(await run({ admission: { rows: [{ n: 1, allowed: true }], errors } }));
 });
 
 test('no supplier retry on success, empty reads, permission issues, pool or ambiguous failures', async () => {
@@ -256,7 +351,7 @@ test('a separate unavailable offer cannot hide a clean match, conflicting duplic
 
 test('nested holds remain binding and labeled personal fields stay local', async () => {
   for (const hold of [{ offers: [{ serving_eligible: false }] }, { commerce_facts_v1: { variants: [{ buyable: false }] } }]) {
-    veto(await run({ first: { rows: [{ title: 'Shampoo', product_payload: hold }] } }));
+    veto(await run({ first: { rows: [{ ...priced, title: 'Shampoo', product_payload: hold }] } }));
     failed(await run({ products: [{ ...offer(), ...hold }] }));
     const p = offer();
     Object.assign(p.variants[0], hold);
