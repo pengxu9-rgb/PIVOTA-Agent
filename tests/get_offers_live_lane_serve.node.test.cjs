@@ -755,3 +755,119 @@ test('ADR-009 and isolation checks: no sentinel external_seed merchant_id litera
   const serveDoorSrc = fs.readFileSync(path.join(__dirname, '../mcp-server/src/globalCatalogServeDoor.js'), 'utf8');
   assert.equal(/(?:from|import)\s+['"][^'"]*(?:pg|db|redis|firestore|fs)/.test(serveDoorSrc), false);
 });
+
+test('never shows a $5 sibling price on a sold-out $199 variant across partner URLs, multi-variant candidates, or best_offer (#2917)', async () => {
+  const multiVariantSameStore = {
+    id: 'gid://shopify/Product/dryer-1',
+    title: 'Pro Dryer',
+    vendor: 'DryerCo',
+    brand: 'DryerCo',
+    url: 'https://dryer.invalid/products/pro-dryer',
+    variants: [
+      {
+        id: 'gid://shopify/ProductVariant/199001',
+        title: 'Full Dryer',
+        price: { amount: 19900, currency: 'USD' },
+        url: 'https://dryer.invalid/products/pro-dryer',
+        checkout_url: 'https://dryer.invalid/cart/199001:1',
+        seller: { domain: 'dryer.invalid' },
+        availability: { available: false },
+      },
+      {
+        id: 'gid://shopify/ProductVariant/5001',
+        title: 'Replacement Cap',
+        price: { amount: 500, currency: 'USD' },
+        url: 'https://dryer.invalid/products/pro-dryer',
+        checkout_url: 'https://dryer.invalid/cart/5001:1',
+        seller: { domain: 'dryer.invalid' },
+        availability: { available: true },
+      },
+    ],
+  };
+
+  // 1. Unresolved partner product_url with ?variant=199001 preserves anchor.variant_id, strips token, and drops $5 sibling 5001.
+  const judge1 = makeFakeJudge();
+  const lane1 = createGetOffersLiveLane({
+    env: { LIVE_LANE_SERVE: 'on' },
+    catalogLane: makeFakeCatalog([multiVariantSameStore]),
+    judge: judge1,
+    doorCall: partnerDoorCall,
+    hasInvokeContext: () => true,
+    invokeContext: () => ({ auth_mode: 'api_key', agent_id: AGENT_A }),
+    now: clock().now,
+    logger: captureLogger(),
+  });
+  const outUrl = await onDoor(() => makeGetOffers({
+    now: clock().now,
+    partnerInputEnabled: () => true,
+    fetchOffers: async () => ({
+      offers: [],
+      product_group_id: null,
+      subject_resolution: { by: 'product_url', status: 'unresolved' },
+      partner_anchor: { product_url: 'https://dryer.invalid/products/pro-dryer?variant=199001&token=secret77' },
+    }),
+    liveLane: lane1,
+  })({
+    product_url: 'https://dryer.invalid/products/pro-dryer?variant=199001&token=secret77',
+    market: 'US',
+  }));
+
+  assert.equal(judge1.calls.length, 1);
+  assert.equal(judge1.calls[0].body.anchor.variant_id, '199001');
+  assert.equal(JSON.stringify(judge1.calls[0].body).includes('secret77'), false);
+  assert.equal(judge1.calls[0].body.candidates.length, 1);
+  assert.equal(judge1.calls[0].body.candidates[0].variant_id, 'gid://shopify/ProductVariant/199001');
+  assert.equal(outUrl.signals.length, 1);
+  assert.equal(outUrl.signals[0].value.price, 199);
+  assert.equal(outUrl.signals[0].value.availability, 'out_of_stock');
+
+  // 2. Stored sold-out $199 variant never admits a cross-store $5 fractional sibling and never lets informational offers displace best_offer.
+  const multiVariantOtherStore = {
+    ...multiVariantSameStore,
+    url: `https://${COMP_HOST_A}/products/pro-dryer`,
+    variants: multiVariantSameStore.variants.map((v, i) => ({
+      ...v,
+      id: `gid://shopify/ProductVariant/${i === 0 ? '9199' : '9005'}`,
+      url: `https://${COMP_HOST_A}/products/pro-dryer`,
+      checkout_url: `https://${COMP_HOST_A}/cart/${i === 0 ? '9199' : '9005'}:1`,
+      seller: { domain: COMP_HOST_A },
+    })),
+  };
+  const judge2 = makeFakeJudge();
+  const lane2 = createGetOffersLiveLane({
+    env: { LIVE_LANE_SERVE: 'on' },
+    catalogLane: makeFakeCatalog([multiVariantOtherStore]),
+    judge: judge2,
+    doorCall: partnerDoorCall,
+    hasInvokeContext: () => true,
+    invokeContext: () => ({ auth_mode: 'api_key', agent_id: AGENT_A }),
+    now: clock().now,
+    logger: captureLogger(),
+  });
+  const soldOutStored = [{
+    offer_id: 'of_soldout_199',
+    merchant_id: 'm_served',
+    merchant_name: 'Served Store',
+    price: 199,
+    currency: 'USD',
+    availability: 'out_of_stock',
+    in_stock: false,
+    merchant_price_verified: true,
+    stock_verified: true,
+    url: `https://${SERVED_HOST}/products/pro-dryer`,
+    source: { title: 'Pro Dryer', brand: 'DryerCo', variant_id: '199001', variant_title: 'Full Dryer' },
+  }];
+  const outStored = await onDoor(() => makeGetOffers({
+    now: clock().now,
+    fetchOffers: async () => ({ offers: soldOutStored, product_group_id: 'pg_dryer' }),
+    liveLane: lane2,
+  })({ product_id: 'sig_dryer', market: 'US' }));
+
+  assert.equal(judge2.calls.length, 1);
+  assert.deepEqual(
+    judge2.calls[0].body.candidates.map((c) => c.price),
+    [199],
+  );
+  assert.equal(outStored.best_offer.value.merchant_id, 'm_served');
+  assert.equal(outStored.best_offer.value.price, 199);
+});

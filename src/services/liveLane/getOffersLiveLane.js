@@ -33,7 +33,7 @@ const { scrubQuery } = require('../catalogSearchQuery');
 const { isSandbox } = require('../../config/platform');
 const { numericVariantId } = require('../ucpLiveOfferRead');
 const { currencyForBuyerRegion } = require('../../auroraBff/buyerRegion');
-const { anchorFromPartnerInput, hostOf, capText, capUrl, capId } = require('./getOffersAnchor');
+const { anchorFromPartnerInput, hostOf, comparableVariantKey, capText, capUrl, capId } = require('./getOffersAnchor');
 
 const { catalogVariantToOffer, normalOfferDomains, normalHost, CALL_BUDGET_MS, REASON } = catalogLane;
 
@@ -274,13 +274,117 @@ function candidateListing(offer, product, variant, host) {
   };
 }
 
+function productHandleKeyOfUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const u = new URL(value.trim());
+    const m = /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?\/products\/([^/?#]+?)(?:\.json|\.js)?\/?$/i.exec(u.pathname);
+    return m ? decodeURIComponent(m[1]).trim().toLowerCase() : u.pathname.replace(/\/+$/, '').toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeGtinDigits(raw) {
+  const s = str(raw);
+  return /^\d{8,14}$/.test(s) ? s.padStart(14, '0') : null;
+}
+
+function normalizeOptionTokens(raw) {
+  const s = str(raw).toLowerCase();
+  if (!s || /^default\s+title$/i.test(s)) return [];
+  return s.replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+}
+
+function variantMatchesOptionTokens(variantTitle, wantedTokens) {
+  if (!wantedTokens.length) return false;
+  const cand = new Set(normalizeOptionTokens(variantTitle));
+  if (!cand.size) return false;
+  return wantedTokens.every((t) => cand.has(t));
+}
+
+function sameServeVariantId(a, b) {
+  const ka = comparableVariantKey(a) || numericVariantId(a);
+  const kb = comparableVariantKey(b) || numericVariantId(b);
+  return Boolean(ka && kb && ka === kb);
+}
+
+/**
+ * In serve mode, filter a multi-variant product's variants so a cheap sibling variant (e.g. a $5 cap/sample)
+ * is never substituted when the anchor names a specific variant_id, gtin, variant_title, or higher price tier.
+ */
+function filterServeProductVariants(product, variants, anchor) {
+  if (!isObj(anchor) || !variants.length) return variants;
+  const anchorHost = normalHost(anchor.host);
+  const anchorHandle = anchor.url ? productHandleKeyOfUrl(anchor.url) : null;
+  const anchorVid = anchor.variant_id;
+  const anchorGtin = normalizeGtinDigits(anchor.gtin);
+  const anchorOptTokens = normalizeOptionTokens(anchor.variant_title);
+  const anchorPrice = typeof anchor.price === 'number' && Number.isFinite(anchor.price) && anchor.price > 0 ? anchor.price : null;
+
+  // 1. Same-store guard: if candidate belongs to anchorHost, enforce exact handle (when known) and exact variant_id (when pinned).
+  const filteredSameHost = variants.filter((variant) => {
+    const seller = sellerOf(product, variant);
+    const hosts = [
+      normalHost(seller && seller.domain),
+      normalHost(variant.url),
+      normalHost(variant.checkout_url),
+      normalHost(product.url),
+    ].filter(Boolean);
+    if (!anchorHost || !hosts.includes(anchorHost)) return true;
+    if (anchorHandle) {
+      const candHandle = productHandleKeyOfUrl(variant.url || product.url);
+      if (candHandle && candHandle !== anchorHandle) return false;
+    }
+    if (anchorVid) {
+      return sameServeVariantId(variant.id, anchorVid);
+    }
+    return true;
+  });
+  if (filteredSameHost.length <= 1) return filteredSameHost;
+
+  // 2. If anchor carries a GTIN and any variant on this product matches it, keep only GTIN-matching variants.
+  if (anchorGtin) {
+    const gtinMatched = filteredSameHost.filter((v) => {
+      const vg = normalizeGtinDigits(firstString(v.barcode, v.gtin));
+      return vg && vg === anchorGtin;
+    });
+    if (gtinMatched.length > 0) return gtinMatched;
+  }
+
+  // 3. If anchor carries a non-default variant_title and any variant on this product matches those option words,
+  // keep only matching variants (never falling back to an in-stock sibling when the matching variant is sold out).
+  if (anchorOptTokens.length > 0) {
+    const optMatched = filteredSameHost.filter((v) => variantMatchesOptionTokens(v.title, anchorOptTokens));
+    if (optMatched.length > 0) return optMatched;
+  }
+
+  // 4. Multi-variant price-cliff sibling guard: if the product has a variant in the anchor's price tier (0.5x..2.0x)
+  // alongside a tiny-fraction sibling (<= 0.35x, e.g. $5 sibling on a sold-out $199 product), drop the fractional sibling.
+  if (anchorPrice !== null && anchorPrice >= 20) {
+    const mappedPrices = filteredSameHost.map((v) => {
+      const mapped = catalogVariantToOffer(product, v);
+      return mapped && typeof mapped.price === 'number' && Number.isFinite(mapped.price) && mapped.price > 0 ? mapped.price : null;
+    });
+    const hasPeerInAnchorTier = mappedPrices.some((p) => p !== null && p >= anchorPrice * 0.5 && p <= anchorPrice * 2.0);
+    if (hasPeerInAnchorTier) {
+      return filteredSameHost.filter((_, idx) => {
+        const p = mappedPrices[idx];
+        return p !== null && p > anchorPrice * 0.35;
+      });
+    }
+  }
+
+  return filteredSameHost;
+}
+
 /**
  * The catalog's products -> at most MAX_CANDIDATES candidate Listings from at most `storeCap` distinct sellers the
  * answer did not serve, and counts. Read only; nothing here leaves but the Listings (for the judge) and numbers.
  * `resultOf` (the five-stage shadow only): each variant's MARKED catalog result; they are answered beside the Listings.
  * `includeOffers` (serve mode only): aligned candidate offer metadata `{ offer, host, brand, image_url }` per listing.
  */
-function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null, includeOffers = false } = {}) {
+function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null, includeOffers = false, anchor = null } = {}) {
   const counts = {
     result_count: 0,
     variant_count: 0,
@@ -301,7 +405,10 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
   for (const product of Array.isArray(products) ? products : []) {
     if (!isObj(product)) continue;
     counts.result_count += 1;
-    const variants = (Array.isArray(product.variants) ? product.variants : []).filter(isObj);
+    const rawVariants = (Array.isArray(product.variants) ? product.variants : []).filter(isObj);
+    const variants = includeOffers ? filterServeProductVariants(product, rawVariants, anchor) : rawVariants;
+    counts.variant_count += rawVariants.length - variants.length;
+    counts.variants_dropped_unmapped += rawVariants.length - variants.length;
     for (const variant of variants) {
       counts.variant_count += 1;
       const seller = sellerOf(product, variant);
@@ -1050,6 +1157,7 @@ function createGetOffersLiveLane(options = {}) {
       const { listings, counts, offers: candidateOffers } = selectCandidates(found.products, served, {
         storeCap: maxStores(env),
         includeOffers: true,
+        anchor: resolvedAnchor,
       });
       Object.assign(fields, {
         result_count: counts.result_count,
@@ -1119,7 +1227,20 @@ function createGetOffersLiveLane(options = {}) {
 
   function laneOutcomes() { return Object.fromEntries(outcomes); }
 
-  return { mode, doorCall, now: () => now(), remainingBudgetMs, observe, serve, run, laneOutcomes };
+  function isStopped() { return stopDialOn(envOf()); }
+
+  return {
+    mode,
+    doorCall,
+    now: () => now(),
+    remainingBudgetMs,
+    isStopped,
+    minStageMs: MIN_STAGE_MS,
+    observe,
+    serve,
+    run,
+    laneOutcomes,
+  };
 }
 
 module.exports = {

@@ -14,6 +14,7 @@ const OWN_HOST_RE = /(^|\.)pivota\.cc$/;
 const MAX_TEXT = 300;
 const MAX_URL = 1900;
 const MAX_ID = 256;
+const SHOPIFY_VARIANT_GID_RE = /^gid:\/\/shopify\/ProductVariant\/(\d{1,24})$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, max = MAX_TEXT) => {
@@ -24,7 +25,10 @@ const text = (v, max = MAX_TEXT) => {
 const id = (v) => {
   if (!(typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))) return null;
   const t = String(v).trim();
-  return t && t.length <= MAX_ID ? t : null;
+  if (!t || t.length > MAX_ID || /[\s\u0000-\u001f\u007f]/.test(t)) return null;
+  const low = t.toLowerCase();
+  if (low === 'default' || low.endsWith('-default') || low.endsWith('::canonical')) return null;
+  return t;
 };
 
 function hostOf(value) {
@@ -49,12 +53,64 @@ function httpsUrl(value) {
   return hostOf(s) ? s : null;
 }
 
+/**
+ * Inspect `?variant=` on a URL or URL-shaped variant ID.
+ * Returns `{ variantId: null, invalid: false }` when no `variant` parameter is present,
+ * `{ variantId: '<id>', invalid: false }` when a single valid `variant` is present without `selling_plan`,
+ * or `{ variantId: null, invalid: true }` on `selling_plan`, blank `variant=`, or conflicting `variant=` values.
+ */
+function inspectUrlVariant(value) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096) {
+    return { variantId: null, invalid: false };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) {
+    return { variantId: null, invalid: true };
+  }
+  let u;
+  try {
+    u = new URL(value.trim(), 'https://variant.invalid');
+  } catch {
+    return { variantId: null, invalid: true };
+  }
+  for (const [k] of u.searchParams.entries()) {
+    if (k.trim().toLowerCase() === 'selling_plan') {
+      return { variantId: null, invalid: true };
+    }
+  }
+  const found = [];
+  let sawVariantParam = false;
+  for (const [k, rawVal] of u.searchParams.entries()) {
+    if (k.trim().toLowerCase() !== 'variant') continue;
+    sawVariantParam = true;
+    const clean = id(rawVal);
+    if (!clean) return { variantId: null, invalid: true };
+    found.push(clean);
+  }
+  if (!sawVariantParam) return { variantId: null, invalid: false };
+  const normalized = [...new Set(found.map((v) => comparableVariantKey(v)).filter(Boolean))];
+  if (normalized.length !== 1) return { variantId: null, invalid: true };
+  return { variantId: normalized[0], invalid: false };
+}
+
+function comparableVariantKey(raw) {
+  const clean = id(raw);
+  if (!clean) return null;
+  const gid = SHOPIFY_VARIANT_GID_RE.exec(clean);
+  if (gid) return gid[1];
+  if (clean.includes('variant=')) {
+    const parsed = inspectUrlVariant(clean);
+    return parsed.invalid ? null : parsed.variantId;
+  }
+  return clean;
+}
+
 /** The variant title of the offer's own variant, from the variant options it lists, when it names one. */
-function variantTitleOf(offer, source, variantId) {
-  const direct = text(offer.variant_title) || text(source.variant_title);
+function variantTitleOf(offer, source, spec, variantId) {
+  const direct = text(offer.variant_title) || text(source.variant_title) || text(spec.variant_title);
   if (direct) return direct;
-  if (!variantId || !Array.isArray(offer.variants)) return null;
-  const match = offer.variants.find((v) => isObj(v) && id(v.variant_id || v.id) === variantId);
+  const key = comparableVariantKey(variantId);
+  if (!key || !Array.isArray(offer.variants)) return null;
+  const match = offer.variants.find((v) => isObj(v) && comparableVariantKey(v.variant_id || v.id) === key);
   return match ? text(match.title || match.name) : null;
 }
 
@@ -79,9 +135,14 @@ function anchorFromServedOffers(offers, answer = {}, { productId = null } = {}) 
   if (!offer) return null;
   const source = isObj(offer.source) ? offer.source : {};
   const spec = isObj(offer.execution_spec) ? offer.execution_spec : {};
-  const url = [offer.url, source.canonical_url, source.destination_url].map(httpsUrl).find(Boolean) || null;
+  const url = [offer.url, offer.product_url, source.canonical_url, source.destination_url].map(httpsUrl).find(Boolean) || null;
   const host = [url, source.domain, offer.merchant_domain].map(hostOf).find(Boolean) || null;
-  const variantId = id(source.variant_id) || id(spec.variant_id);
+  const isFallbackVariant = typeof source.variant_match === 'string' && source.variant_match.trim().toLowerCase() !== 'exact';
+  const urlVar = url ? inspectUrlVariant(url) : { variantId: null, invalid: false };
+  const variantId = (!isFallbackVariant ? id(source.variant_id) : null)
+    || id(spec.variant_id)
+    || (!isFallbackVariant ? id(offer.variant_id) : null)
+    || (!urlVar.invalid ? urlVar.variantId : null);
   const price = typeof offer.price === 'number' && Number.isFinite(offer.price) && offer.price > 0 ? offer.price : null;
   const currency = typeof offer.currency === 'string' && /^[A-Z]{3}$/.test(offer.currency.trim().toUpperCase())
     ? offer.currency.trim().toUpperCase() : null;
@@ -90,7 +151,7 @@ function anchorFromServedOffers(offers, answer = {}, { productId = null } = {}) 
     host,
     url,
     title: text(source.title) || text(offer.title) || text(offer.product_title),
-    variant_title: variantTitleOf(offer, source, variantId),
+    variant_title: variantTitleOf(offer, source, spec, variantId),
     brand: text(source.brand) || text(offer.brand),
     price,
     currency,
@@ -158,11 +219,14 @@ function productSlugWordsFromUrl(value) {
 /**
  * Build a `source: 'partner_input'` anchor for an unresolved partner `get_offers` call from `partnerText`
  * ({ brand, title, variant_title }), optional `partnerUrl` (deriving title words from `/products/<handle>` only when
- * `partnerText` lacks a title, and stripping query/hash from `url`), and optional `partnerGtin`.
- * Returns null when no usable title can be formed.
+ * `partnerText` lacks a title, preserving a single valid `?variant=` pin in `variant_id`, and stripping query/hash
+ * from `url`), and optional `partnerGtin`. Returns null when `partnerUrl` has conflicting/subscription variant params
+ * or when no usable title can be formed.
  */
 function anchorFromPartnerInput({ partnerText = null, partnerUrl = null, partnerGtin = null } = {}) {
   const pt = isObj(partnerText) ? partnerText : {};
+  const urlVar = partnerUrl != null ? inspectUrlVariant(partnerUrl) : { variantId: null, invalid: false };
+  if (urlVar.invalid) return null;
   const cleanUrl = stripUrlQueryAndHash(partnerUrl);
   const host = cleanUrl ? hostOf(cleanUrl) : null;
   const title = text(pt.title) || productSlugWordsFromUrl(partnerUrl);
@@ -179,12 +243,13 @@ function anchorFromPartnerInput({ partnerText = null, partnerUrl = null, partner
     image_url: null,
     gtin: id(partnerGtin),
     product_id: null,
-    variant_id: null,
+    variant_id: urlVar.variantId,
   };
 }
 
 module.exports = {
   anchorFromServedOffers, anchorOfferOf, anchorFromPartnerInput, productSlugWordsFromUrl, stripUrlQueryAndHash, hostOf,
+  inspectUrlVariant, comparableVariantKey,
   // The Listing bounds, for the catalog candidates too.
   capText: (v) => text(v), capUrl: httpsUrl, capId: id, MAX_TEXT, MAX_URL, MAX_ID,
 };

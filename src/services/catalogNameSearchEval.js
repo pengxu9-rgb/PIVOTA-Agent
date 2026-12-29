@@ -312,6 +312,7 @@ function normalizeFixtureOffers(row) {
   if (Array.isArray(row.offers) && row.offers.length > 0) {
     return row.offers.map((o, idx) => ({
       offer_id: o.offer_id || `${row.product_key}_offer_${idx}`,
+      source_variant_id: o.source_variant_id ?? row.source_variant_id ?? null,
       suppressed_at: o.suppressed_at ?? null,
       currency: o.currency ?? row.currency ?? null,
       market: o.market ?? null,
@@ -324,6 +325,7 @@ function normalizeFixtureOffers(row) {
   }
   return [{
     offer_id: `${row.product_key}_offer_0`,
+    source_variant_id: row.source_variant_id ?? null,
     suppressed_at: null,
     currency: row.currency ?? null,
     market: row.offer_market ?? null,
@@ -461,9 +463,19 @@ function createInMemoryQueryWithBudget(corpus = {}) {
         if (!marketOk) continue;
       }
 
+      const pinnedMatch = /[?&]variant=([^&#]+)/.exec(String(p.canonical_url || ''));
+      const pinnedVid = pinnedMatch ? pinnedMatch[1].trim() : null;
+      if (/[?&]selling_plan=|[?&]variant=([&#]|$)|[?&]variant=[^&#]+.*[?&]variant=/.test(String(p.canonical_url || ''))) {
+        continue;
+      }
+
       const candidateOffers = [];
       for (const o of normalizeFixtureOffers(p)) {
         if (o.suppressed_at != null) continue;
+        if (pinnedVid) {
+          const normSkuVid = String(o.source_variant_id || '').replace(/^gid:\/\/shopify\/ProductVariant\//, '').trim();
+          if (!normSkuVid || normSkuVid !== pinnedVid) continue;
+        }
         const effPrice = extractOfferPrice(o);
         if (!Number.isFinite(effPrice) || effPrice <= 0) continue;
         if (trimUpper(o.currency) !== f.currency) continue;
@@ -508,6 +520,7 @@ function createInMemoryQueryWithBudget(corpus = {}) {
         canonical_url: p.canonical_url || null,
         pivota_canonical_url: p.pivota_canonical_url || null,
         pivota_signature_id: p.pivota_signature_id || null,
+        source_variant_id: best.source_variant_id || null,
         image_url: p.image_url || null,
         catalog_track: p.catalog_track || null,
         source_system: p.source_system || null,

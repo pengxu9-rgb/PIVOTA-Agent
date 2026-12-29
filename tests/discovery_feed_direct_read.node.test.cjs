@@ -762,3 +762,68 @@ test('audit_gateway_env_settings runs deterministically on the real gateway repo
   assert.equal(runtimeNames.has('DISCOVERY_FEED_SKIP_SERVING_INDEX'), true);
   assert.equal(runtimeNames.has('DISCOVERY_FEED_DIRECT_READ_BUDGET_MS'), true);
 });
+
+test('direct read never serves a $5 sibling price on a sold-out $199 variant (#2917)', async () => {
+  const soldOutPinnedSeed = makeSeedRow({
+    id: 'seed_soldout_199',
+    external_product_id: 'ext_serum_199',
+    title: 'Concentrated Barrier Serum',
+    canonical_url: 'https://skin.example/products/barrier-serum?variant=199001',
+    destination_url: 'https://skin.example/products/barrier-serum?variant=199001',
+    price_amount: 5,
+    price: 5,
+    price_currency: 'SGD',
+    currency: 'SGD',
+    availability: 'in_stock',
+    seed_data: {
+      brand: 'Skin Lab',
+      category: 'Serum',
+      variants: [
+        { variant_id: '199001', title: '100ml Full Size', price_amount: 199, price_currency: 'SGD', available: false },
+        { variant_id: '5001', title: '2ml Sample', price_amount: 5, price_currency: 'SGD', available: true },
+      ],
+    },
+  });
+
+  const titleNamedSoldOutSeed = makeSeedRow({
+    id: 'seed_title_199',
+    external_product_id: 'ext_serum_title_199',
+    title: 'Concentrated Barrier Serum - 100ml Full Size',
+    canonical_url: 'https://skin.example/products/barrier-serum-pro',
+    destination_url: 'https://skin.example/products/barrier-serum-pro',
+    price_amount: 5,
+    price: 5,
+    price_currency: 'SGD',
+    currency: 'SGD',
+    availability: 'in_stock',
+    seed_data: {
+      brand: 'Skin Lab',
+      category: 'Serum',
+      variants: [
+        { variant_id: '199002', title: '100ml Full Size', price_amount: 199, price_currency: 'SGD', available: false },
+        { variant_id: '5002', title: '2ml Sample', price_amount: 5, price_currency: 'SGD', available: true },
+      ],
+    },
+  });
+
+  const mismatchedCatalogSku = makeCatalogRow({
+    product_key: 'pk_mismatch_199',
+    title: 'Hydrating Niacinamide Serum',
+    canonical_url: 'https://glow.example/products/niacinamide-serum?variant=199003',
+    source_variant_id: '5003',
+    price: 5,
+    availability: 'in_stock',
+  });
+
+  const res = await readDiscoveryFeedDirectCandidates(
+    { queries: ['barrier serum', 'niacinamide serum'], market: 'SG', servingCurrency: 'SGD', limit: 10 },
+    {
+      queryWithBudget: async (sql) => {
+        if (sql.includes('FROM catalog_products p')) return { rows: [mismatchedCatalogSku] };
+        if (sql.includes('FROM external_product_seeds eps')) return { rows: [soldOutPinnedSeed, titleNamedSoldOutSeed] };
+        return { rows: [] };
+      },
+    },
+  );
+  assert.deepEqual(res.products, []);
+});

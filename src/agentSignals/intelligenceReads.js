@@ -684,11 +684,9 @@ function makeGetOffers(deps = {}) {
 
   async function verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call }) {
     if (!market || typeof readOffersLive !== 'function' || !liveOffers.length) return liveOffers;
-    let liveLaneMod = null;
-    try { liveLaneMod = require('../services/liveLane/getOffersLiveLane'); } catch { liveLaneMod = null; }
-    if (liveLaneMod && liveLaneMod.stopDialOn(process.env)) return liveOffers;
+    if (typeof liveLane.isStopped === 'function' && liveLane.isStopped()) return liveOffers;
     const rem = typeof liveLane.remainingBudgetMs === 'function' ? liveLane.remainingBudgetMs(call.startedAtMs) : 0;
-    const minStage = liveLaneMod ? liveLaneMod.MIN_STAGE_MS : 200;
+    const minStage = Number.isFinite(liveLane.minStageMs) ? liveLane.minStageMs : 200;
     if (rem < minStage) return liveOffers;
     let timer;
     try {
@@ -963,7 +961,7 @@ function makeGetOffers(deps = {}) {
       const room = Math.max(0, cap - offers.length - (links?.size || 0));
       if (room > 0) {
         try {
-          const { anchorFromServedOffers } = require('../services/liveLane/getOffersAnchor');
+          const { anchorFromServedOffers, inspectUrlVariant, hostOf: anchorHostOf } = require('../services/liveLane/getOffersAnchor');
           const prelim = offers.length
             ? offersToSignals(offers, {
                 productId: resolvedPartnerId || productId,
@@ -978,40 +976,65 @@ function makeGetOffers(deps = {}) {
             ? anchorFromServedOffers(offers, { bestOffer: prelim.best_offer, signals: prelim.signals }, { productId: resolvedPartnerId || productId })
             : null;
           const partnerAnchorObj = partner ? partnerInput.partnerAnchorOf(res) : null;
-          const partnerProductUrl = subjectStatus === 'unresolved' && partner
+          const rawPartnerUrl = partner
             ? ((partnerAnchorObj && partnerAnchorObj.product_url) || partner.forward.product_url || null)
             : null;
-          const partnerGtin = subjectStatus === 'unresolved' && partner
-            ? ((partnerAnchorObj && partnerAnchorObj.gtin) || partner.forward.gtin || null)
-            : null;
-          const served = await liveLane.serve({
-            anchor: storedAnchor,
-            market,
-            marketCurrency,
-            servedOffers: links && links.size ? offers.concat([...links.keys()]) : offers,
-            startedAtMs: liveLaneCall.startedAtMs,
-            memo: liveLaneCall.memo,
-            partnerAnchor: subjectStatus === 'unresolved',
-            partnerText: subjectStatus === 'unresolved' && partner ? partnerInput.partnerTextOf(res) : null,
-            partnerProductUrl,
-            partnerGtin,
-            maxOffers: room,
-          });
-          let liveOffers = served && Array.isArray(served.offers) ? served.offers.slice(0, room) : [];
-          const serveStatus = served && served.metadata && typeof served.metadata.status === 'string'
-            ? served.metadata.status
-            : 'error';
-          if (liveOffers.length > 0) {
-            liveOffers = await verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call: liveLaneCall });
-            offers = offers.concat(liveOffers);
-          }
-          liveLaneMeta = {
-            mode: 'serve',
-            added_offers_count: liveOffers.length,
-            status: liveOffers.length > 0 ? 'served' : serveStatus,
-          };
-          if (subjectResolution && subjectResolution.status === 'unresolved' && liveOffers.length > 0) {
-            subjectResolution = { ...subjectResolution, live_resolved: true };
+          const partnerUrlVar = rawPartnerUrl ? inspectUrlVariant(rawPartnerUrl) : { variantId: null, invalid: false };
+          const partnerUrlHost = rawPartnerUrl ? anchorHostOf(rawPartnerUrl) : null;
+          // When a caller explicitly named a variant (p.variant_id or ?variant= on product_url) and the stored anchor
+          // is sold out without variant_title or GTIN to ground cross-store variant identity, skip ungrounded serve
+          // rather than risking a cross-store sibling price on a sold-out variant.
+          const soldOutUngroundedNamedVariant = Boolean(
+            (namedVariant || partnerUrlVar.variantId || (resolvedPartner && resolvedPartner.variantId))
+            && storedAnchor
+            && !storedAnchor.variant_title
+            && !storedAnchor.gtin
+            && offers.length > 0
+            && offers.every((o) => o && o.in_stock === false),
+          );
+          if (partnerUrlVar.invalid || soldOutUngroundedNamedVariant) {
+            liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'skipped' };
+          } else {
+            const partnerProductUrl = subjectStatus === 'unresolved' ? rawPartnerUrl : null;
+            const partnerGtin = subjectStatus === 'unresolved' && partner
+              ? ((partnerAnchorObj && partnerAnchorObj.gtin) || partner.forward.gtin || null)
+              : null;
+            const served = await liveLane.serve({
+              anchor: storedAnchor,
+              market,
+              marketCurrency,
+              servedOffers: links && links.size ? offers.concat([...links.keys()]) : offers,
+              startedAtMs: liveLaneCall.startedAtMs,
+              memo: liveLaneCall.memo,
+              partnerAnchor: subjectStatus === 'unresolved',
+              partnerText: subjectStatus === 'unresolved' && partner ? partnerInput.partnerTextOf(res) : null,
+              partnerProductUrl,
+              partnerGtin,
+              maxOffers: room,
+            });
+            let liveOffers = served && Array.isArray(served.offers) ? served.offers.slice(0, room) : [];
+            if (partnerUrlVar.variantId && partnerUrlHost && liveOffers.length > 0) {
+              liveOffers = liveOffers.filter((o) => {
+                const offerHost = anchorHostOf(o && (o.merchant_domain || o.product_url || o.url));
+                if (!offerHost || offerHost !== partnerUrlHost) return true;
+                return sameVariant(o.variant_id || (o.execution_spec && o.execution_spec.variant_id), partnerUrlVar.variantId);
+              });
+            }
+            const serveStatus = served && served.metadata && typeof served.metadata.status === 'string'
+              ? served.metadata.status
+              : 'error';
+            if (liveOffers.length > 0) {
+              liveOffers = await verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call: liveLaneCall });
+              offers = offers.concat(liveOffers);
+            }
+            liveLaneMeta = {
+              mode: 'serve',
+              added_offers_count: liveOffers.length,
+              status: liveOffers.length > 0 ? 'served' : (served && Array.isArray(served.offers) && served.offers.length > 0 ? 'no_candidates' : serveStatus),
+            };
+            if (subjectResolution && subjectResolution.status === 'unresolved' && liveOffers.length > 0) {
+              subjectResolution = { ...subjectResolution, live_resolved: true };
+            }
           }
         } catch {
           liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'error' };

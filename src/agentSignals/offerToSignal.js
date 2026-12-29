@@ -443,12 +443,13 @@ function offersToSignals(offers, opts = {}) {
     return 1; // unchecked — no evidence either way
   };
   const compare = (a, b) => {
-    const sellable = Number(isKnownUnavailable(a)) - Number(isKnownUnavailable(b));
-    if (sellable !== 0) return sellable;
-    // An informational unverified offer never displaces a merchant_price_verified (or non-informational) offer.
+    // An informational unverified offer never displaces a merchant_price_verified (or non-informational) offer,
+    // even when the requested stored variant is currently out of stock.
     const aInfo = a.value.price_is_informational === true;
     const bInfo = b.value.price_is_informational === true;
     if (aInfo !== bInfo) return aInfo ? 1 : -1;
+    const sellable = Number(isKnownUnavailable(a)) - Number(isKnownUnavailable(b));
+    if (sellable !== 0) return sellable;
     if (a.value.is_primary !== b.value.is_primary) return a.value.is_primary ? -1 : 1;
     const tier = stockTier(a) - stockTier(b);
     if (tier !== 0) return tier;

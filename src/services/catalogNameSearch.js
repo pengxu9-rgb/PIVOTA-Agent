@@ -603,6 +603,10 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     )`;
   const offerOuterExtraSql = `${includePriceCheckedAt ? '\n      offer.price_checked_at,' : ''}${includePriceReadAt ? '\n      offer.is_first_party,' : ''}`;
   const offerInnerExtraSql = `${includePriceCheckedAt ? '\n             o.price_checked_at,' : ''}${includePriceReadAt ? '\n             o.is_first_party,' : ''}`;
+  const pinnedUrlVariantSql = "substring(coalesce(p.canonical_url, '') FROM '[?&]variant=([^&#]+)')";
+  const normSkuVariantSql = "regexp_replace(coalesce(s.source_variant_id, ''), '^gid://shopify/ProductVariant/', '')";
+  const urlHasVariantSql = "coalesce(p.canonical_url, '') ~ '[?&]variant='";
+  const urlHasConflictSql = "(coalesce(p.canonical_url, '') ~ '[?&]selling_plan=' OR coalesce(p.canonical_url, '') ~ '[?&]variant=([&#]|$)' OR coalesce(p.canonical_url, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')";
 
   const sql = `
     SELECT
@@ -624,6 +628,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.source_system,
       p.name_norm,
       p.product_payload,
+      offer.source_variant_id,
       offer.currency,
       COALESCE(offer.merchant_effective_price, offer.list_price) AS price,
       offer.availability,
@@ -636,13 +641,21 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
      AND ips.serving_eligible = TRUE
     LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id
     CROSS JOIN LATERAL (
-      SELECT o.currency, o.list_price, o.merchant_effective_price, o.availability,
+      SELECT s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
              o.inventory_quantity,${offerInnerExtraSql} ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier
       FROM catalog_offers o
+      LEFT JOIN catalog_skus s
+        ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
+        AND (s.sku_key IS NULL OR s.suppressed_at IS NULL)
+        AND NOT ${urlHasConflictSql}
+        AND (NOT (${urlHasVariantSql}) OR (${normSkuVariantSql} <> '' AND ${normSkuVariantSql} = ${pinnedUrlVariantSql}))
         AND ${offerWhereSql}
       ORDER BY ${OFFER_AVAILABILITY_TIER_SQL},
                COALESCE(o.merchant_effective_price, o.list_price) ASC,
+               CASE WHEN s.sku_key LIKE '%::canonical' OR s.source_variant_id IS NULL OR s.source_variant_id = p.product_key
+                      OR s.source_variant_id = 'default' OR s.source_variant_id LIKE '%-default'
+                 THEN 1 ELSE 0 END ASC,
                o.offer_id ASC
       LIMIT 1
     ) offer
@@ -736,6 +749,234 @@ function isConnectedFirstPartyRow(row) {
   return row.is_first_party === true && track === 'internal_merchant';
 }
 
+function canonicalCardVariantToken(raw, restateIds = []) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  if (typeof raw !== 'string' && !(typeof raw === 'number' && Number.isFinite(raw))) return null;
+  const s = String(raw).trim();
+  if (!s || s.length > 256 || /[\s\u0000-\u001f\u007f]/.test(s)) return null;
+  const low = s.toLowerCase();
+  if (low === 'default' || low === 'null' || low === 'none' || low.endsWith('-default') || low.endsWith('::canonical')) return null;
+  const gid = /^gid:\/\/shopify\/ProductVariant\/(\d{1,24})$/.exec(s);
+  let tok = gid ? gid[1] : s;
+  if (!gid && (s.includes('://') || s.startsWith('/') || low.includes('variant='))) {
+    const parsed = parseUrlVariantSelector(s);
+    if (parsed.conflict || !parsed.variantId) return null;
+    tok = parsed.variantId;
+  }
+  for (const pid of restateIds) {
+    const p = typeof pid === 'string' ? pid.trim() : '';
+    if (!p) continue;
+    if (tok === p) return null;
+    if (tok.startsWith(p) && tok.length > p.length && /[^A-Za-z0-9]/.test(tok.charAt(p.length))) return null;
+  }
+  return tok;
+}
+
+function parseUrlVariantSelector(rawUrl, restateIds = []) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return { variantId: null, conflict: false };
+  const text = rawUrl.trim();
+  if (/[\u0000-\u001f\u007f]/.test(text)) return { variantId: null, conflict: true };
+  let u;
+  try {
+    u = new URL(text, 'https://variant.invalid');
+  } catch {
+    return { variantId: null, conflict: false };
+  }
+  for (const [k] of u.searchParams.entries()) {
+    if (k.trim().toLowerCase() === 'selling_plan') return { variantId: null, conflict: true };
+  }
+  const tokens = [];
+  let sawParam = false;
+  for (const [k, v] of u.searchParams.entries()) {
+    if (k.trim().toLowerCase() !== 'variant') continue;
+    sawParam = true;
+    const tok = canonicalCardVariantToken(v, restateIds);
+    if (!tok) return { variantId: null, conflict: true };
+    tokens.push(tok);
+  }
+  if (!sawParam) return { variantId: null, conflict: false };
+  const uniq = [...new Set(tokens)];
+  if (uniq.length !== 1) return { variantId: null, conflict: true };
+  return { variantId: uniq[0], conflict: false };
+}
+
+function parseVariantEntryPrice(v, fallbackCurrency) {
+  if (!v || typeof v !== 'object') return null;
+  let rawAmt = v.price_amount ?? v.price ?? v.amount ?? null;
+  let rawCur = v.price_currency ?? v.currency ?? v.currency_code ?? fallbackCurrency ?? null;
+  if (rawAmt && typeof rawAmt === 'object' && !Array.isArray(rawAmt)) {
+    if (rawAmt.current && typeof rawAmt.current === 'object') {
+      rawCur = rawAmt.current.currency ?? rawCur;
+      rawAmt = rawAmt.current.amount;
+    } else {
+      rawCur = rawAmt.currency ?? rawCur;
+      rawAmt = rawAmt.amount;
+    }
+  }
+  if (rawAmt === null || rawAmt === undefined || rawAmt === '') return null;
+  const num = Number(rawAmt);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const cur = typeof rawCur === 'string' && rawCur.trim() ? rawCur.trim().toUpperCase() : null;
+  return { price: num, currency: cur };
+}
+
+function parseVariantEntryAvailability(v) {
+  if (!v || typeof v !== 'object') return { availability: null, inventoryQuantity: null, isUnavailable: false };
+  const inv = v.inventory_quantity !== undefined && v.inventory_quantity !== null && String(v.inventory_quantity).trim() !== ''
+    ? Number(v.inventory_quantity)
+    : null;
+  if (v.available === false || v.in_stock === false) {
+    return { availability: 'out_of_stock', inventoryQuantity: inv, isUnavailable: true };
+  }
+  if (typeof v.availability === 'string' && v.availability.trim()) {
+    const unavail = isUnavailableAvailabilityText(v.availability);
+    return { availability: v.availability.trim(), inventoryQuantity: inv, isUnavailable: unavail };
+  }
+  if (inv !== null && Number.isFinite(inv) && inv <= 0) {
+    return { availability: 'out_of_stock', inventoryQuantity: inv, isUnavailable: true };
+  }
+  if (v.available === true || v.in_stock === true || (inv !== null && Number.isFinite(inv) && inv > 0)) {
+    return { availability: 'in_stock', inventoryQuantity: inv, isUnavailable: false };
+  }
+  return { availability: null, inventoryQuantity: inv, isUnavailable: false };
+}
+
+function variantEntryTokens(v, restateIds = []) {
+  if (!v || typeof v !== 'object') return [];
+  const out = new Set();
+  for (const cand of [v.variant_id, v.id, v.shopify_variant_id, v.source_variant_id, v.sku_id, v.sku]) {
+    const tok = canonicalCardVariantToken(cand, restateIds);
+    if (tok) out.add(tok);
+  }
+  if (typeof v.url === 'string' && v.url.includes('variant=')) {
+    const u = parseUrlVariantSelector(v.url, restateIds);
+    if (!u.conflict && u.variantId) out.add(u.variantId);
+  }
+  return [...out];
+}
+
+function resolveVariantScopedPricing({
+  urls = [],
+  explicitPins = [],
+  variants = [],
+  incompleteVariants = false,
+   declaredVariantCount = 0,
+  restateIds = [],
+  title = '',
+  fallbackPrice = null,
+  fallbackCurrency = null,
+  fallbackAvailability = null,
+  fallbackInventoryQuantity = null,
+}) {
+  const pins = new Set();
+  for (const u of urls) {
+    const parsed = parseUrlVariantSelector(u, restateIds);
+    if (parsed.conflict) return { conflict: true };
+    if (parsed.variantId) pins.add(parsed.variantId);
+  }
+  for (const p of explicitPins) {
+    if (p === null || p === undefined || (typeof p === 'string' && !p.trim())) continue;
+    const tok = canonicalCardVariantToken(p, restateIds);
+    if (!tok) return { conflict: true };
+    pins.add(tok);
+  }
+  if (pins.size > 1) return { conflict: true };
+  let pinnedId = pins.size === 1 ? [...pins][0] : null;
+
+  const cleanVariants = Array.isArray(variants) ? variants.filter((v) => v && typeof v === 'object') : [];
+  // Check if the listing title explicitly suffixes a single variant's option title (e.g. "Pro Dryer - Full Size").
+  if (!pinnedId && cleanVariants.length > 1 && typeof title === 'string' && title.trim()) {
+    const suffixMatch = /\s+[-–—|]\s+([^-–—|]+)$/.exec(title.trim());
+    if (suffixMatch) {
+      const suffixFold = foldNameText(suffixMatch[1]);
+      if (suffixFold && !/^default(?:\s+title)?$/.test(suffixFold)) {
+        const titleMatches = cleanVariants.filter((v) => foldNameText(v.title || v.name || '') === suffixFold);
+        if (titleMatches.length === 1) {
+          const toks = variantEntryTokens(titleMatches[0], restateIds);
+          if (toks.length > 0) pinnedId = toks[0];
+        }
+      }
+    }
+  }
+
+  if (pinnedId) {
+    if (cleanVariants.length > 0) {
+      const matches = cleanVariants.filter((v) => variantEntryTokens(v, restateIds).includes(pinnedId));
+      if (matches.length === 0) return { conflict: true }; // pinned variant missing from variants[] -> never take sibling price
+      const parsedPrices = matches.map((m) => parseVariantEntryPrice(m, fallbackCurrency));
+      if (parsedPrices.some((p) => !p)) return { conflict: true };
+      const p0 = parsedPrices[0];
+      if (parsedPrices.some((p) => Math.abs(p.price - p0.price) > 0.001 || p.currency !== p0.currency)) {
+        return { conflict: true };
+      }
+      const av0 = parseVariantEntryAvailability(matches[0]);
+      return {
+        conflict: false,
+        sourceVariantId: pinnedId,
+        price: p0.price,
+        currency: p0.currency || fallbackCurrency,
+        availability: av0.availability ?? fallbackAvailability,
+        inventoryQuantity: av0.inventoryQuantity ?? fallbackInventoryQuantity,
+      };
+    }
+    if (incompleteVariants || Number(declaredVariantCount) > 1) {
+      return { conflict: true };
+    }
+    return {
+      conflict: false,
+      sourceVariantId: pinnedId,
+      price: fallbackPrice,
+      currency: fallbackCurrency,
+      availability: fallbackAvailability,
+      inventoryQuantity: fallbackInventoryQuantity,
+    };
+  }
+
+  // Unpinned row with explicit variants[]: bind price, availability, and source_variant_id from ONE coherent variant.
+  if (cleanVariants.length > 0) {
+    const candidates = [];
+    for (const v of cleanVariants) {
+      const money = parseVariantEntryPrice(v, fallbackCurrency);
+      if (!money || (fallbackCurrency && money.currency && money.currency !== String(fallbackCurrency).trim().toUpperCase())) continue;
+      const av = parseVariantEntryAvailability(v);
+      const toks = variantEntryTokens(v, restateIds);
+      candidates.push({
+        price: money.price,
+        currency: money.currency || fallbackCurrency,
+        availability: av.availability,
+        inventoryQuantity: av.inventoryQuantity,
+        tier: av.isUnavailable ? 1 : 0,
+        sourceVariantId: toks[0] || null,
+      });
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if (a.price !== b.price) return a.price - b.price;
+        return (a.sourceVariantId ? 0 : 1) - (b.sourceVariantId ? 0 : 1);
+      });
+      const chosen = candidates[0];
+      return {
+        conflict: false,
+        sourceVariantId: chosen.sourceVariantId,
+        price: chosen.price,
+        currency: chosen.currency,
+        availability: chosen.availability ?? (chosen.tier === 1 ? 'out_of_stock' : fallbackAvailability),
+        inventoryQuantity: chosen.inventoryQuantity ?? fallbackInventoryQuantity,
+      };
+    }
+  }
+
+  return {
+    conflict: false,
+    sourceVariantId: null,
+    price: fallbackPrice,
+    currency: fallbackCurrency,
+    availability: fallbackAvailability,
+    inventoryQuantity: fallbackInventoryQuantity,
+  };
+}
+
 function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, nowMs = Date.now() } = {}) {
   const table = row.source_table || sourceTable;
   if (table === 'external_product_seeds') {
@@ -744,6 +985,24 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     const url = row.canonical_url || row.destination_url || null;
     const rawPrice = row.price != null ? row.price : row.price_amount;
     const numPrice = rawPrice != null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) > 0 ? Number(rawPrice) : null;
+    const baseCurrency = row.currency || row.price_currency || null;
+    const restateIds = [row.external_product_id, row.id, row.attached_product_key].filter(Boolean);
+    const seedVariants = Array.isArray(seedData.variants) && seedData.variants.length > 0
+      ? seedData.variants
+      : (Array.isArray(snapshot.variants) ? snapshot.variants : []);
+    const resolvedVariant = resolveVariantScopedPricing({
+      urls: [row.canonical_url, row.destination_url, seedData.canonical_url, seedData.destination_url, snapshot.canonical_url, snapshot.destination_url],
+      explicitPins: [row.attached_variant_id, seedData.attached_variant_id, seedData.selected_variant_id, snapshot.selected_variant_id],
+      variants: seedVariants,
+      incompleteVariants: seedData.variants_incomplete === true || snapshot.variants_incomplete === true,
+      declaredVariantCount: Number(seedData.variant_count || snapshot.variant_count || 0),
+      restateIds,
+      title: row.title || seedData.title || snapshot.title || '',
+      fallbackPrice: numPrice,
+      fallbackCurrency: baseCurrency,
+      fallbackAvailability: row.availability || null,
+      fallbackInventoryQuantity: null,
+    });
     // ADR-009: unlinked external_product_seeds rows have no mirrored catalog seller of record;
     // carry an explicit row seller when present and never mint the sentinel merchant bucket.
     const seedSellerId = typeof row.merchant_id === 'string' && row.merchant_id.trim() ? row.merchant_id.trim() : null;
@@ -752,6 +1011,7 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
       product_id: row.external_product_id || row.id || null,
       product_key: null,
       source_product_id: row.external_product_id || null,
+      ...(resolvedVariant.sourceVariantId ? { source_variant_id: resolvedVariant.sourceVariantId } : {}),
       merchant_id: seedSellerId,
       merchant_name: row.domain || seedData.merchant_display_name || snapshot.merchant_display_name || null,
       platform: 'external_seed',
@@ -766,12 +1026,13 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
       image_url: row.image_url || null,
       catalog_track: 'external_referral',
       source_system: 'external_product_seeds',
-      currency: row.currency || row.price_currency || null,
-      price: numPrice,
-      availability: row.availability || null,
-      inventory_quantity: null,
+      currency: resolvedVariant.conflict ? null : resolvedVariant.currency,
+      price: resolvedVariant.conflict ? null : resolvedVariant.price,
+      availability: resolvedVariant.conflict ? 'out_of_stock' : resolvedVariant.availability,
+      inventory_quantity: resolvedVariant.conflict ? 0 : resolvedVariant.inventoryQuantity,
       seed_data: seedData,
       is_first_party: false,
+      _variant_conflict: resolvedVariant.conflict === true,
     };
     if (trackPriceReadAt) {
       // Unlinked seed price-read date comes from snapshot.extracted_at (refresh timestamp), never catalog import copy.
@@ -783,11 +1044,43 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     return normalized;
   }
   const numPrice = row.price != null && Number.isFinite(Number(row.price)) && Number(row.price) > 0 ? Number(row.price) : null;
+  const payload = row.product_payload && typeof row.product_payload === 'object' ? row.product_payload : {};
+  const payloadSeed = payload.seed_data && typeof payload.seed_data === 'object' ? payload.seed_data : {};
+  const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
+  const rawSkuVariant = row.source_variant_id != null ? canonicalCardVariantToken(row.source_variant_id, restateIds) : null;
+  const urlPinCheck = resolveVariantScopedPricing({
+    urls: [row.canonical_url, payload.canonical_url, payload.destination_url],
+    explicitPins: [],
+    variants: Array.isArray(payload.variants) && payload.variants.length > 0
+      ? payload.variants
+      : (Array.isArray(payloadSeed.variants) ? payloadSeed.variants : []),
+    incompleteVariants: payload.variants_incomplete === true || payloadSeed.variants_incomplete === true,
+    declaredVariantCount: Number(payload.variant_count || payloadSeed.variant_count || 0),
+    restateIds,
+    title: '',
+    fallbackPrice: numPrice,
+    fallbackCurrency: row.currency || null,
+    fallbackAvailability: row.availability || null,
+    fallbackInventoryQuantity: row.inventory_quantity ?? null,
+  });
+  const pinnedUrlSel = parseUrlVariantSelector(row.canonical_url, restateIds);
+  const skuConflictsWithPinnedUrl = Boolean(
+    pinnedUrlSel.conflict
+    || urlPinCheck.conflict
+    || (pinnedUrlSel.variantId && rawSkuVariant && rawSkuVariant !== pinnedUrlSel.variantId),
+  );
+  // If the URL pins a specific variant and the SQL row did not bind that exact SKU (e.g. an unscoped mock or
+  // product-grain row), use the pinned variant's own payload facts rather than a sibling offer's price/stock.
+  const usePayloadPinnedFacts = Boolean(!skuConflictsWithPinnedUrl && pinnedUrlSel.variantId && !rawSkuVariant);
+  const effectiveSourceVariantId = skuConflictsWithPinnedUrl
+    ? null
+    : (rawSkuVariant || pinnedUrlSel.variantId || null);
   const normalized = {
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,
     product_key: row.product_key || null,
     source_product_id: row.source_product_id || null,
+    ...(effectiveSourceVariantId ? { source_variant_id: effectiveSourceVariantId } : {}),
     merchant_id: row.merchant_id || null,
     merchant_name: row.merchant_name || null,
     platform: row.platform || null,
@@ -804,12 +1097,13 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     catalog_track: row.catalog_track || null,
     source_system: row.source_system || null,
     name_norm: row.name_norm || null,
-    currency: row.currency || null,
-    price: numPrice,
-    availability: row.availability || null,
-    inventory_quantity: row.inventory_quantity ?? null,
+    currency: skuConflictsWithPinnedUrl ? null : (usePayloadPinnedFacts ? urlPinCheck.currency : (row.currency || null)),
+    price: skuConflictsWithPinnedUrl ? null : (usePayloadPinnedFacts ? urlPinCheck.price : numPrice),
+    availability: skuConflictsWithPinnedUrl ? 'out_of_stock' : (usePayloadPinnedFacts ? urlPinCheck.availability : (row.availability || null)),
+    inventory_quantity: skuConflictsWithPinnedUrl ? 0 : (usePayloadPinnedFacts ? urlPinCheck.inventoryQuantity : (row.inventory_quantity ?? null)),
     product_payload: row.product_payload || null,
     is_first_party: row.is_first_party === true,
+    _variant_conflict: skuConflictsWithPinnedUrl,
   };
   if (trackPriceReadAt && Object.prototype.hasOwnProperty.call(row, 'price_checked_at')) {
     // Only catalog_offers.price_checked_at dates a catalog row (NEVER product_payload.seed_data.snapshot.extracted_at).
@@ -841,6 +1135,7 @@ function toServedCard(entry) {
     product_id: row.product_id,
     ...(row.product_key ? { product_key: row.product_key } : {}),
     ...(row.source_product_id ? { source_product_id: row.source_product_id } : {}),
+    ...(row.source_variant_id ? { source_variant_id: row.source_variant_id } : {}),
     source,
     source_table: row.source_table,
     ...(row.merchant_id ? { merchant_id: row.merchant_id } : {}),
@@ -1004,10 +1299,27 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
       if (!returned || typeof returned !== 'object') continue;
       const idx = returned[OVERLAY_CARD_INDEX];
       const orig = idx !== undefined ? originalByIndex.get(idx) : (returned.product_id ? originalById.get(returned.product_id) : undefined);
-      const next = { ...returned };
+      let next = { ...returned };
       delete next[OVERLAY_CARD_INDEX];
       if (idx !== undefined && addedCanonicalHint.has(idx)) delete next.merchant_canonical_url;
       if (orig) {
+        const restateIds = [orig.product_key, orig.source_product_id, orig.product_id].filter(Boolean);
+        const origVariant = canonicalCardVariantToken(orig.source_variant_id, restateIds)
+          || parseUrlVariantSelector(orig.canonical_url || orig.product_url || orig.destination_url, restateIds).variantId;
+        const retVariant = canonicalCardVariantToken(
+          next.source_variant_id || next.variant_id || (next.live_read && next.live_read.variant_id),
+          restateIds,
+        );
+        // Never adopt a live price mutation that answered for a different sibling variant ID than the card's bound variant.
+        if (origVariant && retVariant && origVariant !== retVariant) {
+          next = { ...orig };
+        } else {
+          if (orig.source_variant_id && !next.source_variant_id) next.source_variant_id = orig.source_variant_id;
+          if (next.live_read && next.live_read.variant_in_stock === false && origVariant) {
+            next.in_stock = false;
+            next.availability = 'out_of_stock';
+          }
+        }
         if (next[PRICE_READ_AT] === undefined && (Object.prototype.hasOwnProperty.call(orig, PRICE_READ_AT) || orig[PRICE_READ_AT] !== undefined)) {
           next[PRICE_READ_AT] = orig[PRICE_READ_AT];
         }
@@ -1236,16 +1548,44 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
   }
 
-  // Strict name-only verification and negative phrase checks (descriptions never decide).
+  // Strict post-normalization variant/price/currency/stock & name-only verification (descriptions never decide).
   const matchedEntries = [];
   let excludedCount = 0;
   for (const row of rawRows) {
+    if (row._variant_conflict) {
+      excludedCount += 1;
+      continue;
+    }
+    const rowCurrency = typeof row.currency === 'string' ? row.currency.trim().toUpperCase() : '';
+    if (!Number.isFinite(Number(row.price)) || Number(row.price) <= 0 || !rowCurrency || rowCurrency !== servingCurrency) {
+      excludedCount += 1;
+      continue;
+    }
+    if (priceMin != null && Number(row.price) < priceMin) {
+      excludedCount += 1;
+      continue;
+    }
+    if (priceMax != null && Number(row.price) > priceMax) {
+      excludedCount += 1;
+      continue;
+    }
+    const availTier = availabilityTierOf(row);
+    if (inStockOnly) {
+      const explicitInStock = availTier === 0 && (
+        (row.inventory_quantity !== null && row.inventory_quantity !== undefined && Number(row.inventory_quantity) > 0)
+        || (typeof row.availability === 'string' && /^(?:in[_\s-]?stock|available|true)$/i.test(row.availability.trim()))
+      );
+      if (!explicitInStock) {
+        excludedCount += 1;
+        continue;
+      }
+    }
     const match = computeNameMatch(row, parsed);
     if (!match) {
       excludedCount += 1;
       continue;
     }
-    matchedEntries.push({ row, match, isConnected: isConnectedStoreRow(row), availTier: availabilityTierOf(row) });
+    matchedEntries.push({ row, match, isConnected: isConnectedStoreRow(row), availTier });
   }
 
   // Retinoid / strict ingredient exclusions across title and structured ingredient fields.

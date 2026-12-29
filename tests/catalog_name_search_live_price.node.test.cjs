@@ -763,3 +763,114 @@ test('sandbox disables SEARCH_OLD_PRICE_WITHHOLD via oldPriceMode(env)', async (
   assert.equal(res.products[0].commerce_verification, undefined);
   assert.equal(res.metadata.name_search.old_price, undefined);
 });
+
+test('sold-out $199 variant never displays $5 sibling price across seeds, catalog rows, or live overlay (#2917)', async () => {
+  const soldOutPinnedSeed = makeSeedRow({
+    external_product_id: 'ep_dryer_199',
+    title: 'Ionic Hair Dryer',
+    canonical_url: 'https://dryer-shop.com/products/ionic-hair-dryer?variant=199001',
+    destination_url: 'https://dryer-shop.com/products/ionic-hair-dryer?variant=199001',
+    price_amount: '5.00',
+    price: 5,
+    availability: 'in_stock',
+    seed_data: {
+      brand: 'DryerCo',
+      variants: [
+        { variant_id: '199001', title: 'Dryer Unit', price_amount: '199.00', price_currency: 'USD', available: false },
+        { variant_id: '5001', title: 'Nozzle Cap', price_amount: '5.00', price_currency: 'USD', available: true },
+      ],
+    },
+  });
+
+  const conflictingSeed = makeSeedRow({
+    external_product_id: 'ep_conflict_var',
+    title: 'Ionic Hair Dryer Pro',
+    canonical_url: 'https://dryer-shop.com/products/ionic-hair-dryer-pro?variant=199001',
+    destination_url: 'https://dryer-shop.com/products/ionic-hair-dryer-pro?variant=5001',
+    price_amount: '5.00',
+    price: 5,
+    availability: 'in_stock',
+  });
+
+  const mismatchedSkuCatalogRow = makeCatalogRow({
+    product_key: 'pk_mismatched_sku',
+    title: 'Ionic Hair Dryer Travel',
+    name_norm: 'ionic hair dryer travel',
+    canonical_url: 'https://dryer-shop.com/products/ionic-hair-dryer-travel?variant=199001',
+    source_variant_id: '5001', // sibling SKU offer returned by mock
+    price: 5,
+    availability: 'in_stock',
+  });
+
+  const exactSoldOutCatalogRow = makeCatalogRow({
+    product_key: 'pk_exact_199',
+    title: 'Ionic Hair Dryer Studio',
+    name_norm: 'ionic hair dryer studio',
+    canonical_url: 'https://dryer-shop.com/products/ionic-hair-dryer-studio?variant=199002',
+    source_variant_id: '199002',
+    price: 199,
+    availability: 'out_of_stock',
+    inventory_quantity: 0,
+    availability_tier: 1,
+  });
+
+  // 1. Default-off search: sold-out $199 pinned seed uses $199 + in_stock:false (never $5), and conflicts/mismatched SKUs drop.
+  const baseRes = await searchCatalogByName(
+    { query: 'hair dryer', market: 'US' },
+    {
+      env: {},
+      now: () => NOW_MS,
+      queryWithBudget: mockQueryWithBudget({
+        catalogRows: [mismatchedSkuCatalogRow, exactSoldOutCatalogRow],
+        seedRows: [soldOutPinnedSeed, conflictingSeed],
+      }),
+    },
+  );
+  const byId = new Map(baseRes.products.map((p) => [p.product_id, p]));
+  assert.equal(byId.has('ep_conflict_var'), false);
+  assert.equal(byId.has('pk_mismatched_sku'), false);
+  assert.equal(byId.get('ep_dryer_199').price, 199);
+  assert.equal(byId.get('ep_dryer_199').in_stock, false);
+  assert.equal(byId.get('ep_dryer_199').source_variant_id, '199001');
+  assert.equal(byId.get('pk_exact_199').price, 199);
+  assert.equal(byId.get('pk_exact_199').in_stock, false);
+  assert.equal(byId.get('pk_exact_199').source_variant_id, '199002');
+
+  // 2. Under in_stock_only or price_max=50, neither sold-out $199 variant leaks via the $5 sibling price.
+  const stockFiltered = await searchCatalogByName(
+    { query: 'hair dryer', market: 'US', in_stock_only: true },
+    {
+      env: {},
+      now: () => NOW_MS,
+      queryWithBudget: mockQueryWithBudget({
+        catalogRows: [exactSoldOutCatalogRow],
+        seedRows: [soldOutPinnedSeed],
+      }),
+    },
+  );
+  assert.deepEqual(stockFiltered.products, []);
+
+  // 3. Live overlay returning a mismatched sibling variant_id ($5) on a bound $199 variant card is rejected.
+  const overlayGuardRes = await searchCatalogByName(
+    { query: 'hair dryer', market: 'US' },
+    {
+      env: { [LIVE_PRICE_FLAG]: '1' },
+      now: () => NOW_MS,
+      queryWithBudget: mockQueryWithBudget({
+        catalogRows: [exactSoldOutCatalogRow],
+        seedRows: [],
+      }),
+      overlayLivePrices: async (payload) => ({
+        products: payload.products.map((p) => ({
+          ...p,
+          price: 5,
+          source_variant_id: '5001',
+          price_source: 'merchant_live',
+        })),
+      }),
+    },
+  );
+  assert.equal(overlayGuardRes.products[0].price, 199);
+  assert.equal(overlayGuardRes.products[0].in_stock, false);
+  assert.equal(overlayGuardRes.products[0].source_variant_id, '199002');
+});
