@@ -125,17 +125,31 @@ function hasContactIdentity(raw) {
   const text = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '');
   const words = text.replace(/[\p{P}\p{S}\s]+/gu, ' ').trim();
   const compact = words.replace(/ /g, '').normalize('NFC');
-  if (/(?:shipping|delivery|billing|customer|recipient)(?:contact|name)|(?:full|first|last|contact|cardholder)name/iu.test(compact) ||
+  // Machine keys, shipping instructions and consignee fields can appear
+  // before or after the value, including beyond the outbound length limit.
+  if (/(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|traveler|passenger|user|shipto|billto)(?:contact|name)|(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person)|nameon(?:the)?card/iu.test(compact)) return true;
-  if (/\brecipient\b|\b(?:my|is the) card ?holder\b/iu.test(words)) return true;
-  // “Card holder” also names an item. For the two-word form require a
-  // label or assignment, instead of treating all following words as a name.
-  if (/\bcard_?holder(?:\s+|[._-]+)\S/iu.test(text) ||
-      /\b(?:name|contact|card[ _-]?holder)\s*[:=#]/iu.test(text)) return true;
-  if (/(?:姓名|名字|名前|성함|이름)\s*[:=#]/u.test(text)) return true;
-  return /收[件货貨]人|持卡人|[联聯][系係絡络繫](?:人|方式)|姓名/u.test(compact) ||
-    /氏名|[おオ]名前|受[けケ]?取[りリ]?人|[おオ]?届[けケ]先|配送先|送付先|請求先|住所|連絡先|カード(?:名義|所有者)/u.test(compact) ||
-    /수령[인자]|수취인|수신인|받는(?:분|사람)|주문자|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
+  if (/\b(?:recipient|consignee|addressee|attn|attention|care of|bill(?:ed|ing)? ?to|(?:my|is the) card ?holder)\b/iu.test(words) ||
+      /\bc\s*\/\s*o\b/iu.test(text) ||
+      /\b(?:ship|deliver|send|mail)(?: (?:it|this|that|these|those|them|the (?:item|package|order)))? to\b(?! shore\b)|\bshipto\b/iu.test(words) ||
+      /\b(?:delivery|shipping|mailing|billing) (?:to|for)\b/iu.test(words)) return true;
+  // Keep punctuation for key-value separators, including quoted field names.
+  const labels = text.replace(/\p{Quotation_Mark}/gu, '');
+  if (/(?:^|[\W_])(?:name|contact|card[ _-]?holder|shipping|billing|delivery|mailing|buyer|customer|payer|passenger|receiver|order for)\s*(?:[:=#\u2012-\u2015]|\s-)/iu.test(labels) ||
+      /\b(?:name|contact|customer|buyer|card ?holder) is\b/iu.test(words)) return true;
+  // "cardholder" also names a product. Keep narrow merchandise contexts
+  // for an unmarked field while still checking the rest of the input.
+  for (const match of words.matchAll(/\bcard ?holder\b/giu)) {
+    const tail = words.slice(match.index + match[0].length).trim();
+    if (!tail || /^(?:wallets?|slim wallets?|rfid(?: blocking)?|black|brown|blue|red|leather)(?: for (?:men|women|kids))?$/iu.test(tail) ||
+        /^for (?:men|women|kids)$/iu.test(tail) ||
+        /^(?:with|without) (?:a )?(?:zip(?:per)?|coin pocket|rfid(?: blocking)?|strap)$/iu.test(tail)) continue;
+    return true;
+  }
+  if (/(?:姓名|名字|名前|성함|이름)\s*[:=#]/u.test(labels)) return true;
+  return /收[件货貨][人者方]|持卡人|[联聯][系係絡络繫](?:人|方式)|姓名|(?:寄|送|发|發)[给給]|寄[至往]/u.test(compact) ||
+    /氏名|宛[名先]|[おオ]名前|受[けケ]?取[りリ]?[人者]|[おオ]?届[けケ]先|配送先|送付先|請求先|住所|連絡先|カード(?:名義|所有者)/u.test(compact) ||
+    /수령[인자]|수취[인자]|수신인|받(?:는|으시는)(?:분|사람|이)|주문자|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
 }
 
 function hasSensitiveFields(text) {
@@ -230,7 +244,7 @@ const sameWord = word => word.toLowerCase().replace(/s$/u, '');
 
 // Null means the category is unsupported. For a supported category, a null
 // prepared query means the privacy check withheld the search.
-function prepareCategoryQuery(query, category) {
+function prepareCategoryQuery(query, category, prepare = prepareShopifyQuery) {
   if (query.length > SCRUB_INPUT_MAX) return null;
   const named = [category].flat().filter(v => v != null && v !== '');
   if (named.length > 1 || named.some(v => typeof v !== 'string' || v.length > SCRUB_INPUT_MAX || /\p{Nd}|:/u.test(v))) return null;
@@ -242,10 +256,15 @@ function prepareCategoryQuery(query, category) {
   const joined = [query, ...words.filter(word => !has.has(sameWord(word)))].join(' ').trim();
   // A label in a discarded parent ("password > value") still matters.
   const original = [query, ...path, leaf].join(' ').trim();
-  // A hosted search rechecks only joined words. Do not discard a parent
-  // category that identifies the buyer in the remaining query.
-  if (original !== joined && hasContactIdentity(original)) return null;
-  const prepared = original !== joined && !prepareShopifyQuery(original) ? null : prepareShopifyQuery(joined);
+  // Apply the caller's full privacy policy before removing parent labels
+  // and again after combining and deduplicating the outgoing words.
+  // A whole category segment may be a field label, including a parent
+  // discarded before supplier dispatch. Preserve separators like c/o too.
+  const field = [...path, leaf].some(step => /^(?:contact|name|customer|buyer|shipping|billing|delivery|mailing|consignee|receiver|attention|attn|recipient)$/iu
+    .test(step.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Quotation_Mark}]/gu, '').trim()));
+  const withheld = field || !prepare(query) || (named.length && !prepare(named[0])) ||
+    (original !== joined && !prepare(original));
+  const prepared = withheld ? null : prepare(joined);
   return { query: joined, prepared };
 }
 

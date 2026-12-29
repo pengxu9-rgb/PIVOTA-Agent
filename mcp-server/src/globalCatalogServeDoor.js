@@ -102,7 +102,7 @@ import { ToolValidationError } from "./toolValidationError.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 import { deniesCompatibility, relevanceShadow } from "./hostedCatalogRelevance.js";
 
-const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
+const { hasProductWords, hasSensitiveCatalogText, prepareShopifyQuery } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 // Supplemental native OAuth trials never add a direct API-key entitlement.
@@ -308,23 +308,23 @@ function sensitiveHostedText(text) {
 }
 
 function hostedQuery(raw) {
-  if (raw.length > SCRUB_INPUT_MAX) return null;
+  // Hosted calls must pass the supplier policy too, including before a
+  // length cut. A redaction that is acceptable on a direct call vetoes here.
+  const prepared = prepareShopifyQuery(raw);
+  if (!prepared || prepared.redactions) return null;
   const full = raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim();
-  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveHostedText(full)) return null;
-  const prepared = scrubQuery(full);
-  // Check both sides of the length cut. A label identifying a secret can follow the value.
-  return prepared.redactions || sensitiveHostedText(prepared.text) ? null : prepared;
+  return sensitiveHostedText(full) || sensitiveHostedText(prepared.text) ? null : prepared;
 }
 
 /**
  * The same call without its category, and its query with the category's words that it does not have yet:
  * { args, query, prepared }. Null when it names no category, several, or one that is no few words (a code, a link).
  */
-export function categoryAsWords(args, dialect) {
+export function categoryAsWords(args, dialect, prepare) {
   const [from, name] = dialect === "ucp" ? [args?.catalog?.filters, "categories"] : [args, "category"];
   if (!isObj(from) || !(name in from)) return null;
   const { [name]: sent, ...others } = from;
-  const category = catalogSearchQuery.prepareCategoryQuery(searchRequestOf(args, dialect).query, sent);
+  const category = catalogSearchQuery.prepareCategoryQuery(searchRequestOf(args, dialect).query, sent, prepare);
   if (!category) return null;
   let rest = others;
   if (dialect === "ucp") {
@@ -916,7 +916,8 @@ export function createGlobalCatalogServe({
     const door = dialect === "ucp" ? "ucp" : "mcp";
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
-    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door) : null;
+    const prepare = listed.hostedAgentId ? hostedQuery : prepareShopifyQuery;
+    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door, prepare) : null;
     const args = category ? category.args : toolArgs;
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
@@ -926,8 +927,8 @@ export function createGlobalCatalogServe({
         request.query.trim().length > queryLengthLimit.resolveSearchQueryMaxChars()) return skip("query_too_long");
     // Keep the hosted tester's stricter policy, including its redaction veto.
     const raw = category ? category.query : request.query;
-    const own = listed.hostedAgentId ? scrubQuery(request.query) : prepareShopifyQuery(request.query);
-    const prepared = listed.hostedAgentId ? hostedQuery(raw) : category ? category.prepared : own;
+    const own = prepare(request.query);
+    const prepared = category ? category.prepared : own;
     if (!own || !prepared) return skip("query_sensitive");
     // The narrower path must pass both hosted redaction and the provider privacy screen.
     if (sgAlternatives && (!prepareShopifyQuery(raw) || raw.normalize("NFKC").length > catalogSearchQuery.MAX_QUERY_LENGTH)) {
