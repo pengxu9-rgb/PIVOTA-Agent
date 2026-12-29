@@ -27,6 +27,20 @@ const labels = [
   'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
 ];
 const privateInputs = [
+  // Keep the values unrecognizable as names without the surrounding
+  // relationship. Exercise descriptions, mixed scripts and machine keys.
+  ...[
+    'booking holder is', 'ticket holder,', 'reservationHolderIs', 'boarding_pass_holder_is',
+    'ticket holder for', 'booking holder', 'these tickets belong to', 'boarding pass issued to',
+    'passes assigned to', 'travelling under the name', 'boarding pass in the name of',
+    'to be picked up by', 'pick-up by', 'collection by', 'collecting on behalf of',
+    'signed for by', 'delivery accepted by', 'delivered by', 'will collect',
+    '预订人', '預訂人', '取件人', '取貨人', '簽收人', '订票人', '预约人', '乘客姓名',
+    '予約者名', '予約名義', '引き取り人', '宿泊者名', '申込者', '搭乗者氏名',
+    '예약자명', '탑승자명', '예매자 성명', '탑승객 이름', '인수인', '예\u200b약 자 명',
+  ].map(field => 'socks, ' + field + ' zed example'),
+  'socks, zed example will pick up', 'socks, zed example is the booking holder',
+  'socks '.repeat(39) + '예약자명 zed example',
   ...labels.map(label => 'socks, ' + label + ': zed example'),
   'socks, bookingHolder=zed example', 'socks, ＴＩＣＫＥＴ　ＨＯＬＤＥＲ：zed example',
   'socks, booking holder — zed example', 'socks; "pickup contact person" = zed example',
@@ -67,6 +81,11 @@ test('check original category text before dropping parent labels or joining word
 });
 
 const titles = [
+  '登机牌保护套', '登機證收納夾', '取货码标签打印机', '預訂版模型',
+  '搭乗券ホルダー', '予約限定フィギュア', '受け取りボックス', '航空券ケース',
+  '픽업 트럭 매트', '예약 판매 피규어', '탑승권 지갑', '배송 박스',
+  'ticket holder', 'ticket holder for car dashboard', 'boarding pass holder for travel',
+  'name tag holder', 'business card holder',
   'Mojawa Purra Swim: IP68 Waterproof Swimming Headphones with 32GB MP3',
   'Tarte Amazonian clay baked blush',
   'MISSHA Time Revolution Night Repair Ampoule Mask 30g 10ea',

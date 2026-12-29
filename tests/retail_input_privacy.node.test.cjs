@@ -15,6 +15,20 @@ const privateInputs = [
     'booking holder', 'ticket holder', 'reservation holder', 'passenger details', 'name for pickup',
     'person picking up', 'name on order', 'ticket issued to']
     .map(label => 'socks, ' + label + ': zed example'),
+  // Preserve the assignment punctuation and free-form wording of each field.
+  ...[
+    'booking holder is zed example', 'ticket holder is zed example', 'reservation holder is zed example',
+    'booking holder - zed example', 'ticket holder=zed example', 'ticket holder, zed example',
+    'this ticket belongs to zed example', 'hotel booked in the name of zed example',
+    'order placed in the name of zed example', 'order holder: zed example', 'booked for zed example',
+    'name on the order: zed example', 'recipient of goods: zed example', 'travelling under the name zed example',
+    'boarding pass in the name of zed example', 'ticket in the name of zed example', 'pick up by zed example',
+    'to be picked up by zed example', 'pick-up by zed example', 'collecting on behalf of zed example',
+    'signed for by zed example', 'delivery accepted by zed example', 'delivered by zed example',
+    'addressed to zed example', 'guest of record: zed example', 'child passenger: zed example', '乘客姓名：zed example',
+    '预订人：zed example', '取件人：zed example', '予約者名：zed example', '搭乗者氏名：zed example', '受取人：zed example',
+    '예약자명: zed example', '탑승자명: zed example', '수령인: zed example',
+  ].map(field => 'socks, ' + field),
   'G. Sullivan shirt', 'socks Frederic B.', 'Yvette Leroux', 'Chloe Dubois socks', 'socks flight code QX1',
   'socks Rachel Adams', 'Rachel Adams socks', 'Avery Example yoga mat', 'yoga mat Avery Example',
   '王小明 瑜伽垫', 'リップ 黒川雅子', '黒川雅子 リップ', '김민수 요가 매트',
@@ -180,10 +194,17 @@ test('real remote wrapper vetoes private fields before either supplier or shared
   for (const query of privateInputs) await run({ query, market: 'US' });
   for (const fields of privateRoutes) await run({ query: 'socks', ...fields });
   assert.deepEqual(seen, { budget: 0, supplier: 0, primary: 0, logs: [] });
-  await run({ query: 'cotton socks', market: 'US' });
-  assert.equal(seen.budget, 1);
-  assert.equal(seen.supplier, 1);
-  assert.equal(seen.primary, 1);
+  const products = [
+    'cotton socks', 'credit card holder', 'ticket holder', 'boarding pass holder', 'leather ticket holder',
+    'custom name necklace', 'passenger side mirror', 'pickup truck floor mats', 'name tag holder',
+    'business card holder',
+  ];
+  for (const [i, query] of products.entries()) {
+    await run({ query, market: 'US' });
+    assert.equal(seen.budget, i + 1, query);
+    assert.equal(seen.supplier, i + 1, query);
+    assert.equal(seen.primary, i + 1, query);
+  }
 });
 
 test('UCP removes optional context and nested extension fields before discovery wrappers', async () => {
