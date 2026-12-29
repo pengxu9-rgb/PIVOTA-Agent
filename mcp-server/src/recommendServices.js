@@ -93,7 +93,8 @@ function recommendations(body, request, started, now) {
   valid.sort((a, b) => a.amount_minor - b.amount_minor || b.expires_at - a.expires_at ||
     a.vehicle_class.localeCompare(b.vehicle_class, "en"));
   return {
-    service_type: "airport_transfer", source: data.source, environment: data.environment,
+    // The private source is verified above. Expose only the travel supplier's display label.
+    service_type: "airport_transfer", source: "T&L supplier E", environment: data.environment,
     quote_only: true, booking_available: false, pickup_timezone: zone, ...request,
     checked_at: data.checked_at, status: valid.length ? "test_quotes" : "no_matching_quotes",
     guidance: "Development quotes only. Sorted by quoted USD fare in cents for the group. " +

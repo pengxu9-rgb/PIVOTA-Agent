@@ -69,9 +69,10 @@ test('the real native MCP door returns only a development recommendation and no 
   const { service_type, ...wire } = trip;
   assert.deepEqual(JSON.parse(init.body), { ...wire, pickup_time: Date.parse(trip.pickup_time) / 1000 });
   const result = JSON.parse(res.result.content[0].text);
+  assert.equal(result.source, 'T&L supplier E');
   assert.equal(result.recommendations[0].amount_minor, 4900);
   assert.equal(result.booking_available, false);
-  assert.doesNotMatch(JSON.stringify(res), /signed\.token|fixture-traveler|ak_live_|quote_id|checkout_url/);
+  assert.doesNotMatch(JSON.stringify(res), /signed\.token|fixture-traveler|ak_live_|quote_id|checkout_url|evonet|agenzo/i);
 });
 test('no upstream call for missing identity, mixed credentials, purchase arguments, UCP or a revoked grant', async () => {
   const before = calls.length;

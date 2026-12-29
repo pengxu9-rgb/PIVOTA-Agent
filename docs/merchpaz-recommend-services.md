@@ -1,9 +1,10 @@
 # MerchPaz airport transfer quotes
 
-The native MCP tool `recommend_services` compares development fares from Evonet / Agenzo. It covers one direction from JFK Terminal 4 to Grand Central Terminal. A traveler can compare prices and capacity. No vehicle is held. AgenPaz owns any future buyer confirmation and checkout. There is no booking, payment, order, cancellation, purchase token or cart path in this pilot.
+The native MCP tool `recommend_services` compares development fares from **T&L supplier E**. It covers one direction from JFK Terminal 4 to Grand Central Terminal. A traveler can compare prices and capacity. No vehicle is held. AgenPaz owns any future buyer confirmation and checkout. There is no booking, payment, order, cancellation, purchase token or cart path in this pilot.
 
 ## Agent behavior
 
+- Use the returned `source` label `T&L supplier E` for travel and leisure quotes only. The gateway verifies the private backend source before displaying the label. Never use this label to identify a payment provider or authorize a request.
 - Keep service requests separate from retail searches. Do not send trip details to merchandise providers. In a mixed request such as a suitcase plus airport pickup, ask for the transfer details separately.
 - Determine the route, pickup time, number of travelers and number of bags in the user's language. Ask when a detail is missing or ambiguous. A missing luggage count is unknown. A zero means the traveler confirmed no bags.
 - Respect the one supported route and direction. Do not infer an airport, substitute a nearby destination or promise a special requirement such as a child seat or wheelchair access. Never send names, flight numbers, contact details or payment data.

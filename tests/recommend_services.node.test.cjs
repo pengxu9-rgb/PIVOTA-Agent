@@ -108,15 +108,19 @@ test('sorts eligible group fares before expiry and never borrows prices from oth
   const f = fixture({ respond: req => Response.json({ ...req, ...data, quotes }) });
   const result = await f.run();
   assert.deepEqual(result.recommendations.map(q => q.amount_minor), [4250, 5100]);
-  assert.equal(result.source, 'evonet_agenzo');
+  assert.equal(result.source, 'T&L supplier E');
+  assert.doesNotMatch(JSON.stringify(result), /evonet|agenzo/i);
   assert.equal(result.status, 'test_quotes');
   assert.equal(f.calls[0].init.cache, 'no-store');
   assert.equal(f.calls[0].init.redirect, 'error');
   const none = fixture({ respond: req => Response.json({ ...req, ...data, quotes: [] }) });
-  assert.equal((await none.run()).status, 'no_matching_quotes');
+  const empty = await none.run();
+  assert.equal(empty.status, 'no_matching_quotes');
+  assert.equal(empty.source, 'T&L supplier E');
 });
 test('distinguishes empty from invalid, stale, mismatched or sensitive replies and hides diagnostics', async () => {
-  for (const patch of [{ source: 'elsewhere' }, { pickup_time: checked_at }, { passenger_count: 4 }, { token: 'secret' },
+  for (const patch of [{ source: 'elsewhere' }, { source: 'T&L supplier E' }, { source: 'evonet' },
+    { pickup_time: checked_at }, { passenger_count: 4 }, { token: 'secret' },
     { checked_at: checked_at - 61 }, { quote_only: false }, { quotes: Array(6).fill(quote) },
     ...[{ currency: 'EUR' }, { fees_included: true }, { amount_minor: 1.2 }, { expires_at: checked_at },
       { quote_id: 'secret' }, { expires_at: checked_at + 301 }, { vehicle_class: 'call now' }]
