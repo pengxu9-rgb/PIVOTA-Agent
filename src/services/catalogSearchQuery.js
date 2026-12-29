@@ -112,6 +112,7 @@ const CATALOG_DOMAIN_RE = /\b(?:www\.|\S+\.(?:com|org|net|io|shop|co|cc|ai|app)\
 // First-party, hosted and federated searches retain their stricter checks.
 function hasSensitiveCatalogText(text) {
   if (CATALOG_DOMAIN_RE.test(text) || hasSensitiveFields(text)) return true;
+  if (/^(?:credit card holder(?: wallet)?|ship to shore (?:radio|toy)s?)$/iu.test(text)) return false;
   if (/\b(?:address|password|passcode|e-?mail|phone number|call me|my (?:full )?name|ship to|bearer|security code|(?:live|living) at)\b/i.test(text)) return true;
   if (/\b(?:credit card|otp|token|pin code|patient|date of birth|birth ?date|order[ _-]?number)\b/i.test(text)) return true;
   return /\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text);
@@ -123,6 +124,75 @@ const CONTACT_ROLE = /(?:shipping|delivery|billing|mailing|customer|buyer|accoun
 const CONTACT_KEY = new RegExp(CONTACT_ROLE + 's?(?:contact|name|address)|(?:shipto|billto|authorizeduser|accountholder)(?:contact|name)', 'iu');
 const MARKED_ROLE = new RegExp('(?:^|[\\W_])' + CONTACT_ROLE + '\\s*(?:[:=#\\u2012-\\u2015]|\\s-|\\sis\\b)', 'iu');
 const ROLE_CATEGORY = new RegExp('^' + CONTACT_ROLE + '$', 'iu');
+
+// Names, booking references and flight identifiers survive the original
+// address and number scrub. Withhold the whole request when unsure. This
+// conservative local screen is not an identity classifier and must never
+// generate an allowlist permission. A bare unmarked word may be ambiguous.
+const GIVEN = /^(?:aaron|adam|alex(?:ander|andra)?|alice|alicia|amy|ana|andrew|anna|avery|ben(?:jamin)?|bob|brandon|brian|carlos|charlie|chlo[eé]|chris(?:topher)?|dan(?:iel)?|david|diana|emily|emma|ethan|eva|frank|george|hannah|henry|isabella|james|jane|jack|jacob|jason|jennifer|jessica|jim|john|jonathan|jose|juan|julia|karen|kevin|laura|lisa|linda|lucy|luis|maria|mary|michael|mike|nancy|olivia|paul|peter|priya|rachel|rebecca|richard|robert|sam(?:uel)?|sarah?|sophia|steve|susan|taylor|thomas|william|yvette|zachary)$/iu;
+const FAMILY = /^(?:anderson|chen|davis|doe|dubois|evans|garcia|gupta|hernandez|jackson|johnson|jones|kim|kumar|lee|leroux|li|liu|lopez|martinez|miller|mori|nguyen|patel|rodriguez|sato|singh|smith|suzuki|tanaka|wang|wilson|williams|wong|yamamoto|zhang)$/iu;
+const PROPER = /^\p{Lu}[\p{Ll}\p{M}]{1,30}(?:['’\-]\p{Lu}?[\p{Ll}\p{M}]+)?$/u;
+function possibleIdentity(raw) {
+  // Email components resemble names. The outer admission guard withholds
+  // any redaction. Low-level legacy scrub callers receive only safe words.
+  const text = scrubEmails(raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFC'), () => {});
+  if (/\b(?:passengers?|luggage|bags?)\s*[:=#]|\b(?:\d+\s*(?:passengers?|pax)\b|JFK[_ ]?(?:T4|terminal[_ ]4)|GRAND_CENTRAL_TERMINAL|pickup[_ ]local[_ ]datetime)|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/iu.test(text)) return true;
+  if (/(?:[+\uff0b]\s*\d|\(\d{2,4}\))(?:[\s,.·\-/()\u2010-\u2015]*\p{Nd}){6,}/u.test(text) &&
+      !scrubQuery(text).redactions) return true;
+  if (/(?:%40|%2b\d|%[a-f\d]{2}.*%[a-f\d]{2})/iu.test(text)) return true;
+  if (/\b(?:pnr|passenger name record|flight(?:\s*(?:no|number|code|id))?\s*[:#=]?\s*\w*\d|(?:booking|reservation)\s*(?:ref(?:erence)?|number|code|locator|id)|record locator|airport transfer|pickup[_ ]?(?:time|local|date|at|from)|drop[_ -]?off|JFK\s*(?:T\s*4|terminal\s*4))\b|航班|订座号|預訂編號|予約番号|便名|항공편|예약번호/iu.test(text)) return true;
+  // Flight designators can be all letters or contain a digit. Match compact
+  // forms in either case. For spaced pairs avoid treating a size or unit
+  // (e.g. XL 120) as a carrier. A bare short model is also ambiguous.
+  if (/\b(?:aa|ac|ai|as|ba|b6|ca|cx|dl|ek|ey|jl|ke|lh|nh|oz|qf|qr|sq|ua|vs|wn|6e)[ -]?\d{1,4}[a-z]?\b/iu.test(text) ||
+      /(?:^|[^a-zA-Z0-9-])(?:[A-Z]{2}|[A-Z][0-9]|[0-9][A-Z]) \d{3,4}(?![a-zA-Z0-9])/u.test(text.replace(/\b(?:XX?L|XX?S) (?=\d)/gu, ' '))) return true;
+  for (const match of text.matchAll(/(?<![a-z0-9-])(?:[a-z]{2}|\d[a-z])-?\d{2,4}(?![a-z0-9])/giu)) {
+    // A short uppercase model embedded in a brand + model + product title
+    // is different from a free-standing designator appended to a query.
+    if (/^[A-Z]{2}\d{2}$/.test(match[0]) && /^\p{Lu}[\p{L}\p{M}]+ $/u.test(text.slice(0, match.index)) &&
+        /^ (?:\p{Ll}+ ){1,4}\p{Ll}+$/u.test(text.slice(match.index + match[0].length))) continue;
+    return true;
+  }
+  for (const [id] of text.matchAll(/(?<![a-zA-Z0-9])[a-zA-Z0-9]{6}(?![a-zA-Z0-9])/gu)) {
+    // Six-letter all-capital locators are ambiguous in every position,
+    // including the middle of a product phrase.
+    // A known category noun standing as a product word (not a code
+    // following a label) can also have six letters.
+    if (/^[A-Z]{6}$/.test(id) && (text.trim() === id ||
+        !/^(?:MAKEUP|SERUMS|BEAUTY|COTTON|SHIRTS|GLOVES|LOTION|CREAMS|TOWELS|SHIELD|FILTER)$/u.test(id))) return true;
+    if (/[a-z]/i.test(id) && /\d/.test(id) && !/^\d+(?:ml|gb|mah|hz|mg|mm|cm|inch|pk|ct|pcs)$/i.test(id)) return true;
+  }
+  const tokens = text.match(/[\p{Script=Latin}\p{M}][\p{Script=Latin}\p{M}'’\-]*/gu) || [];
+  for (let i = 0; i < tokens.length; i++) {
+    const value = tokens[i];
+    if ((GIVEN.test(value) && (i > 0 || tokens.length <= 2 || FAMILY.test(tokens[i + 1]) || (PROPER.test(tokens[i + 1]) && !PROPER.test(tokens[i + 2])))) ||
+        (FAMILY.test(value) && i > 0 && (i + 1 === tokens.length || PROPER.test(tokens[i-1])))) return true;
+  }
+  // A pair of proper names before/after lowercase search words is
+  // ambiguous even if neither appears in a name vocabulary. Check the
+  // original adjacent words so units, counts and labels remain distinct.
+  const words = text.trim().split(/\s+/u);
+  const lower = word => /^\p{Ll}{2,}$/u.test(word);
+  // A short two-word catalog label may itself be title-cased. Keep
+  // common category paths and option grammar out of the name heuristic.
+  const label = word => /^(?:avenue|street|road|mugs?|body|hair|face|serums?|tint|oil|set|liner|cream|size|gold|shade)$/iu.test(word);
+  // Initial plus surname (or the inverse) is unsafe even without a label.
+  if (/(?:^|\s)(?:\p{Lu}\.\s*\p{Lu}\p{Ll}{2,}|\p{Lu}\p{Ll}{2,}\s+\p{Lu}\.)(?=\s|$)/u.test(text)) return true;
+  if ((words.length >= 4 && PROPER.test(words[0]) && PROPER.test(words[1]) &&
+       !label(words[1]) && words.slice(2).every(lower)) ||
+      (words.length >= 3 && PROPER.test(words.at(-2)) && PROPER.test(words.at(-1)) &&
+       !label(words.at(-1)) && words.slice(0, -2).every(lower)) ||
+      /[,;:]\s*\p{Lu}[\p{Ll}\p{M}'’\-]+\s+\p{Lu}[\p{Ll}\p{M}'’\-]+$/u.test(text)) return true;
+  const compact = text.replace(/[\p{P}\p{S}\s]+/gu, '');
+  // Check original boundaries too. Compaction joins a leading Han name
+  // to a subsequent product noun, hiding its end boundary.
+  const hanName = /[王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭林何罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖田董袁潘于余叶葉杜苏蘇魏吕呂丁沈江钟鍾蔡程方邹鄒熊金陆陸][\p{Script=Han}]{1,2}(?!\p{Script=Han})/u;
+  return hanName.test(text) || hanName.test(compact) ||
+    /(?:^|[\s\p{P}])\p{Script=Han}{2,3}(?:子|郎|美|香|也|雄|夫|恵|介|奈|彦|之|枝)(?=$|[\s\p{P}])/u.test(text) ||
+    /(?:山田|田中|佐藤|佐々木|鈴木|高橋|伊藤|渡辺|山本|中村|小林|加藤|吉田|山口|松本|井上|木村|林田|斎藤|清水|山崎|太郎|花子)/u.test(compact) ||
+    /(?:^|[^가-힣])(?:김|박|최|정|조|윤|장|임|한|오|서|신|권|황|안|송|전|홍|문|배|강|남|이)[가-힣]{2}(?![가-힣])/u.test(text) ||
+    /(?:김|박|최|정|홍)[가-힣]{2}$/u.test(compact);
+}
 
 // Identity labels are a veto for the whole supplier read. Inspect both the
 // full input and the text that would be sent, independent of language or rank
@@ -171,7 +241,9 @@ function hasContactIdentity(raw) {
 }
 
 function hasSensitiveFields(text) {
-  if (hasContactIdentity(text)) return true;
+  if (/パスワード|携帯番号|身[份分][证證]|[驗验][证證][码碼]|비밀번호|환자이름/.test(
+    text.normalize('NFKC').replace(/[\p{P}\p{S}\s\p{Default_Ignorable_Code_Point}]/gu, ''))) return true;
+  if (hasContactIdentity(text) || possibleIdentity(text)) return true;
   if (/\b(?:my phone|ship it to|(?:deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
   if (/\b(?:card number|account number|cvv2?|cvc2?|ssn|one[ -]time code|api[ _-]?key|client[ _-]?secret|access[ _-]?token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
   if (/\b(?:my pin|pin (?:is|number|\d+)|(?:verification|confirmation|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details))\b/i.test(text)) return true;

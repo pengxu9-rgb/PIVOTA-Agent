@@ -1,4 +1,5 @@
-import { ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
+import { invalidSearchMarket, ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
 import { describeToolError, describeToolErrorReason, noteToolCall, resultCountOf, toolErrorFieldsOf } from "./toolCallOutcome.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import sandbox from "../../src/config/sandbox.js";
@@ -109,10 +110,26 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
         // (src/config/sandbox.js). Read per call. Anywhere else `marked` is the identity and nothing changes.
         const inSandbox = sandbox.isSandbox();
         const marked = (result) => (inSandbox ? sandbox.markSandboxToolResult(result) : result);
+        const withheld = retailPrivacy.privateRetailArgs(params.name, params.arguments);
+        const privateResponse = withheld || retailPrivacy.ambiguousRetailTitle(params.name, params.arguments);
         try {
+          // Runs outside all discovery wrappers, including hosted ranking, direct
+          // name search and UCP. A rejected request never even reaches the cache.
+          if (withheld) {
+            const market = params.arguments?.market;
+            if (params.name === "search_catalog" && market != null && typeof market !== "string") {
+              throw invalidSearchMarket(market);
+            }
+            throw new ToolValidationError("Send only product details. Omit personal and itinerary information.");
+          }
+          if (params.name === "search_catalog" && params.arguments?.catalog !== undefined) {
+            callArgs[1] = { ...params.arguments, catalog: retailPrivacy.projectCatalog(params.arguments.catalog) };
+          }
           const value = await surface.callTool(...callArgs);
           noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value, params.name) }));
-          return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+          const reply = ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+          if (privateResponse) reply.headers["cache-control"] = "private, no-store";
+          return reply;
         } catch (error) {
           const recall = hostedSearchFailure(params.name, error, isHostedRecallFailure);
           const reported = recall || error;
@@ -136,7 +153,9 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
             ...describeToolError(reported),
             ...describeToolErrorReason(reported),
           }));
-          return ok(id, result);
+          const reply = ok(id, result);
+          if (privateResponse) reply.headers["cache-control"] = "private, no-store";
+          return reply;
         }
       }
 

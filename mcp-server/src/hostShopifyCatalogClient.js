@@ -1,3 +1,4 @@
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 import { countIncompleteCatalog, incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
@@ -106,7 +107,12 @@ export function createHostShopifyCatalogClient({
     if (name !== "search_catalog") filters.available = false;
     if (sellerHost) filters.shops = [sellerHost];
     // { min?, max? } in minor units of `currency`. The caller still checks each option: the catalog converts currencies.
-    if (price) filters.price = price;
+    if (price) {
+      const { min, max } = price;
+      if ((min === undefined && max === undefined) ||
+          [min, max].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) badArgument();
+      filters.price = { min, max };
+    }
     const args = {
       meta: { "ucp-agent": { profile: profileUrl } },
       catalog: { ...catalog, filters, context: { address_country: market, currency } },
@@ -214,6 +220,7 @@ export function createHostShopifyCatalogClient({
   return {
     search({ query, limit = 5, ...context }) {
       if (typeof query !== "string" || !query.trim() || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 50) badArgument();
+      if (retailPrivacy.isPrivateRetailText(query)) badArgument();
       return read("search_catalog", context, { query: query.trim(), pagination: { limit } });
     },
     async getProduct({ id, ...context }) {

@@ -1,3 +1,4 @@
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 // The PUBLIC read-only MCP tool surface — the auth:none tier an app directory (OpenAI Apps SDK) points at.
 // A strict subset of the commerce surface: the four discovery/intelligence read tools, no money, nothing
 // user-scoped. Anonymous by construction: the session context handed to the commerce surface is ALWAYS
@@ -296,8 +297,8 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
         staleMs: cacheStaleMs,
         maxEntries: Number(env.PUBLIC_READ_CACHE_MAX) > 0 ? Number(env.PUBLIC_READ_CACHE_MAX) : 300,
         cachePolicy: (computed) => publicReadCachePolicy(computed, { ttlMs: cacheTtlMs, staleMs: cacheStaleMs, emptyTtlMs }),
-        onRevalidateError: (err, key) => {
-          if (logger) logger.warn({ err: err?.message || String(err), key }, "public_read cache revalidation failed (stale kept)");
+        onRevalidateError: () => {
+          if (logger) logger.warn({}, "public_read cache revalidation failed (stale kept)");
         },
       })
     : null;
@@ -311,6 +312,9 @@ export function createPublicReadToolSurface(executor, { log, filterChainResolvab
       throw new UnknownToolError(toolName);
     }
     const observe = options && typeof options.observe === "function" ? options.observe : null;
+    if (retailPrivacy.privateRetailArgs(toolName, toolArgs)) {
+      throw new ToolValidationError("Send only product details. Omit personal and itinerary information.");
+    }
     const args = canonicalizeToolArgs(toolArgs);
     const computed = cache
       ? await cache.getOrCompute(cacheKeyFor(toolName, args), () => computeTool(toolName, args), {

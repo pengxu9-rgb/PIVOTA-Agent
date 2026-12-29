@@ -80,12 +80,19 @@ const details = (f, offer_ref, quantity = 1, destination = market) => f.catalog.
   { offer_ref, quantity, market: destination }, buyer,
 );
 
-test("sensitive host searches keep the indexed results without a Shopify request", async () => {
+test("private or mixed host input stops before indexed or Shopify reads", async () => {
   const f = fixture();
-  for (const query of ["lip oil password sunflower", "lip oil 15 Fictional St", "lip oil buyer@example.com"]) {
-    const found = await f.catalog.search_products({ query, market }, buyer);
-    assert.deepEqual(found.products.map(row => row.product_id), [f.row.product_id]);
+  let indexed = 0;
+  const local = createHostCatalog({ surface: { callTool() { indexed++; return { products: [] }; } } });
+  for (const args of [
+    ...["lip oil password sunflower", "lip oil 15 Fictional St", "lip oil buyer@example.com",
+      "lip oil Alex Smith", "lip oil UA1234", "lip oil PNR: XR5TR2"].map(query => ({ query, market })),
+    { query: "lip oil", market, pickup: "JFK_T4" }, { query: "lip oil", market, passenger_count: 2 },
+    { query: "lip oil", market, limit: { luggage_count: 2 } },
+  ]) {
+    for (const catalog of [f.catalog, local]) await assert.rejects(catalog.search_products(args, buyer), { code: "OFFER_UNAVAILABLE" });
   }
+  assert.equal(indexed, 0);
   assert.equal(f.calls.length, 0);
   await search(f);
   assert.equal(f.calls[0].catalog.query, "Tinted Lip Oil");

@@ -147,7 +147,7 @@ test('2. the lane receives a namespaced agent uid, no profile, bounded budget, a
     isEnabled: () => true,
     budgetMs: 4000,
   });
-  const res = await h({ payload: { need: '  a gentle retinol for beginners  ', constraints: { budget: 'under $40', avoid: ['fragrance', 'alcohol'], nested: { a: 1 }, __proto__x: 'x', n: 3, b: true }, language: 'cn', limit: 3 } }, { agent_id: 'agent_minds' });
+  const res = await h({ payload: { need: '  a gentle retinol for beginners  ', constraints: { budget: 'under $40', avoid: ['fragrance', 'alcohol'], quantity: 3, fragrance_free: true }, language: 'cn', limit: 3 } }, { agent_id: 'agent_minds' });
   assert.equal(seen.ctx.aurora_uid, 'agent:agent_minds');
   assert.equal(seen.profile, null);
   assert.deepEqual(seen.recentLogs, []);
@@ -157,13 +157,20 @@ test('2. the lane receives a namespaced agent uid, no profile, bounded budget, a
   assert.equal(seen.focus, 'a gentle retinol for beginners');
   assert.equal(seen.ctx.lang, 'CN');
   assert.match(seen.message, /^ASK\[CN\] a gentle retinol for beginners :: /);
-  // constraints: strings only, arrays joined, numbers/booleans rendered, nested objects stringified
+  // constraints: strings only, arrays joined, numbers/booleans rendered, nested objects refused before a model call
   const asked = JSON.parse(seen.message.split(' :: ')[1]);
   assert.equal(asked.budget, 'under $40');
   assert.equal(asked.avoid, 'fragrance, alcohol');
-  assert.equal(asked.n, '3');
-  assert.equal(asked.b, 'yes');
-  assert.equal(asked.nested, '{"a":1}');
+  assert.equal(asked.quantity, '3');
+  assert.equal(asked.fragrance_free, 'yes');
+  for (const extra of [{ nested: { a: 1 } }, { __proto__x: 'x' }, { avoid: [{ pickup: 'JFK' }] },
+    { avoid: ['alex@example.test'] }, { pickup_local_datetime: '2027-04-10T16:00' }]) {
+    const before = seen;
+    const denied = await h({ payload: { need: 'retinol', constraints: extra } });
+    assert.equal(denied.metadata.reason, 'private_input');
+    assert.equal(denied.subject.text, null);
+    assert.equal(seen, before);
+  }
   assert.equal(res.metadata.limit, 3);
   assert.equal(agentLaneUid({}), 'agent:anonymous');
   assert.equal(agentLaneUid({ agent_id: 'x' }), 'agent:x');
