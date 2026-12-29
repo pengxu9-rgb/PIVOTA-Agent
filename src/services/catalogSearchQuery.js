@@ -129,10 +129,34 @@ const ROLE_CATEGORY = new RegExp('^' + CONTACT_ROLE + '$', 'iu');
 // the label rather than trying to recognize a person's name in its value.
 const CONTACT_PARTY = new RegExp('(?:' + CONTACT_ROLE + '|pickup|dropoff|driver|card|booking|ticket|reservation)' +
   '(?:person|owner|contact|name)', 'iu');
-function bookingIdentity(words, compact) {
-  return CONTACT_PARTY.test(compact) ||
-    /(?:contact|name)(?:on|for|of|in)(?:the|my|our)?(?:reservation|booking|ticket|boardingpass|transfer|ride|passenger|delivery)/iu.test(compact) ||
-    /(?:book(?:ing|ed)|reserv(?:ation|ed)|ticket(?:ed)?)(?:is)?(?:under|inthenameof)/iu.test(compact) ||
+// Check the field side of an assignment, even for an unfamiliar phrase
+// between a role and its value. Keep the full field boundary so a bare
+// merchandise query such as "ticket holder" stays usable. A separator in
+// the product text must not clear a subsequent field.
+const PERSONAL_FIELD = new RegExp('\\b(?:' + CONTACT_ROLE +
+  '|contact|name|person|owner|rider|pax|driver|book(?:ing|ed)|reserv(?:ation|ed)|ticket|boarding pass|flight|pick ?up|drop ?off|order|invoice)\\b', 'iu');
+function markedPersonalField(text) {
+  if (!/[:=#\u2012-\u2015]|\s-/u.test(text)) return false;
+  const fields = text.replace(/([a-z])([A-Z])/gu, '$1 $2').split(/([:=#\u2012-\u2015]|\s-)/u);
+  for (let i = 1; i < fields.length; i += 2) {
+    const words = fields[i - 1].replace(/[\p{P}\p{S}\s]+/gu, ' ').trim().split(' ');
+    const label = words.slice(-8).join(' ');
+    if (!PERSONAL_FIELD.test(label)) continue;
+    // A dash or # can also mark a product option. Require another
+    // personal cue before treating that separator as an assignment.
+    if (fields[i] === ':' || fields[i] === '=' ||
+        /\b(?:name|contact|owner|holder|person|details|info|under|to|for)\b/iu.test(label)) return true;
+  }
+  return false;
+}
+
+function bookingIdentity(text, words, compact) {
+  return markedPersonalField(text) || CONTACT_PARTY.test(compact) ||
+    /(?:contact|name)(?:printed|shown|listed|registered|associated|linked)?(?:on|for|of|in|with)(?:the|my|our)?(?:airline|flight|train|hotel|travel)?(?:reservation|booking|ticket|boardingpass|transfer|ride|passenger|delivery|pickup|collection|order|invoice|receipt)/iu.test(compact) ||
+    /(?:book(?:ing|ed)|reserv(?:ation|ed)|ticket(?:ed)?|order)(?:is|was)?(?:made|placed|created|held|registered)?(?:under|inthenameof)/iu.test(compact) ||
+    /(?:ticket|booking|reservation|order|invoice)(?:is|was)?(?:issued|assigned|billed|registered)(?:to|for)/iu.test(compact) ||
+    /(?:person|guest|customer)(?:whois|who|to)?(?:pick(?:ing)?up|collect(?:ing)?)/iu.test(compact) ||
+    /(?:passenger|guest|travell?er|rider|pax)(?:details|information|info)/iu.test(compact) ||
     /\b(?:passenger|guest|travell?er|rider|pax) (?:number |no )?(?:\p{Nd}+|one|two|three|four|five|six|seven|eight|nine|ten)\b/iu.test(words);
 }
 
@@ -247,7 +271,7 @@ function hasContactIdentity(raw) {
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (bookingIdentity(words, compact) || CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
+  if (bookingIdentity(text, words, compact) || CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person|number|phone|email)|nameon(?:the)?card/iu.test(compact)) return true;
   // Delivery notes are free text. Withhold the whole request without
   // attempting to infer a person's name or forwarding part of a note.

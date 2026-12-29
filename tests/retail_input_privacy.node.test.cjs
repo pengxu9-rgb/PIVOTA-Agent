@@ -10,7 +10,10 @@ const { createShopifyGlobalCatalogLane } = require('../src/services/shopifyGloba
 // shared cache key builder as well as the requests that could reach it.
 const privateInputs = [
   ...['contact on booking', 'booked under', 'name on reservation', 'reservation under',
-    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket']
+    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket',
+    'name printed on ticket', 'name on airline ticket', 'booking made under', 'name associated with reservation',
+    'booking holder', 'ticket holder', 'reservation holder', 'passenger details', 'name for pickup',
+    'person picking up', 'name on order', 'ticket issued to']
     .map(label => 'socks, ' + label + ': zed example'),
   'G. Sullivan shirt', 'socks Frederic B.', 'Yvette Leroux', 'Chloe Dubois socks', 'socks flight code QX1',
   'socks Rachel Adams', 'Rachel Adams socks', 'Avery Example yoga mat', 'yoga mat Avery Example',
