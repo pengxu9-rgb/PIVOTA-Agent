@@ -32,6 +32,7 @@ test('the files that send through a harness are the ones this covers', () => {
     'price_verification_log_fixture.node.test.cjs',
     'price_verification_log_golden.node.test.cjs',
     'recall_ucp_projection.node.test.cjs',
+    'recommend_services_mcp.node.test.cjs',
     'recommendation_price_tiers_door_cache.node.test.cjs',
     'search_overdue_read_doors.node.test.cjs',
     'search_sent_falsy_market_door.node.test.cjs',
