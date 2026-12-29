@@ -117,7 +117,29 @@ function hasSensitiveCatalogText(text) {
   return /\b\d+[a-z]?\s+.{1,64}\s+(?:street|st|ave|avenue|road|rd|drive|dr|lane|ln|blvd|boulevard|way|court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|square|sq)\b/i.test(text);
 }
 
+// Identity labels are a veto for the whole supplier read. Inspect both the
+// full input and the text that would be sent, independent of language or rank
+// flags. Compacted forms are for detection only, never retrieval or logging.
+function hasContactIdentity(raw) {
+  if (typeof raw !== 'string') return true;
+  const text = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '');
+  const words = text.replace(/[\p{P}\p{S}\s]+/gu, ' ').trim();
+  const compact = words.replace(/ /g, '').normalize('NFC');
+  if (/(?:shipping|delivery|billing|customer|recipient)(?:contact|name)|(?:full|first|last|contact|cardholder)name/iu.test(compact) ||
+      /contact(?:info|details|person)|nameon(?:the)?card/iu.test(compact)) return true;
+  if (/\brecipient\b|\b(?:my|is the) card ?holder\b/iu.test(words)) return true;
+  // “Card holder” also names an item. For the two-word form require a
+  // label or assignment, instead of treating all following words as a name.
+  if (/\bcard_?holder(?:\s+|[._-]+)\S/iu.test(text) ||
+      /\b(?:name|contact|card[ _-]?holder)\s*[:=#]/iu.test(text)) return true;
+  if (/(?:姓名|名字|名前|성함|이름)\s*[:=#]/u.test(text)) return true;
+  return /收[件货貨]人|持卡人|[联聯][系係絡络繫](?:人|方式)|姓名/u.test(compact) ||
+    /氏名|[おオ]名前|受[けケ]?取[りリ]?人|[おオ]?届[けケ]先|配送先|送付先|請求先|住所|連絡先|カード(?:名義|所有者)/u.test(compact) ||
+    /수령[인자]|수취인|수신인|받는(?:분|사람)|주문자|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
+}
+
 function hasSensitiveFields(text) {
+  if (hasContactIdentity(text)) return true;
   if (/\b(?:my phone|ship it to|(?:deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
   if (/\b(?:card number|account number|cvv2?|cvc2?|ssn|one[ -]time code|api[ _-]?key|client[ _-]?secret|access[ _-]?token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
   if (/\b(?:my pin|pin (?:is|number|\d+)|(?:verification|confirmation|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details))\b/i.test(text)) return true;
@@ -220,6 +242,9 @@ function prepareCategoryQuery(query, category) {
   const joined = [query, ...words.filter(word => !has.has(sameWord(word)))].join(' ').trim();
   // A label in a discarded parent ("password > value") still matters.
   const original = [query, ...path, leaf].join(' ').trim();
+  // A hosted search rechecks only joined words. Do not discard a parent
+  // category that identifies the buyer in the remaining query.
+  if (original !== joined && hasContactIdentity(original)) return null;
   const prepared = original !== joined && !prepareShopifyQuery(original) ? null : prepareShopifyQuery(joined);
   return { query: joined, prepared };
 }
