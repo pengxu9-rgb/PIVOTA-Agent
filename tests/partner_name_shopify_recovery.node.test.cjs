@@ -236,6 +236,43 @@ test('reject contradictory stock, seller, market and price evidence on both side
   failed(await run({ admission: { rows: [{ n: 1, allowed: true, market_country: 'JP' }] } }));
 });
 
+test('option completeness, explicit confirmation and all money carriers bind both reads', async () => {
+  const prior = product_payload => ({ rows: [{ ...priced, product_key: 'prior', title: 'Shower Gel', product_payload }] });
+  const product = patch => {
+    const p = offer();
+    Object.assign(p.variants[0], patch);
+    return p;
+  };
+  const clean = {
+    requested_option_confirmed: true, variants_incomplete: false, offers_incomplete: false,
+    catalog_list_price: { amount_minor: 1200, currency: 'USD' },
+    pricing: { min: { price_trusted: true, amount: '12.00', currency: 'USD' } },
+  };
+  recovered(await run({ first: prior(clean), products: [product(clean)] }), 'db_error');
+  for (const patch of [
+    { variants_incomplete: true }, { offers_incomplete: true }, { requested_option_confirmed: false },
+    { variantsIncomplete: true }, { offersIncomplete: true }, { requestedOptionConfirmed: null },
+    { has_more_offers: true }, { hasMoreVariants: true }, { offers_complete: false },
+    { variants: [{}], variant_count: 2 }, { offers: [{}], offerCount: 0 },
+    { variants: [{ requestedOptionConfirmed: false }] }, { external_seed: { snapshot: { price_trusted: false } } },
+    { catalog_list_price: { price_trusted: false } }, { catalogListPrice: { amountMinor: 0 } },
+    { price: { amount: 1200, currency: 'USD', min: { price_trusted: false } } },
+    { price: { amount: 1200, currency: 'USD', min: { currency: 'SGD' } } },
+    { pricing: { current: { amount: 0, currency: 'USD' } } }, { offerPrice: { min: false } },
+    { seller: { domain: 'seller.example', offer_catalog_track: 'citation' } },
+    ...['amount', 'value', 'price_amount', 'priceAmount', 'current_price', 'currentPrice',
+      'sale_price', 'salePrice', 'min_price', 'minPrice', 'amount_minor', 'amountMinor']
+      .map(key => ({ pricing: { min: { [key]: '0', currency: 'USD' } } })),
+  ]) {
+    const first = await run({ first: prior(patch) });
+    assert.equal(first.calls.quota, 0, JSON.stringify(patch));
+    veto(first);
+    const second = await run({ products: [product(patch)] });
+    assert.equal(second.calls.sent.length, 1);
+    failed(second);
+  }
+});
+
 test('only an ordinary title miss can authorize retry after the seed reader fails', async () => {
   const miss = { ...priced, title: 'Shower gel', product_key: 'unrelated', inventory_quantity: 1 };
   for (const change of [
