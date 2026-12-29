@@ -1,5 +1,6 @@
 import { countIncompleteCatalog, incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
+import identity from "../../src/services/catalogOfferIdentity.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
 
 // A Retry-After past this is not honoured for longer: one answer must not shut every buyer's reads for hours.
@@ -164,11 +165,21 @@ export function createHostShopifyCatalogClient({
           if (strict) continue;
           incomplete.add(p.id);
         }
+        // Check before projection can erase a mismatch. Do not apply
+        // discovery rules to product detail or checkout reads.
+        if (check && (identity.conflictingVariantFacts(p) || identity.conflictingRequestFacts(catalog.query, p, { checkTitle: false }) ||
+            (p.variants.length === 1 && identity.conflictingRequestFacts(catalog.query, p.variants[0], { checkTitle: false })))) {
+          mark(p.id, "variant_validation");
+          continue;
+        }
         // Compatibility results may still list options, but a lossy
         // normalization must never turn one into an exact selection.
         if (!strict && check && p.variants.some(v => !check(v, currency))) mark(p.id, "variant_validation");
-        const variants = p.variants.map(v => strict && !check(v, currency)
-          ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
+        const variants = p.variants.map(v => {
+          if (strict && !check(v, currency)) return null;
+          if (check && v?.id && identity.conflictingVariantFacts(v, v.id)) return null;
+          return safeVariant(v, sellerHost, currency, catalog.ids || []);
+        }).filter(Boolean);
         if (p.variants.length !== variants.length) mark(p.id, "dropped_variants", p.variants.length - variants.length);
         const page = p.variants_page_info;
         const hasNext = page?.has_next_page === true || page?.next_cursor;

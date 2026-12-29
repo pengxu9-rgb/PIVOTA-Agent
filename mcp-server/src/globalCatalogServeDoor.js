@@ -1221,7 +1221,7 @@ export function createGlobalCatalogServe({
       const observer = allowAnswer() ? {
         observe(row, product, variants) {
           options.answerRank.observe(row, product, variants);
-          if (options.answerRank.canLead(row, true)) discovery?.observe(row, product, variants);
+          if (options.answerRank.canLead(row, true, p.query)) discovery?.observe(row, product, variants);
         },
       } : discovery;
       const items = itemsOf(r, p, compare || Boolean(observer), observer);
@@ -1303,7 +1303,7 @@ export function createGlobalCatalogServe({
           !r.products?.[incompleteCatalog] && !replacesOwn(p) && cleanSearch(value) &&
           ranked() && primaryEnabled() && canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
         const ordered = options.primaryTitle.reorder(merged.value);
-        if (ordered !== merged.value && canLeadPrimary(ordered.products?.[0])) {
+        if (ordered !== merged.value && canLeadPrimary(ordered.products?.[0], p.query)) {
           unranked ??= merged.value;
           primaryChanged = true;
           merged.value = ordered;
@@ -1328,8 +1328,8 @@ export function createGlobalCatalogServe({
           // A partial page or a held option must not fall through to an
           // older exact-title instruction when comparison cannot run.
           const veto = !transaction && guarding() && (!allowAnswer() || merged.duplicates ||
-            appended.some(row => !options.answerRank.canLead(row, true)) ||
-            merged.value.products.some(row => !options.answerRank.canLead(row, false)));
+            appended.some(row => !options.answerRank.canLead(row, true, p.query)) ||
+            merged.value.products.some(row => !options.answerRank.canLead(row, false, p.query)));
           if (review || (hint && !veto)) {
             unranked ??= merged.value;
             // A late opt-out may remove the review but cannot restore a vetoed instruction.

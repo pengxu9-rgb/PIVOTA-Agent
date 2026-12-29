@@ -750,7 +750,7 @@ test('nothing is kept: the module imports nothing that writes and holds counters
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
   for (const [name, imports] of [
     ['hostedSearchWording', ['../../src/services/catalogSearchQuery.js']],
-    ['hostedAnswerRank', ['../../src/services/catalogSearchQuery.js', '../../src/services/ucpLiveOfferRead.js',
+    ['hostedAnswerRank', ['../../src/services/catalogOfferIdentity.js', '../../src/services/catalogSearchQuery.js', '../../src/services/ucpLiveOfferRead.js',
       './catalogOptionProof.js', './hostedSearchAccuracy.js']],
   ]) {
     const moduleText = fs.readFileSync(path.join(ROOT, 'mcp-server/src', name + '.js'), 'utf8');
@@ -775,8 +775,9 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   const guidance = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedSearchAccuracy.js'), 'utf8');
   const rank = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCrossSourceRank.js'), 'utf8');
   assert.deepEqual([...rank.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]).sort(),
-    ['../../src/services/catalogDiscovery.js', '../../src/services/ucpLiveOfferRead.js', './catalogOptionProof.js', './hostedTitleCandidate.js']);
-  const titles = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedTitleCandidate.js'), 'utf8');
+    ['../../src/services/catalogDiscovery.js', '../../src/services/catalogOfferIdentity.js', '../../src/services/ucpLiveOfferRead.js', './catalogOptionProof.js', './hostedTitleCandidate.js']);
+  const titles = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedTitleCandidate.js'), 'utf8') +
+    fs.readFileSync(path.join(ROOT, 'src/services/catalogOfferIdentity.js'), 'utf8');
   assert.doesNotMatch(titles, /\b(?:require\(|import\s|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|createWriteStream|localStorage|setex)/);
   assert.doesNotMatch(rank, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);
   const guard = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedPrimaryModel.js'), 'utf8');

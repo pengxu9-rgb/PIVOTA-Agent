@@ -1,6 +1,7 @@
 // Compare the final positions on this request only. An omitted provider
 // field cannot clear a hold. Keep an eligibility bit per normalized option,
 // never seller text, raw option data, or a reusable product identifier.
+import identity from "../../src/services/catalogOfferIdentity.js";
 import privacy from "../../src/services/catalogSearchQuery.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
 import { discoveryEvidence, rankingHold } from "./catalogOptionProof.js";
@@ -12,18 +13,20 @@ function held(row, groups) {
   return live.searchCardHeld(row) || rankingHold(row, "US", "USD", groups);
 }
 
-function usable(row, supplier) {
+function usable(row, supplier, query) {
   if (held(row, supplier ? ["catalog_variants"] : ["variants", "offers"])) return false;
+  if (identity.conflictingVariantFacts(row) || (query && identity.conflictingRequestFacts(query, row, { checkTitle: !supplier }))) return false;
   for (const options of [row.variants, row.offers]) {
     if (options == null) continue;
-    if (!Array.isArray(options) || options.length > 100 || options.some(option => held(option))) return false;
+    if (!Array.isArray(options) || options.length > 100 || options.some(option => held(option) ||
+        identity.conflictingVariantFacts(option) || (query && identity.conflictingRequestFacts(query, option)))) return false;
   }
   return true;
 }
 
 // The primary title promotion can also run independently of an answer comparison.
-export function canLeadPrimary(row) {
-  return usable(row, false);
+export function canLeadPrimary(row, query) {
+  return usable(row, false, query);
 }
 
 // The host interprets the buyer's language. Neither title overlap nor the
@@ -41,8 +44,8 @@ export function beginAnswerComparison() {
             projected.product_url === option.url && (eligible(option) || projected.catalog_available === false);
         }) && shown.some(eligible)) visible.add(row);
   }
-  function canLead(row, supplier) {
-    return usable(row, supplier) && (!supplier || visible.has(row));
+  function canLead(row, supplier, query) {
+    return usable(row, supplier, query) && (!supplier || visible.has(row));
   }
   function note(query, products, shopifyRows, { existingHint = false } = {}) {
     if (typeof query !== "string" || !query || query.length > privacy.MAX_QUERY_LENGTH ||
@@ -63,7 +66,7 @@ export function beginAnswerComparison() {
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         if (!row || typeof row !== "object" || Array.isArray(row)) return null;
-        if (!canLead(row, rows === shopifyRows)) indexes.push(i + 1);
+        if (!canLead(row, rows === shopifyRows, query)) indexes.push(i + 1);
       }
       if (indexes.length) blocked.push({ source, indexes });
       vetoes += indexes.length;

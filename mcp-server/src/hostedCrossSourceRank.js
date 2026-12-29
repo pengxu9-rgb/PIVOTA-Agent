@@ -1,5 +1,6 @@
 // This is a comparison of the two final, visible lists. It cannot select an
 // option, suppress a result, mint a price, change a page or initiate a read.
+import identity from "../../src/services/catalogOfferIdentity.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
 import { titleCandidate } from "./hostedTitleCandidate.js";
@@ -307,6 +308,7 @@ function compatible(query, row) {
 }
 
 function primaryScore(query, row) {
+  if (identity.conflictingVariantFacts(row) || identity.conflictingRequestFacts(query, row)) return 0;
   if (!discovery.eligibleCatalogRow(row) || !compatible(query, row) ||
       row.catalog_variants || row.store_check) return 0;
   const variants = row.variants ?? [], offers = row.offers ?? [];
@@ -315,6 +317,7 @@ function primaryScore(query, row) {
   // Check each primary offer here, before its position can enter either hint.
   if (rankingHold(row, "US", "USD", ["variants", "offers"], { allowVerifiedRead: true })) return 0;
   for (const child of [...variants, ...offers]) {
+    if (identity.conflictingVariantFacts(child) || identity.conflictingRequestFacts(query, child)) return 0;
     if (held(child) || rankingHold(child, "US", "USD", [], { allowVerifiedRead: true }) ||
         !compatible(query, child) || !optionAgrees(query, child.title) || !optionAgrees(query, child.name)) return 0;
   }

@@ -505,3 +505,29 @@ test('an incomplete raw option is withheld before its supplier metadata disappea
     }
   }
 });
+
+test('literal title cannot rehabilitate a different SKU or a substitute specification', async () => {
+  const query = 'Nordstar N74 28 inch suitcase';
+  const base = { title: query, brand: 'Nordstar', source_variant_id: '17', price_variant_id: 17,
+    stock_variant_id: '17', option_variant_id: '17', price: 199 };
+  const checks = [
+    { brand: 'Starfall' }, { size: '20in' }, { selected_variant_id: '16' }, { price_variant_id: '16' },
+    { stockVariantId: '16' }, { option_variant_id: '16' }, { inventory: { variant_id: '16' } },
+    { price_source: 'parent_min_price' }, { product_url: 'https://store.example/products/case?variant=18' },
+  ];
+  const catalog = [product(1, 'Travel organizer')];
+  for (const enabled of [true, false]) {
+    const read = fields => run({ args: { query }, primary: [offer({ ...base, ...fields })], enabled, catalog });
+    assert.match((await read({})).note, /Inspect products row 1 first/);
+    for (const patch of checks) assert.doesNotMatch((await read(patch)).note, /Inspect products row 1 first/, JSON.stringify(patch));
+  }
+});
+
+test('the unprojected Shopify option must own its stock and price', async () => {
+  for (const fields of [{ stock_variant_id: '11' }, { optionVariantId: '11' },
+    { price: { amount: 500, currency: 'USD', variant_id: '11' } }]) {
+    const catalog = [product(12, 'Atlas K21 suitcase', [{ ...option(12), ...fields }])];
+    const result = await run({ args: { query: 'Atlas K21 suitcase' }, catalog });
+    assert.equal(result.rows.shopify_catalog_results?.length ?? 0, 0);
+  }
+});
