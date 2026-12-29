@@ -2,6 +2,8 @@
 
 const { contraryEvidence, evidenceKeys, moneyKeys, positiveAmount } = require('./catalogOfferCompleteness');
 
+const { conflictingVariantFacts } = require('./catalogOfferIdentity');
+
 // Inspect before normalization. A title-only nonmatch is distinguishable
 // from a suppressed row only while the raw flags are still available.
 const clearMessages = value => value == null || (Array.isArray(value) && !value.length);
@@ -33,6 +35,7 @@ function clearRecord(value, statuses, market, currency) {
 // Follow only this record's evidence. The caller checks the page's rows or
 // products separately so a sold-out sibling cannot invalidate a clean result.
 function clearRead(record, statuses = ['success'], market, currency) {
+  if (conflictingVariantFacts(record)) return false;
   const records = [record];
   for (const value of records) {
     if (!clearRecord(value, statuses, market, currency)) return false;

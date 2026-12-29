@@ -16,6 +16,7 @@
 // surface in both modes.
 // When both allowlists are empty (or the caller is unlisted / synthetic / calling another tool),
 // this wrapper returns the inner surface's response object untouched (100% pass-through).
+import privacy from "../../src/services/retailInputPrivacy.js";
 import { prepareNameRecovery } from "./nameSearchRecovery.js";
 import buyerMarket from "../../src/services/buyerMarket.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -335,6 +336,12 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
       const currentEnv = envOf();
       const mode = nameSearchModeFor({ env: currentEnv, invokeContext, isSynthetic, warn });
       if (mode === "off") return surface.callTool(toolName, toolArgs, ...rest);
+      // Name-primary reads bypass the wrapped commerce surface. Never
+      // forward mixed/private fields to it, the SQL reader or recovery.
+      if (privacy.privateRetailArgs(toolName, toolArgs)) {
+        return { status: "error", success: false, products: [], total: 0, has_more: false,
+          empty_reason: "invalid_request", message: "Provide a product description without personal or trip details." };
+      }
       if (!isUnscopedSearchArgs(toolArgs, currentEnv)) return surface.callTool(toolName, toolArgs, ...rest);
 
       const params = extractSearchParams(toolArgs);

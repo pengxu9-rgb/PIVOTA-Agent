@@ -430,3 +430,27 @@ test('nested holds remain binding and labeled personal fields stay local', async
     veto(await run({ input: { query: 'yoga mat ' + field + ' Jane Doe' } }));
   }
 });
+
+test('direct recovery cannot use evidence from another variant or an advertised minimum', async () => {
+  for (const patch of [{ priceVariantId: '17' }, { option_variant_id: '32' }, { stock_variant_id: '23' },
+    { inventory: { variantId: '88' } }, { price_source: 'parent_min_price' },
+    { price: { amount: 100, currency: 'USD', variant_id: '8' } }]) {
+    const p = offer();
+    Object.assign(p.variants[0], patch);
+    failed(await run({ products: [p] }));
+    const first = { rows: [{ ...priced, title: 'Toothpaste', product_key: 'other', inventory_quantity: 2,
+      product_payload: { selected_variant_id: '34', ...patch } }] };
+    veto(await run({ first }));
+  }
+});
+
+test('direct privacy refusal precedes the primary SQL, policy and supplier budgets', async () => {
+  for (const input of [{ query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
+    { query: 'マット 山田太郎' }, { query: '매트 김민수' }, { query: 'suitcase UA1234' },
+    { query: 'suitcase PNR K5GP1T' }, { query: 'case buyer@example.com' },
+    { query: 'socks +1 212 555 1234' }, { pickup: 'JFK_T4' }, { passenger_count: 1 }]) {
+    const { calls, page } = await run({ input });
+    assert.equal(calls.db + calls.policy + calls.primary + calls.quota + calls.sent.length, 0);
+    assert.deepEqual(page.products, []);
+  }
+});

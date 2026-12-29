@@ -1,5 +1,6 @@
 // A name-primary read bypasses the wrapped surfaces. Do not re-enter them:
 // that would repeat the primary, broaden scope and risk a second supplier read.
+import privacy from "../../src/services/retailInputPrivacy.js";
 import platform from "../../src/config/platform.js";
 import marketPolicy from "../../src/services/buyerMarket.js";
 import discovery from "../../src/services/catalogDiscovery.js";
@@ -125,9 +126,8 @@ export function prepareNameRecovery(opts, { toolArgs, params, envOf, invokeConte
         currency && currency === marketPolicy.resolveServingCurrency(market, env) &&
         snapshot === JSON.stringify([toolArgs, params]) && queryOnlySourcesAllowed(toolArgs, "mcp") ? id : null;
     };
-    const personal = /\b(?:recipient|card[ _-]?holder|(?:shipping|billing|delivery|customer|contact|full|first|last)[ _-]+(?:contact|name|details)|contact[ _-]+(?:person|info(?:rmation)?))\b/iu;
     if (!authorized() || cleanText(query) !== query || !discovery.productSearchText(query) ||
-        privateRetrievalFields(query) || personal.test(query.normalize("NFKC"))) return;
+        privateRetrievalFields(query) || privacy.privateRetailArgs("search_catalog", toolArgs)) return;
     const nameReadTicket = {};
     return {
       deps: { nameReadTicket },
