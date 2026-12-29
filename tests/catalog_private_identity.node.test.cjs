@@ -1,0 +1,97 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { prepareShopifyQuery, hasSensitiveCatalogText, prepareCategoryQuery } = require('../src/services/catalogSearchQuery');
+const { privateRetailArgs } = require('../src/services/retailInputPrivacy');
+
+// Keep the synthetic contact deliberately lowercase and out of test names.
+// Identifying a label must not depend on recognizing a particular name.
+const labels = [
+  'traveler name', 'passenger', 'passenger 1', 'guest 2', 'name of passenger',
+  'contact on booking', 'booked under', 'name on reservation', 'lead guest',
+  'reservation under', 'pickup person', 'emergency contact', 'card owner',
+  'sender full name', 'driver name', 'consignee name', 'passenger_1_name',
+  'billing person', 'name for delivery', 'passenger no. 1', 'passenger one',
+  'name on ticket', 'contact_on_the_booking', 'reservedUnder', 'pick-up person',
+  'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
+];
+const privateInputs = [
+  ...labels.map(label => 'socks, ' + label + ': zed example'),
+  'socks, reservation under zed example', 'socks, contact number: 555 123 4567',
+  'socks, pickup at airport for zed example', 'socks, flight: qx123',
+  'socks '.repeat(39) + 'name on ticket: zed example',
+  'shirt, bags #2', 'shirt, luggage: 2', 'shirt, bag = 2',
+];
+
+for (const [i, query] of privateInputs.entries()) {
+  test('withhold personal fields before retail admission ' + i, () => {
+    assert.equal(privateRetailArgs('search_catalog', { query }), true);
+    assert.equal(privateRetailArgs('search_catalog', { catalog: { query } }), true);
+    assert.equal(privateRetailArgs('recommend_products', { need: query }), true);
+    assert.equal(hasSensitiveCatalogText(query), true);
+    assert.equal(prepareShopifyQuery(query), null);
+  });
+}
+
+test('check original category text before dropping parent labels or joining words', () => {
+  for (const [query, category] of [
+    ['socks zed example', 'Pickup Person > Socks'],
+    ['socks zed example contact on', 'Booking / Socks'],
+    ['socks zed example', 'Card Owner | Accessories'],
+    ['socks zed example passenger', 'One'],
+  ]) {
+    assert.equal(prepareCategoryQuery(query, category).prepared, null);
+  }
+});
+
+const titles = [
+  'Mojawa Purra Swim: IP68 Waterproof Swimming Headphones with 32GB MP3',
+  'Tarte Amazonian clay baked blush',
+  'MISSHA Time Revolution Night Repair Ampoule Mask 30g 10ea',
+  'HOVERAir X1 PROMAX 8K Self-Flying Camera Drone',
+  'INTELLIGENT CHANGE Best Year Journal - Black',
+  'Lattafa Ana Abiyedh Unisex Fragrance',
+  'OBJET BY KUNDAL Silky & Buttery Hand Cream 1.69fl. oz. - Crushed Cherry',
+  'FLORAL FILTER Face Mask',
+  'Adult Paul Mitchell Iconic Hoodie',
+  'Northwind Tote Bag #02', 'Seaside Canvas Bag #115',
+  'IP67 Dust-Resistant Lantern', 'Meridian Nova Coastal Cotton Towel', 'cotton socks', 'credit card holder',
+];
+for (const title of titles) {
+  test('retain ordinary product text without skipping privacy checks — ' + title, () => {
+    assert.equal(privateRetailArgs('search_catalog', { query: title }), false);
+    assert.equal(hasSensitiveCatalogText(title), false);
+    assert.deepEqual(prepareShopifyQuery(title), { text: title, redactions: 0 });
+    for (const suffix of [', contact on booking: zed example', ', PNR: QWERTY', ' UA1234', ', Jane Doe']) {
+      assert.equal(prepareShopifyQuery(title + suffix), null);
+    }
+  });
+}
+
+for (const hosted of [false, true]) {
+  test('supplier plans reject marked contacts before quota, hosted = ' + hosted, async () => {
+    const { createGlobalCatalogServe } = await import('../mcp-server/src/globalCatalogServeDoor.js');
+    const id = 'agent_0123456789abcdef';
+    const logs = [];
+    let reservations = 0;
+    let searches = 0;
+    const serve = createGlobalCatalogServe({
+      env: { MCP_CATALOG_OAUTH_TESTERS_ONLY: '1', SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED: '1',
+        [hosted ? 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS' : 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS']: id },
+      log: { info(fields) { logs.push(fields); }, warn(fields) { logs.push(fields); } },
+      sharedBudget: { async reserve() { reservations++; return true; }, isOpen: () => false, recordSuccess() {} },
+      async search() { searches++; return []; },
+    });
+    const plan = query => serve.plan({ toolName: 'search_catalog', toolArgs: { query, market: 'US' },
+      dialect: 'mcp', agentId: () => id, hostedAgentId: hosted ? () => id : undefined, synthetic: () => false });
+    for (const query of privateInputs) assert.equal(plan(query), null);
+    assert.equal(reservations + searches, 0);
+    assert.doesNotMatch(JSON.stringify(logs), /zed|555|qx123/i);
+    const allowed = plan('cotton socks');
+    assert.equal(allowed.query, 'cotton socks');
+    await serve.start(allowed);
+    assert.equal(reservations, 1);
+    assert.equal(searches, 1);
+  });
+}

@@ -7,7 +7,7 @@ const selectedKeys = aliases('variant_id', 'selected_variant_id', 'source_varian
 const facts = aliases('price_variant_id', 'stock_variant_id', 'inventory_variant_id', 'option_variant_id',
   'availability_variant_id', 'price_source_variant_id', 'stock_source_variant_id', 'offer_variant_id');
 const nested = aliases('selected_variant', 'selected_option', 'catalog_list_price', 'live_read', 'commerce_facts_v1',
-  'product_payload', 'seed_data', 'product_data').concat(['price', 'pricing', 'current', 'inventory', 'availability',
+  'product_payload', 'seed_data', 'external_seed', 'display_snapshot', 'product_data').concat(['price', 'pricing', 'current', 'inventory', 'availability',
     'stock', 'option', 'offer', 'variant', 'snapshot', 'attributes', 'metadata']);
 const proofGroups = [
   aliases('price_variant_id', 'price_source_variant_id'),
@@ -23,6 +23,12 @@ function id(value) {
   const gid = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d*)(?:\?[^#\s]*)?$/.exec(value);
   return gid ? gid[1] : /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(value) && value !== '0' ? value : '';
 }
+// The name reader can fall back to pivota_canonical_url. Merchant price
+// reads and referrals can use still other links. Check all supplied pins
+// before the raw product is projected, even when a preferred URL also exists.
+const urlKeys = aliases('product_url', 'canonical_url', 'pivota_canonical_url', 'source_url', 'destination_url',
+  'merchant_canonical_url', 'external_redirect_url', 'variant_url', 'storefront_url')
+  .flatMap(k => k.endsWith('Url') ? [k, k.slice(0, -3) + 'URL'] : [k]).concat('url');
 const groups = ['variants', 'offers', 'catalog_variants', 'catalogVariants'];
 function conflictingVariantFacts(row, expectedId) {
   if (!record(row)) return true;
@@ -40,12 +46,22 @@ function conflictingVariantFacts(row, expectedId) {
   for (const item of entries) {
     for (const key of selectedKeys) if (item[key] != null && !bind(item[key])) return true;
     for (const key of facts) if (Object.hasOwn(item, key)) references.push(id(item[key]));
-    for (const key of ['product_url', 'canonical_url', 'url', 'source_url']) {
+    for (const key of urlKeys) {
       const url = item[key];
-      if (typeof url !== 'string' || !url.includes('?')) continue;
-      if (url.length > 4096) return true;
-      const ids = new URLSearchParams(url.split('#')[0].split('?').slice(1).join('?')).getAll('variant');
-      if (ids.length > 1 || (ids.length && !bind(ids[0]))) return true;
+      if (url == null) continue;
+      if (typeof url !== 'string' || url.length > 4096) return true;
+      if (!url.includes('?')) continue;
+      let params;
+      try { params = new URL(url, 'https://variant.invalid').searchParams; }
+      catch { return true; }
+      let pinned = false;
+      for (const [name, value] of params) {
+        const field = name.trim().toLowerCase();
+        if (field === 'selling_plan') return true;
+        if (field !== 'variant' && field !== 'variant_id' && field !== 'variantid') continue;
+        if (pinned || !bind(value)) return true;
+        pinned = true;
+      }
     }
     for (const key of nested) {
       const child = item[key];

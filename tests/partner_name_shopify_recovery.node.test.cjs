@@ -445,7 +445,10 @@ test('direct recovery cannot use evidence from another variant or an advertised 
 });
 
 test('direct privacy refusal precedes the primary SQL, policy and supplier budgets', async () => {
-  for (const input of [{ query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
+  const contacts = ['contact on booking', 'booked under', 'name on reservation', 'reservation under',
+    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket']
+    .map(label => ({ query: 'socks, ' + label + ': zed example' }));
+  for (const input of [...contacts, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
     { query: 'マット 山田太郎' }, { query: '매트 김민수' }, { query: 'suitcase UA1234' },
     { query: 'suitcase PNR K5GP1T' }, { query: 'case buyer@example.com' },
     { query: 'socks +1 212 555 1234' }, { pickup: 'JFK_T4' }, { passenger_count: 1 }]) {
@@ -453,4 +456,17 @@ test('direct privacy refusal precedes the primary SQL, policy and supplier budge
     assert.equal(calls.db + calls.policy + calls.primary + calls.quota + calls.sent.length, 0);
     assert.deepEqual(page.products, []);
   }
+});
+
+test('recovery checks the raw fallback storefront URL before dropping supplier fields', async () => {
+  const page = 'https://seller.example/products/yoga-mat?variant=';
+  const read = value => {
+    const product = offer();
+    Object.assign(product.variants[0], { variant_id: '34', canonical_url: null, pivota_canonical_url: page + value });
+    return run({ products: [product] });
+  };
+  assert.equal(recovered(await read('34'), 'db_error').title, 'Yoga Mat');
+  failed(await read('777'));
+  veto(await run({ first: { rows: [{ ...priced, title: 'Shower gel', product_key: 'other', inventory_quantity: 2,
+    source_variant_id: '34', canonical_url: null, pivota_canonical_url: page + '777' }] } }));
 });

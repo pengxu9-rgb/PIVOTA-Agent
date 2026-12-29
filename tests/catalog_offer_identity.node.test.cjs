@@ -39,3 +39,29 @@ for (const [query, ok, wrong] of [
   assert.equal(conflictingRequestFacts(query, { title: query, ...ok }), false);
   assert.equal(conflictingRequestFacts(query, { title: query, ...wrong }), true);
 });
+
+const page = 'https://store.example/products/case';
+for (const key of ['pivota_canonical_url', 'pivotaCanonicalUrl', 'pivotaCanonicalURL', 'canonicalUrl',
+  'sourceUrl', 'productUrl', 'destination_url', 'destinationUrl', 'merchant_canonical_url',
+  'merchantCanonicalUrl', 'external_redirect_url', 'variant_url', 'storefront_url']) {
+  test('require matching seller variant on ' + key, () => {
+    const row = { ...selected, canonical_url: null, [key]: page + '?variant=407&tracking=1' };
+    assert.equal(conflictingVariantFacts(row), false);
+    row[key] = page + '?variant=777';
+    assert.equal(conflictingVariantFacts(row), true);
+    assert.equal(conflictingVariantFacts({ ...row, canonical_url: page + '?variant=407' }), true);
+  });
+}
+
+test('fallback URL selectors agree across query encoding, nested payloads and raw Shopify IDs', () => {
+  const gid = 'gid://shopify/ProductVariant/407?shcgid=a';
+  const raw = url => ({ url: page + '?variant=407', product_payload: { seed_data: {
+    snapshot: { pivota_canonical_url: url },
+  } } });
+  assert.equal(conflictingVariantFacts(raw('/products/case?%76ariant=407#part'), gid), false);
+  assert.equal(conflictingVariantFacts(raw(page + '#part?variant=777'), gid), false);
+  for (const query of ['%76ariant=777', 'Variant=777', 'variant=407&variant=777', 'variant=407&Variant=407',
+    'variant=', 'variant_id=777', 'variantId=777', 'variant=407&selling_plan=1']) {
+    assert.equal(conflictingVariantFacts(raw(page + '?' + query), gid), true, query);
+  }
+});
