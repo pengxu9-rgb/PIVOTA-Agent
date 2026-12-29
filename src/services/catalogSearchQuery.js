@@ -129,13 +129,18 @@ function hasContactIdentity(raw) {
   // before or after the value, including beyond the outbound length limit.
   if (/(?:shipping|delivery|billing|mailing|customer|buyer|account|recipient|consignee|addressee|receiver|payer|purchaser|traveler|passenger|user|shipto|billto)(?:contact|name)|(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person)|nameon(?:the)?card/iu.test(compact)) return true;
-  if (/\b(?:recipient|consignee|addressee|attn|attention|care of|bill(?:ed|ing)? ?to|(?:my|is the) card ?holder)\b/iu.test(words) ||
+  if (/\b(?:recipient|consignee|addressee|attn|care of|account ?holder|(?:my|is the) card ?holder)\b/iu.test(words) ||
       /\bc\s*\/\s*o\b/iu.test(text) ||
-      /\b(?:ship|deliver|send|mail)(?: (?:it|this|that|these|those|them|the (?:item|package|order)))? to\b(?! shore\b)|\bshipto\b/iu.test(words) ||
-      /\b(?:delivery|shipping|mailing|billing) (?:to|for)\b/iu.test(words)) return true;
+      (/\battention\b/iu.test(words) && !/^attention training (?:cards?|games?|books?)$/iu.test(words))) return true;
+  // Transaction roles can be fields or sentences with intervening words.
+  const directions = words.replace(/^ship to shore (?:radio|toy)s?$/iu, '');
+  if (/\b(?:ship(?:ped|ping)?|deliver(?:ed|y)?|sell|sold|sent|send|mail(?:ed|ing)?|bill(?:ed|ing)?|invoiced?|addressed|payable|gift(?:ed)?|dispatch(?:ed)?)(?: [^ ]+){0,5} to\b/iu.test(directions) ||
+      /\b(?:ship|bill|sold|deliver|mail|invoice)to\b/iu.test(words) ||
+      /\b(?:ordered|purchased|bought|paid|requested|placed|booked|submitted|approved|collected|received|shipped|sent) ?by\b/iu.test(words) ||
+      /\b(?:delivery|shipping|mailing|billing|purchased|ordered|booked) (?:to|for)\b/iu.test(words)) return true;
   // Keep punctuation for key-value separators, including quoted field names.
   const labels = text.replace(/\p{Quotation_Mark}/gu, '');
-  if (/(?:^|[\W_])(?:name|contact|card[ _-]?holder|shipping|billing|delivery|mailing|buyer|customer|payer|passenger|receiver|order for)\s*(?:[:=#\u2012-\u2015]|\s-)/iu.test(labels) ||
+  if (/(?:^|[\W_])(?:name|contact|attention|card[ _-]?holder|shipping|billing|delivery|mailing|buyer|customer|payer|passenger|receiver|order for|purchaser|traveler|guest|sender|seller|applicant|authorized user)\s*(?:[:=#\u2012-\u2015]|\s-)/iu.test(labels) ||
       /\b(?:name|contact|customer|buyer|card ?holder) is\b/iu.test(words)) return true;
   // "cardholder" also names a product. Keep narrow merchandise contexts
   // for an unmarked field while still checking the rest of the input.
@@ -260,7 +265,7 @@ function prepareCategoryQuery(query, category, prepare = prepareShopifyQuery) {
   // and again after combining and deduplicating the outgoing words.
   // A whole category segment may be a field label, including a parent
   // discarded before supplier dispatch. Preserve separators like c/o too.
-  const field = [...path, leaf].some(step => /^(?:contact|name|customer|buyer|shipping|billing|delivery|mailing|consignee|receiver|attention|attn|recipient)$/iu
+  const field = [...path, leaf].some(step => /^(?:contact|name|customer|buyer|shipping|billing|delivery|mailing|consignee|receiver|attention|attn|recipient|sender|purchaser|account holder|guest|traveler)$/iu
     .test(step.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Quotation_Mark}]/gu, '').trim()));
   const withheld = field || !prepare(query) || (named.length && !prepare(named[0])) ||
     (original !== joined && !prepare(original));

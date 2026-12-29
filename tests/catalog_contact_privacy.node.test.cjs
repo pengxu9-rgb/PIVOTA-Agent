@@ -7,6 +7,12 @@ const { hasSensitiveCatalogText, prepareShopifyQuery } = require('../src/service
 const { rankFixture } = require('./_support/hostedRankScope.cjs');
 
 const privateInputs = [
+  'mat attention Jane Doe', 'mat Sold To: Jane Doe', 'mat Account Holder: Jane Doe', 'mat Ordered By: Jane Doe',
+  'mat ship this order to Jane Doe', 'mat deliver my order to Jane Doe',
+  'mat send the whole package to Jane Doe', 'mat purchased_by: Jane Doe',
+  'mat invoice to Jane Doe', 'mat Sent By Jane Doe', 'mat "traveler": "Jane Doe"',
+  'ship to shore radio Sold To: Jane Doe', 'credit card holder, attention: Jane Doe',
+  'mat '.repeat(48) + 'Jane Doe purchased by',
   'mat Attention: Jane Doe', 'mat shipping: Jane Doe', 'mat Billed To: Jane Doe',
   'mat c/o Jane Doe', 'mat, "account_name": "Jane Doe"', 'mat, buyer_name=Jane Doe',
   'mat, order for: Jane Doe', 'mat customer: Jane Doe', 'mat consignee: Jane Doe',
@@ -42,6 +48,7 @@ const privateInputs = [
 ];
 
 const safeInputs = [
+  'credit card holder', 'credit card holder wallet', 'attention training cards', 'ship to shore radio',
   'leather cardholder for women', 'slim cardholder RFID', 'cardholder for men',
   'leather cardholder wallet for women', 'leather cardholder black', 'leather cardholder slim wallet',
   'Bill Thompson hat', 'custom name tag', 'shipping labels',
@@ -87,6 +94,8 @@ for (const [kind, enabled] of [['hosted', '0'], ['hosted', '1'], ['direct', '0']
     const { calls, ask, primary } = await door(kind, enabled);
     for (const query of privateInputs) assert.equal(await ask(query), primary);
     const split = [
+      ['mat Jane Doe', 'Sold To > Mats'], ['mat Jane Doe', 'Account Holder > Mats'],
+      ['mat Jane Doe Ordered', 'By > Mats'], ['mat Jane Doe', 'Delivered To > Mats'],
       ['mat Jane Doe', 'Contact > Mats'], ['mat Jane Doe', 'Attention > Mats'],
       ['mat Jane Doe', 'c/o | Mats'], ['mat Jane Doe', 'Ｃｏｎｔａｃｔ / Mats'],
       ['mat Jane Doe', '收件方 > Mats'], ['mat Jane Doe', '宛名 / Mats'],
@@ -103,10 +112,8 @@ for (const [kind, enabled] of [['hosted', '0'], ['hosted', '1'], ['direct', '0']
     assert.deepEqual(calls.sent, []);
     assert.equal(calls.quota, 0);
     assert.doesNotMatch(JSON.stringify(calls.logs), /Jane|Doe|山田|小王|김가상/);
-    // The hosted route already withholds any "credit card" query.
-    const controls = kind === 'hosted' ? safeInputs : [...safeInputs, 'credit card holder wallet'];
-    for (const query of controls) await ask(query);
-    assert.deepEqual(calls.sent, controls);
+    for (const query of safeInputs) await ask(query);
+    assert.deepEqual(calls.sent, safeInputs);
   });
 }
 

@@ -301,6 +301,9 @@ export function searchLimitsOf(args, dialect) {
 // Hosted only. Disambiguate product nouns and measured quantities for the check,
 // never for the outgoing query. Names and streets without a number can still pass.
 function sensitiveHostedText(text) {
+  // Supplier privacy still runs first. Only standalone merchandise
+  // requests resolve the ambiguity in these payment and shipping terms.
+  if (/^(?:credit card holder(?: wallet)?|ship to shore (?:radio|toy)s?)$/iu.test(text)) return false;
   const check = text
     .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, "")
     .replace(/\b(\d+) (?=(?:ml|oz|mg|kg|mm|cm|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b)/gi, "$1-");
