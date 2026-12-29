@@ -746,8 +746,17 @@ test('nothing is kept: the module imports nothing that writes and holds counters
   // errors.js, catalogPrimaryDecision.js and ucpResponseShaper.js name a failed search and version its answer.
   assert.deepEqual(specs, ['../../safety-kernel/src/errors.js', '../../safety-kernel/src/money.js', '../../src/findProductsMulti/intent.js',
     '../../src/findProductsMulti/queryLengthLimit.js', '../../src/services/catalogSearchQuery.js', '../../src/services/sgMalayQuery.js',
-    './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedCatalogRelevance.js', './hostedCrossSourceRank.js', './hostedDiscoveryRank.js', './hostedPrimaryModel.js', './hostedRankScope.js', './hostedSearchAccuracy.js', './hostedStoreCheck.js', './ucpCheckoutEscalation.js',
+    './catalogOptionProof.js', './catalogPrimaryDecision.js', './hostedAnswerRank.js', './hostedCatalogRelevance.js', './hostedCrossSourceRank.js', './hostedDiscoveryRank.js', './hostedPrimaryModel.js', './hostedRankScope.js', './hostedSearchAccuracy.js', './hostedSearchWording.js', './hostedStoreCheck.js', './ucpCheckoutEscalation.js',
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
+  for (const [name, imports] of [
+    ['hostedSearchWording', ['../../src/services/catalogSearchQuery.js']],
+    ['hostedAnswerRank', ['../../src/services/catalogSearchQuery.js', '../../src/services/ucpLiveOfferRead.js',
+      './catalogOptionProof.js', './hostedSearchAccuracy.js']],
+  ]) {
+    const moduleText = fs.readFileSync(path.join(ROOT, 'mcp-server/src', name + '.js'), 'utf8');
+    assert.deepEqual([...moduleText.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]), imports);
+    assert.doesNotMatch(moduleText, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|createWriteStream|localStorage|setex)/);
+  }
   const scope = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedRankScope.js'), 'utf8');
   assert.deepEqual([...scope.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]), ['node:crypto']);
   assert.doesNotMatch(scope, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|localStorage)/);

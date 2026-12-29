@@ -90,6 +90,8 @@ import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
 import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { beginHostedRank } from "./hostedRankScope.js";
+import { withHostedSearchWording } from "./hostedSearchWording.js";
+import { beginAnswerComparison } from "./hostedAnswerRank.js";
 import { discoveryMatches } from "./hostedDiscoveryRank.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -823,6 +825,13 @@ export function createGlobalCatalogServe({
   // Keep the stricter privacy screen whenever rank is configured. The
   // separate per-call scope is required for any actual ranking behavior.
   const beginRank = () => beginHostedRank(envOf, now);
+  // Separate experiments. Neither flag grants search access, extends the
+  // original approval, or enables a merchant read or second supplier request.
+  const wordingEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_QUERY_GUIDE === "1" &&
+    Object.values(languages()).every(Boolean);
+  const answerEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_ANSWER_RANK === "1" && Object.values(languages()).every(Boolean) &&
+    envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK === "1" &&
+    envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ !== "1" && !transactionEnabled();
   const rankEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK === "1";
   const primaryEnabled = () => rankEnabled() && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE === "1" &&
     envOf().SEARCH_PRIMARY_TITLE_EVIDENCE !== "1" && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ !== "1" &&
@@ -966,7 +975,7 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search using the opt-in fleet-wide shared RPS budget and soft circuit-breaker. Never rejects. */
-  function startShared(p, breaker) {
+  function startShared(p, breaker, answerRank) {
     if (p.sgAlternatives && now() < breaker.openUntilMs) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     let budget = null;
     try { budget = resolveSharedBudget(); } catch { return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 }); }
@@ -1010,6 +1019,7 @@ export function createGlobalCatalogServe({
       try {
         call = Promise.resolve(search({
           query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
+          ...(answerRank ? { observeAnswerOptions: answerRank.observeSupplier } : {}),
           ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
           ...priceFilterOf(p.limits?.price),
         }));
@@ -1061,10 +1071,10 @@ export function createGlobalCatalogServe({
   }
 
   /** ONE catalog search for the plan, bounded by the deadline, or by the empty-page wait when set. Never rejects. */
-  function start(p) {
+  function start(p, answerRank) {
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
-    if (sharedBudgetOn(envOf())) return startShared(p, breaker);
+    if (sharedBudgetOn(envOf())) return startShared(p, breaker, answerRank);
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
@@ -1075,6 +1085,7 @@ export function createGlobalCatalogServe({
     try {
       call = Promise.resolve(search({
         query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
+        ...(answerRank ? { observeAnswerOptions: answerRank.observeSupplier } : {}),
         ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
         ...priceFilterOf(p.limits?.price),
       }));
@@ -1187,9 +1198,11 @@ export function createGlobalCatalogServe({
         canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId }));
       const clean = !p.narrowedBy && p.choiceQuery === p.query &&
         value?.success === true && value.status === "success";
-      const ordinary = clean && !value.data && !value.affiliate_catalog_results?.length &&
+      const plainPage = !p.narrowedBy && value?.success === true && value.status === "success" &&
+        !value.data && !value.affiliate_catalog_results?.length &&
         !value.metadata?.search_decision?.catalog_match && !value.metadata?.discovery &&
         !value.messages?.length && !value.follow_up_questions?.length;
+      const ordinary = clean && plainPage;
       const ranked = () => options?.rank?.() === true;
       const compare = ordinary && ranked() && guided();
       const transaction = compare && options.transaction && transactionEnabled() && options.storeRead && storeEnabled();
@@ -1199,7 +1212,20 @@ export function createGlobalCatalogServe({
       const discovery = allowDiscovery() && !value.metadata?.partial && !value.metadata?.incomplete
         ? discoveryMatches(p.query) : null;
       let wording = "";
-      const items = itemsOf(r, p, compare, discovery);
+      // Both observers need the exact provider product, before projection
+      // removes the seller evidence. The observations stay off the wire.
+      const allowAnswer = () => options?.answerRank && plainPage && ranked() && guided() && answerEnabled() &&
+        !options.storeRead && !options.transaction && !options.deferDedupe && !p.limits && !replacesOwn(p) &&
+        cleanSearch(value) &&
+        !r.products?.[incompleteCatalog] && !value.partial && !value.incomplete &&
+        !value.metadata?.partial && !value.metadata?.incomplete;
+      const observer = allowAnswer() ? {
+        observe(row, product, variants) {
+          discovery?.observe(row, product, variants);
+          options.answerRank.observe(row, product, variants);
+        },
+      } : discovery;
+      const items = itemsOf(r, p, compare || Boolean(observer), observer);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1", translated: !!p.malay };
       let merged = null;
       if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
@@ -1212,6 +1238,7 @@ export function createGlobalCatalogServe({
       let unranked = null;
       let primaryChanged = false;
       let discoveryChanged = false;
+      let beforeAnswer = null;
       // A cached tools/list may lack host guidance. Offer a buyer-led translation
       // on a clean US page only. Never start a second search or edit a cache hit.
       if (merged.listed && guided()) {
@@ -1288,15 +1315,21 @@ export function createGlobalCatalogServe({
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       // Positions belong to these final lists. Price observations and primary
       // omissions are complete, and the optional discovery order is final.
-      if (compare && merged.listed && ranked() && guided()) {
+      if ((compare || allowAnswer()) && merged.listed && ranked() && guided()) {
         try {
-          const hint = transaction
+          const hint = !compare ? null : transaction
             ? (storeEnabled() && transactionEnabled() && transactionNote(p.query, merged.value.products, appended, verified))
             : crossSourceNote(p.query, merged.value.products, appended) || wording;
-          if (hint) {
+          // Never replace a verified comparison. Preserve an earlier title
+          // hint unless a supplier hold or uncertainty could invalidate it.
+          const add = note => note ? { ...merged.value,
+            [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], note].filter(Boolean).join(" ") } : merged.value;
+          const review = !transaction && appended.length && !merged.duplicates && allowAnswer()
+            ? options.answerRank.note(p.query, merged.value.products, appended, { existingHint: Boolean(hint) }) : null;
+          if (review || hint) {
             unranked ??= merged.value;
-            merged.value = { ...merged.value,
-              [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], hint].filter(Boolean).join(" ") };
+            if (review) beforeAnswer = add(hint);
+            merged.value = add(review || hint);
           }
         } catch { /* optional guidance must not cost the search */ }
       }
@@ -1319,6 +1352,7 @@ export function createGlobalCatalogServe({
         if (!mayServe(p) || !canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) return value;
         if (!ranked() || (primaryChanged && !primaryEnabled()) || (discoveryChanged && !allowDiscovery()) ||
             (transaction && (!transactionEnabled() || !storeEnabled()))) return unranked;
+        if (beforeAnswer && !allowAnswer()) return beforeAnswer;
       }
       return p.malay && !mayServe(p) ? value : merged.value;
     } catch {
@@ -1329,7 +1363,7 @@ export function createGlobalCatalogServe({
   function stateForTest() { return { inFlight, ...standard }; }
 
   return { plan, start, finish, besideError, canGuide, canOfferSG, storeEnabled, koreanEnabled, languages,
-    transactionEnabled, beginRank, primaryEnabled, stateForTest };
+    transactionEnabled, beginRank, primaryEnabled, wordingEnabled, answerEnabled, stateForTest };
 }
 
 let defaultServe = null;
@@ -1388,6 +1422,13 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           const korean = " For Korean with known US delivery, set market=US. Search once in English. Put the full model last for parts.";
           const include = selected.korean && description.length + korean.length + SEARCH_GUIDANCE.length <= 1024;
           const guided = { ...t, description: include ? description + korean : description };
+          const step = serveOf();
+          const approved = step.wordingEnabled?.() && step.beginRank?.();
+          if (approved && approved()) {
+            const revised = withHostedSearchWording(guided);
+            if (revised !== guided && step.wordingEnabled() && approved() &&
+                step.canGuide(identity, { accuracy: true })) return revised;
+          }
           return describeHostedQuery(guided, selected);
         });
       }
@@ -1432,12 +1473,21 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
         Object.assign(options, step.languages?.());
         options.transaction = step.transactionEnabled?.();
         options.rank = step.beginRank?.();
-        if (options.rank && step.primaryEnabled?.() && !p.limits && !p.narrowedBy && p.choiceQuery === p.query &&
-            toolArgs.query === p.query && (toolArgs.page === undefined || toolArgs.page === 1)) {
-          options.primaryTitle = beginPrimaryTitle?.(p.query);
+        // Snapshot eligibility before either provider starts. A late opt-in
+        // cannot attach a comparison to an existing request.
+        if (options.rank && !p.limits && !p.narrowedBy && (toolArgs.page === undefined || toolArgs.page === 1)) {
+          // A full-width comma can change the supplier spelling. It must
+          // not hide a hold, or authorize a title, model or option match.
+          if (step.answerEnabled?.() && !options.storeRead && !options.transaction &&
+              typeof toolArgs.query === "string" && toolArgs.query.replace(/\p{P}/gu, c => c.normalize("NFKC")) === p.query) {
+            options.answerRank = beginAnswerComparison();
+          }
+          if (p.choiceQuery === p.query && toolArgs.query === p.query && step.primaryEnabled?.()) {
+            options.primaryTitle = beginPrimaryTitle?.(p.query);
+          }
         }
       }
-      const pending = step.start(p);
+      const pending = step.start(p, options.answerRank);
       let value;
       try {
         const read = () => surface.callTool(toolName, toolArgs, ...rest);
