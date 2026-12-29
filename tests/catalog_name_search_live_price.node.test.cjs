@@ -1260,3 +1260,8 @@ test('Wave 5-6 recheck regressions: variant aliases/conflicts, live handle/GID/s
   assert.equal(unselectedLiveCalls, 0);
   assert.notEqual(unselectedOverlay.products[0]?.price_source, 'merchant_live');
 });
+
+require('./_support/catalogVariantPinCases.cjs')((row) => searchCatalogByName(
+  { query: 'barrier serum', market: 'US', in_stock_only: true },
+  { env: {}, now: () => NOW_MS, queryWithBudget: mockQueryWithBudget({ catalogRows: [makeCatalogRow(row)] }) },
+));

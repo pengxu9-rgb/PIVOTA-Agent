@@ -20,6 +20,7 @@
 //   - Never mints the sentinel external-seed merchant bucket (ADR-009 ratchet stays at 0).
 //   - Never throws on DB timeouts/errors; returns degraded empty results with `complete: false`.
 
+const { catalogListingVariant } = require('./catalogListingVariant');
 const { queryWithBudget: defaultQueryWithBudget } = require('../db');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
@@ -807,6 +808,7 @@ function resolveDirectVariantFacts({
   explicitPins = [],
   variants = [],
   secondaryVariants = null,
+  requireOptionFacts = false,
   incompleteVariants = false,
   declaredVariantCount = 0,
   restateIds = [],
@@ -823,6 +825,7 @@ function resolveDirectVariantFacts({
       explicitPins,
       variants,
       secondaryVariants: null,
+      requireOptionFacts,
       incompleteVariants,
       declaredVariantCount,
       restateIds,
@@ -837,6 +840,7 @@ function resolveDirectVariantFacts({
       explicitPins,
       variants: secondaryVariants,
       secondaryVariants: null,
+      requireOptionFacts,
       incompleteVariants,
       declaredVariantCount,
       restateIds,
@@ -913,7 +917,7 @@ function resolveDirectVariantFacts({
       if (parsed.some((x) => !x.ok)) return null;
       if (parsed.some((x) => Math.abs(x.price - parsed[0].price) > 0.001)) return null;
       if (parsed.some((x) => x.inStock !== parsed[0].inStock)) return null;
-      if (parsed[0].inStock === false) return null;
+      if (parsed[0].inStock === false || (requireOptionFacts && parsed[0].inStock !== true)) return null;
       return {
         sourceVariantId: pinnedId,
         price: parsed[0].price,
@@ -922,7 +926,7 @@ function resolveDirectVariantFacts({
         inStock: parsed[0].inStock,
       };
     }
-    if (incompleteVariants || Number(declaredVariantCount) > 1) return null;
+    if (requireOptionFacts || incompleteVariants || Number(declaredVariantCount) > 1) return null;
     const inStock = resolveInStockFlag(fallbackAvailability, fallbackInventoryQuantity);
     if (fallbackPrice === null || inStock === false) return null;
     return {
@@ -1077,22 +1081,18 @@ function normalizeDirectRow(row, sourceTable, servingCurrency, { env = process.e
         : null);
   const restateIds = [row.product_key, row.source_product_id].filter(Boolean);
   const rawSkuVariant = row.source_variant_id != null ? canonicalDirectVariantToken(row.source_variant_id, restateIds) : null;
-  const canonPinnedUrl = parseDirectUrlVariant(row.canonical_url, restateIds);
-  const fallbackPinnedUrl = parseDirectUrlVariant(row.pivota_canonical_url, restateIds);
-  if (canonPinnedUrl.conflict || fallbackPinnedUrl.conflict) return null;
-  if (canonPinnedUrl.variantId && fallbackPinnedUrl.variantId && canonPinnedUrl.variantId !== fallbackPinnedUrl.variantId) return null;
-  const anyPinnedVariantId = canonPinnedUrl.variantId || fallbackPinnedUrl.variantId || null;
-  if (anyPinnedVariantId && rawSkuVariant && anyPinnedVariantId !== rawSkuVariant) return null;
   const payload = isObject(row.product_payload) ? row.product_payload : {};
   const payloadSeed = isObject(payload.seed_data) ? payload.seed_data : {};
-  if (hasConflictingDirectProductUrls([row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url])) {
-    return null;
-  }
+  const selection = catalogListingVariant(row, payload, payloadSeed, parseDirectUrlVariant, restateIds);
+  if (selection.conflict || hasConflictingDirectProductUrls(selection.urls)) return null;
+  const anyPinnedVariantId = selection.variantId;
+  if (anyPinnedVariantId && rawSkuVariant && anyPinnedVariantId !== rawSkuVariant) return null;
   if (anyPinnedVariantId && !rawSkuVariant) {
     const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
     const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
     const pinnedCheck = resolveDirectVariantFacts({
-      urls: [row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url],
+      urls: selection.urls,
+      requireOptionFacts: true,
       explicitPins: [],
       variants: hasPayloadVariants
         ? payload.variants

@@ -1086,3 +1086,8 @@ test('Wave 5-6 recheck regressions: attached_variant_id, stock aliases/duplicate
     else process.env.DISCOVERY_FEED_DIRECT_READ_ENABLED = prevDirectEnv;
   }
 });
+
+require('./_support/catalogVariantPinCases.cjs')((row) => readDiscoveryFeedDirectCandidates(
+  { queries: ['barrier serum'], market: 'US', limit: 10 },
+  { queryWithBudget: async (sql) => ({ rows: sql.includes('FROM catalog_products p') ? [makeCatalogRow(row)] : [] }) },
+));

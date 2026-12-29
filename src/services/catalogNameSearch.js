@@ -16,6 +16,7 @@
 // Sequential bounded DB reads (at most 2 queries, never wide parallel fan-out) respect
 // `DB_POOL_MAX=6` and enforce wall-clock deadlines via `queryWithBudget`.
 
+const { catalogListingVariant } = require('./catalogListingVariant');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
@@ -1042,6 +1043,7 @@ function resolveVariantScopedPricing({
   explicitPins = [],
   variants = [],
   secondaryVariants = null,
+  requireOptionFacts = false,
   incompleteVariants = false,
   declaredVariantCount = 0,
   restateIds = [],
@@ -1058,6 +1060,7 @@ function resolveVariantScopedPricing({
       explicitPins,
       variants,
       secondaryVariants: null,
+      requireOptionFacts,
       incompleteVariants,
       declaredVariantCount,
       restateIds,
@@ -1072,6 +1075,7 @@ function resolveVariantScopedPricing({
       explicitPins,
       variants: secondaryVariants,
       secondaryVariants: null,
+      requireOptionFacts,
       incompleteVariants,
       declaredVariantCount,
       restateIds,
@@ -1166,6 +1170,11 @@ function resolveVariantScopedPricing({
         return { conflict: true };
       }
       const parsedAvails = matches.map(parseVariantEntryAvailability);
+      // A product-level inventory count cannot establish stock for this option.
+      if (requireOptionFacts && parsedAvails.some(a => !a.isUnavailable &&
+          !(a.inventoryQuantity > 0) && !/^(?:in[_\s-]?stock|available|true)$/i.test((a.availability || '').trim()))) {
+        return { conflict: true };
+      }
       const av0 = parsedAvails[0];
       if (parsedAvails.some((a) => a.isUnavailable !== av0.isUnavailable)) {
         return { conflict: true };
@@ -1175,11 +1184,11 @@ function resolveVariantScopedPricing({
         sourceVariantId: pinnedId,
         price: p0.price,
         currency: p0.currency || fallbackCurrency,
-        availability: av0.availability ?? fallbackAvailability,
-        inventoryQuantity: av0.inventoryQuantity ?? fallbackInventoryQuantity,
+        availability: av0.availability ?? (requireOptionFacts ? null : fallbackAvailability),
+        inventoryQuantity: av0.inventoryQuantity ?? (requireOptionFacts ? null : fallbackInventoryQuantity),
       };
     }
-    if (incompleteVariants || Number(declaredVariantCount) > 1) {
+    if (requireOptionFacts || incompleteVariants || Number(declaredVariantCount) > 1) {
       return { conflict: true };
     }
     return {
@@ -1327,8 +1336,11 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
         : null);
   const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
   const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
+  const selection = catalogListingVariant(row, payload, payloadSeed, parseUrlVariantSelector, restateIds);
+  const anyPinnedUrlVariant = selection.variantId;
   const urlPinCheck = resolveVariantScopedPricing({
-    urls: [row.canonical_url, row.pivota_canonical_url, payload.canonical_url, payload.destination_url, payloadSeed.canonical_url, payloadSeed.destination_url],
+    urls: selection.urls,
+    requireOptionFacts: Boolean(anyPinnedUrlVariant && !rawSkuVariant),
     explicitPins: [],
     variants: hasPayloadVariants
       ? payload.variants
@@ -1343,13 +1355,8 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     fallbackAvailability: row.availability || null,
     fallbackInventoryQuantity: row.inventory_quantity ?? null,
   });
-  const canonUrlSel = parseUrlVariantSelector(row.canonical_url, restateIds);
-  const fallbackUrlSel = parseUrlVariantSelector(row.pivota_canonical_url, restateIds);
-  const anyPinnedUrlVariant = canonUrlSel.variantId || fallbackUrlSel.variantId || null;
   const skuConflictsWithPinnedUrl = Boolean(
-    canonUrlSel.conflict
-    || fallbackUrlSel.conflict
-    || (canonUrlSel.variantId && fallbackUrlSel.variantId && canonUrlSel.variantId !== fallbackUrlSel.variantId)
+    selection.conflict
     || urlPinCheck.conflict
     || (anyPinnedUrlVariant && rawSkuVariant && rawSkuVariant !== anyPinnedUrlVariant),
   );
