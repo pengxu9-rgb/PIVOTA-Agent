@@ -544,3 +544,18 @@ test('primary ranking binds the fallback storefront URL before suggesting a firs
     assert.doesNotMatch((await read('777')).note, /Inspect products row 1 first/);
   }
 });
+
+test('a retained storefront or checkout link for another variant vetoes a first-row hint', async () => {
+  const query = '12 mm brass snap buttons';
+  const catalog = [product(1, '15 mm brass snap buttons'), product(2, '15 mm snap setting tool')];
+  const page = 'https://store.example/products/snaps?variant=';
+  for (const key of ['onlineStoreUrl', 'online_store_url', 'checkout_url', 'external_url']) {
+    for (const enabled of [true, false]) {
+      const read = pin => run({ enabled, args: { query }, catalog, primary: [offer({
+        title: query, variant_id: '34', canonical_url: page + '34', [key]: page + pin,
+      })] });
+      assert.match((await read('34')).note, /Inspect products row 1 first/, key);
+      assert.doesNotMatch((await read('777')).note, /Inspect products row 1 first/, key);
+    }
+  }
+});
