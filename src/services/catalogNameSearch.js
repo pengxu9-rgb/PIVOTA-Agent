@@ -18,7 +18,7 @@
 
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
-const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
+const { IDENTITY_ACCENTED, IDENTITY_FOLDED, identitySql } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
@@ -416,6 +416,13 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
   const marketsBind = bind(markets);
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);
+  // name_norm stores title + product type, without the separate brand. A full
+  // query can therefore start with any number of brand words. Probe the
+  // indexed column at word boundaries, then require actual title equality.
+  const words = parsed.normalizedFull.split(' ');
+  const titlePrefixes = words.map((_, i) => escapeLike(words.slice(i).join(' ')) + '%');
+  const prefixesBind = bind(titlePrefixes);
+  const exactBind = bind(parsed.normalizedFull);
 
   const offerFilters = [
     'o.suppressed_at IS NULL',
@@ -448,6 +455,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     )`;
 
   const sql = `
+    WITH eligible AS NOT MATERIALIZED (
     SELECT
       COALESCE(m.merchant_id, p.merchant_id) AS merchant_id,
       m.merchant_name,
@@ -496,7 +504,43 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       ${externalSeedUnavailableWhere}
       ${merchantClause}
       ${marketWhere}
-    LIMIT ${limitBind}
+    ), exact_names AS MATERIALIZED (
+      SELECT e.*
+      FROM eligible e
+      WHERE e.name_norm LIKE ANY(${prefixesBind}::text[])
+        AND nullif(trim(e.title), '') IS NOT NULL
+        AND (${identitySql('e.title')} = ${exactBind}
+          OR ${identitySql("concat_ws(' ', e.brand, e.title)")} = ${exactBind})
+        -- Only reserve slots for positive stock and unambiguous offers.
+        -- This product-level read cannot prove a pinned SKU or plan.
+        AND (e.inventory_quantity IS NULL OR e.inventory_quantity > 0)
+        AND (lower(trim(e.availability)) IN ('in_stock', 'in stock', 'in-stock', 'instock', 'available', 'true')
+          OR (e.inventory_quantity > 0 AND lower(trim(coalesce(e.availability, ''))) IN ('', 'unknown')))
+        AND coalesce(e.canonical_url, '') !~ '[?#]'
+        AND coalesce(e.pivota_canonical_url, '') !~ '[?#]'
+        AND NOT EXISTS (
+          SELECT 1 FROM (VALUES (e.product_payload), (e.product_payload->'seed_data'),
+            (e.product_payload#>'{seed_data,snapshot}')) AS payload(data)
+          WHERE data ?| ARRAY['selected_variant_id', 'selectedVariantId', 'variant_id', 'attached_variant_id', 'selling_plan']
+             OR data #> '{variants,1}' IS NOT NULL
+             OR data->>'variants_incomplete' = 'true'
+             OR data->>'variant_count' NOT IN ('0', '1')
+             OR concat_ws(' ', data->>'canonical_url', data->>'destination_url', data->>'product_url') ~ '[?#]'
+        )
+      ORDER BY e.product_key
+      LIMIT ${limitBind}
+    ), ordinary AS MATERIALIZED (
+      -- Keep the original bounded head pool. Sorting the complete eligible
+      -- relation forces an offer lookup for every product sharing the head.
+      SELECT * FROM eligible LIMIT ${limitBind}
+    )
+    SELECT * FROM exact_names
+    UNION ALL
+    (SELECT o.*
+     FROM ordinary o
+     WHERE NOT EXISTS (SELECT 1 FROM exact_names x WHERE x.product_key = o.product_key)
+     ORDER BY o.product_key
+     LIMIT (${limitBind} - (SELECT count(*) FROM exact_names)))
   `;
   return { sql, params };
 }
