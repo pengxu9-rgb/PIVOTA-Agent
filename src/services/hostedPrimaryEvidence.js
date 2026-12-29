@@ -146,4 +146,46 @@ function primaryTitleFirst(rows, query, contract, titleCandidates) {
   return [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)];
 }
 
-module.exports = { preparePrimaryTitleSupport, primaryTitleSupport, primaryTitleFirst, positiveOffer };
+// Snapshot only the already-admitted page and the winner of the same raw offer
+// checks as the shared trial. A JSON field on a card cannot supply this proof.
+const fields = ['merchant_id', 'product_id', 'product_key', 'platform', 'source', 'title', 'brand',
+  'price', 'currency', 'in_stock', 'availability', 'image_url', 'canonical_url', 'destination_url'];
+function rememberTitle(scope, rows, winner) {
+  if (scope.recorded) scope.invalid = true;
+  scope.recorded = true;
+  const index = rows.indexOf(winner);
+  if (scope.invalid || index <= 0 || rows.length > 50) return;
+  scope.proof = { index, page: rows.map(row => fields.map(key => row[key])) };
+}
+
+// The locked beauty contract does not authorize another source or normal
+// cross-source ranking. Only change display order on its intact, clean page.
+function hostedTitlePage(value, scope) {
+  const rows = value?.products;
+  const m = value?.metadata;
+  const decision = m?.search_decision;
+  const safety = value?.safety;
+  if (!scope?.received || scope.invalid || !scope.proof || !Array.isArray(rows) ||
+      rows.length !== scope.proof.page.length || value.page !== 1 || value.reply || value.results ||
+      value.assistant_message || value.clarification || value.ucp || value.pivot_contract_version !== 'pivot.agent.v1' ||
+      m?.pivot_contract_version !== 'pivot.agent.v1' || m.query_source !== 'agent_products_beauty_external_seed_mainline' ||
+      m.query_text !== scope.query || m.primary_recall_degraded !== false || m.source_breakdown?.stale_cache_used ||
+      m.search_quality_contract_applied !== true || m.search_quality_contract_mode !== 'enforce' ||
+      m.route_health?.final_returned_count !== rows.length || m.semantic_retry_applied ||
+      decision?.final_decision !== 'products_returned' || decision.decision_locked !== true ||
+      decision.decision_lock_reason !== 'pivot_beauty_contract_v1' || safety?.risk_level !== 'info' ||
+      safety.rules_applied?.length !== 0 || safety.contraindications_blocked?.length !== 0 ||
+      [value, m, m.route_health, m.proxy_search_fallback, decision].some(f => f &&
+        (f.failure_class || f.error || f.error_code || f.degraded || f.degraded_reason || f.partial ||
+          f.incomplete || f.strict_empty || f.clarify_triggered || f.low_quality_nonempty_detected ||
+          f.primary_recall_degraded || f.success === false || f.ok === false || f.isError ||
+          (f.status && f.status !== 'success') || (f.upstream_status && !/^2\d\d$/.test(f.upstream_status))))) return value;
+  const { page, index } = scope.proof;
+  if (rows.some((row, i) => !row?.product_id || !row.product_key || !row.merchant_id ||
+      fields.some((key, j) => (row[key] ?? null) !== (page[i][j] ?? null)) ||
+      heldOrConflicting(row) || isClosestOnly(row))) return value;
+  return { ...value, products: [rows[index], ...rows.slice(0, index), ...rows.slice(index + 1)] };
+}
+
+module.exports = { preparePrimaryTitleSupport, primaryTitleSupport, primaryTitleFirst, positiveOffer,
+  rememberTitle, hostedTitlePage };

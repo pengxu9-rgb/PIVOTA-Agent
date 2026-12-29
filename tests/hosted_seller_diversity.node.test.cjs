@@ -1,6 +1,7 @@
 'use strict';
 const { after, before, test } = require('node:test');
 const assert = require('node:assert/strict');
+const { rankFixture } = require('./_support/hostedRankScope.cjs');
 
 // Keep bare measurements on the unfiltered route, as in hosted_korean_ranking.
 const original = process.env;
@@ -22,7 +23,7 @@ async function run(inputs, { enabled = true, topK = 3, respond = c => c, access 
     SHOPIFY_GLOBAL_CATALOG_HOSTED_TRANSACTION: enabled ? '1' : '0',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ: '1', SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK: '1',
     SHOPIFY_GLOBAL_CATALOG_HOSTED_ACCURACY_AGENT_ID: agent, SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS: agent,
-    MCP_CATALOG_TESTERS_JSON: '[["fixture",1,2,true]]', MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
+    ...rankFixture(Date.parse(iso)), MCP_CATALOG_OAUTH_TESTERS_ONLY: '1',
   };
   const auth = { auth_mode: 'mcp_oauth', hostedAgentId: () => agent, activeCatalogTesterId: () => access ? agent : null };
   const products = inputs.map(([domain, title = query, fields = {}, extra = {}, sibling], i) => {
