@@ -18,15 +18,19 @@ REPO = "pengxu9-rgb/PIVOTA-Agent"
 SERVICE = "gateway"
 EVENT = "workflow_run"
 ACTIONS = ["rank", "rank-with-titles", "withdraw"]
+# Both ranking modes mount the private scope used by the preview cart guard.
+# Pin the authenticated request and outgoing header paths alongside ranking.
 REVIEWED = {
     "mcp-server/src/commerceToolSurface.js": "1d812cf9fa45e9d6654890be3e1e511b2db49cf900a27289224939ec95506d1f",
-    "mcp-server/src/globalCatalogServeDoor.js": "450521db7b0432b000cee2376d877a7885cb2e4f3699d64e5a9bb0f6d3ee60c7",
+    "mcp-server/src/globalCatalogServeDoor.js": "d3aa9fae1fe1552a19dfd80eaa3185a9f4ca8979687e2ce66c21c17d3793ff3e",
     "mcp-server/src/hostedDiscoveryRank.js": "0c2bf1637a959ff00e0257bac7dc374d12025cdcd9da1e76ebd1b0714d73f029",
     "mcp-server/src/hostedPrimaryModel.js": "87cbbdab0f35db6f636f3994c91078ec7bb0adcb4d1b28956d72a47b06da89de",
-    "mcp-server/src/hostedRankScope.js": "f22d0cddc2bfa803467f3d1bd42af9e3514ee263f14d9294224d2afb5584f544",
+    "mcp-server/src/hostedRankScope.js": "9449c392db4ea8eaf138b3aed629bb23a595d5978c8864b8fccada02daf7b84e",
     "src/config/sandbox.js": "2a3a25ffcdf1fb907dc0cfe7fc1645bc76ac4cf27cf1503498cf47e790aedb87",
-    "src/server.js": "35c46fe51d71c708cc6adcff09da565ac78e187e0a09f32406d25971bbb93fd4",
+    "src/server.js": "142a206161a0e81d38dbade5ff1cd1140939d9ddff194035bf93958130b6b06e",
+    "src/services/agentPurchaseCreateClient.js": "53d932caafebae97ac49664e6fa0ff81a4be0698f34289f532df51ccb2ada4a4",
     "src/services/hostedPrimaryEvidence.js": "285eb9e1db3298a3393425ae36f73f87c2658c14317a378478bfa8bc83856f8e",
+    "src/services/mcpPurchaseIdentity.js": "626500abc31318755769163f0633b5f4132696f0b051bbfd5971ca7a3b44a1ea",
     "src/services/recallProjection.js": "623c6ebedde4d6c7d357250950d88df93fe395679825b6592adb4e924bfb1ab5",
 }
 MARKER = "scripts/ops/merchpaz-request.json"

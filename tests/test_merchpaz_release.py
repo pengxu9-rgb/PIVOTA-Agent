@@ -75,6 +75,7 @@ class Release(unittest.TestCase):
         self.mock(patch.object(r, "describe", side_effect=self.read))
         self.mock(patch.object(subprocess, "run", side_effect=AssertionError("no external commands")))
         self.raw = self.mock(patch.object(Path, "read_bytes", return_value=marker(ACTION)))
+        self.application = r.REVIEWED
         self.mock(patch.object(r, "REVIEWED", {"guard": hashlib.sha256(marker(ACTION)).hexdigest()}))
         self.commit = {"sha": HEAD, "parents": [{"sha": BASE}], "commit": {"tree": {"sha": "tree"}}}
         repo = {"full_name": r.REPO}
@@ -295,6 +296,48 @@ class Release(unittest.TestCase):
         with self.assertRaises(r.Hold):
             r.process()
         self.assertFalse(self.operations or self.args)
+
+    def test_ranking_requires_the_full_application_including_both_cart_guards(self):
+        required = {
+            "mcp-server/src/commerceToolSurface.js",
+            "mcp-server/src/globalCatalogServeDoor.js",
+            "mcp-server/src/hostedDiscoveryRank.js",
+            "mcp-server/src/hostedPrimaryModel.js",
+            "mcp-server/src/hostedRankScope.js",
+            "src/config/sandbox.js",
+            "src/server.js",
+            "src/services/agentPurchaseCreateClient.js",
+            "src/services/hostedPrimaryEvidence.js",
+            "src/services/mcpPurchaseIdentity.js",
+            "src/services/recallProjection.js",
+        }
+        self.assertLessEqual(required, self.application.keys())
+        for digest in self.application.values():
+            self.assertRegex(digest, r"^[a-f0-9]{64}$")
+
+        # The workflow may land before the application. Use distinct fixture
+        # bytes to test every interlock without blessing the checkout under test.
+        files = {name: name.encode() for name in self.application}
+        expected = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
+        with (
+            patch.object(r, "REVIEWED", expected),
+            patch.object(Path, "read_bytes", new=lambda path: files[str(path)]),
+        ):
+            for action in ("rank", "rank-with-titles"):
+                files[r.MARKER] = marker(action)
+                self.assertEqual(r.provenance(), (SHA, action))
+                for name in expected:
+                    with (
+                        self.subTest(action=action, changed=name),
+                        patch.dict(files, {name: files[name] + b"!"}),
+                        self.assertRaisesRegex(r.Hold, "reviewed code missing or changed"),
+                    ):
+                        r.process()
+            files.clear()
+            files[r.MARKER] = marker("withdraw")
+            self.assertEqual(r.provenance(), (SHA, "withdraw"))
+        r.describe.assert_not_called()
+        self.assertFalse(self.operations or self.args or self.routes)
 
     def test_trial_excludes_shared_price_writes_and_shared_supply_budgets(self):
         web, gw = r.settings(self.web), r.settings(self.gw)
