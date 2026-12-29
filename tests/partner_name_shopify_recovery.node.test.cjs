@@ -446,7 +446,10 @@ test('direct recovery cannot use evidence from another variant or an advertised 
 
 test('direct privacy refusal precedes the primary SQL, policy and supplier budgets', async () => {
   const contacts = ['contact on booking', 'booked under', 'name on reservation', 'reservation under',
-    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket']
+    'pickup person', 'card owner', 'billing person', 'passenger one', 'name on ticket',
+    'name printed on ticket', 'name on airline ticket', 'booking made under', 'name associated with reservation',
+    'booking holder', 'ticket holder', 'reservation holder', 'passenger details', 'name for pickup',
+    'person picking up', 'name on order', 'ticket issued to']
     .map(label => ({ query: 'socks, ' + label + ': zed example' }));
   for (const input of [...contacts, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
     { query: 'マット 山田太郎' }, { query: '매트 김민수' }, { query: 'suitcase UA1234' },
@@ -469,4 +472,19 @@ test('recovery checks the raw fallback storefront URL before dropping supplier f
   failed(await read('777'));
   veto(await run({ first: { rows: [{ ...priced, title: 'Shower gel', product_key: 'other', inventory_quantity: 2,
     source_variant_id: '34', canonical_url: null, pivota_canonical_url: page + '777' }] } }));
+});
+
+test('recovery withholds conflicting store and checkout pins before supplier projection', async () => {
+  const page = 'https://seller.example/products/yoga-mat?variant=';
+  for (const key of ['onlineStoreUrl', 'online_store_url', 'checkout_url', 'external_url']) {
+    const read = pin => {
+      const product = offer();
+      product.variants[0][key] = page + pin;
+      return run({ products: [product] });
+    };
+    assert.equal(recovered(await read('34'), 'db_error').title, 'Yoga Mat', key);
+    failed(await read('777'));
+    veto(await run({ first: { rows: [{ ...priced, title: 'Shower gel', product_key: 'other', inventory_quantity: 2,
+      source_variant_id: '34', product_url: page + '34', [key]: page + '777' }] } }));
+  }
 });

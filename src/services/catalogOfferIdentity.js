@@ -23,11 +23,13 @@ function id(value) {
   const gid = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d*)(?:\?[^#\s]*)?$/.exec(value);
   return gid ? gid[1] : /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(value) && value !== '0' ? value : '';
 }
-// The name reader can fall back to pivota_canonical_url. Merchant price
-// reads and referrals can use still other links. Check all supplied pins
-// before the raw product is projected, even when a preferred URL also exists.
+// A displayed storefront, redirect or checkout link can disagree even
+// when the primary URL is correct. Bind all such selectors on the raw
+// observation, including the URLs dropped during option projection.
 const urlKeys = aliases('product_url', 'canonical_url', 'pivota_canonical_url', 'source_url', 'destination_url',
-  'merchant_canonical_url', 'external_redirect_url', 'variant_url', 'storefront_url')
+  'merchant_canonical_url', 'external_redirect_url', 'variant_url', 'storefront_url', 'online_store_url',
+  'external_url', 'external_canonical_url', 'external_destination_url', 'redirect_url', 'pivota_url',
+  'listing_url', 'checkout_url', 'continue_url', 'cart_url', 'hosted_url')
   .flatMap(k => k.endsWith('Url') ? [k, k.slice(0, -3) + 'URL'] : [k]).concat('url');
 const groups = ['variants', 'offers', 'catalog_variants', 'catalogVariants'];
 function conflictingVariantFacts(row, expectedId) {

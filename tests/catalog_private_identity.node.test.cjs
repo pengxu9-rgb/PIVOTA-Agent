@@ -8,6 +8,16 @@ const { privateRetailArgs } = require('../src/services/retailInputPrivacy');
 // Keep the synthetic contact deliberately lowercase and out of test names.
 // Identifying a label must not depend on recognizing a particular name.
 const labels = [
+  'name printed on ticket', 'name on boarding pass', 'name on airline ticket', 'booking made under',
+  'name associated with reservation', 'booking holder', 'ticket holder', 'reservation holder',
+  'billed to', 'passenger contact', 'primary guest', 'passenger details', 'rider name',
+  'name for pickup', 'person picking up', 'name on order', 'customer full name',
+  'guest full name', 'shipping recipient', 'ticket issued to', 'delivery to', 'receiver name',
+  'traveler full name', 'bookingMadeUnder', 'reservation_holder', 'TICKET_HOLDER',
+  'name shown on the mobile boarding pass', 'contact registered for collection',
+  'airline ticket assigned to', 'traveller alternative details', 'passenger details at check-in',
+  'name on the confirmation for the outgoing train', 'guest on the account',
+  'name listed on the hotel booking', 'person authorized to collect', 'boarding pass holder',
   'traveler name', 'passenger', 'passenger 1', 'guest 2', 'name of passenger',
   'contact on booking', 'booked under', 'name on reservation', 'lead guest',
   'reservation under', 'pickup person', 'emergency contact', 'card owner',
@@ -18,6 +28,14 @@ const labels = [
 ];
 const privateInputs = [
   ...labels.map(label => 'socks, ' + label + ': zed example'),
+  'socks, bookingHolder=zed example', 'socks, ＴＩＣＫＥＴ　ＨＯＬＤＥＲ：zed example',
+  'socks, booking holder — zed example', 'socks; "pickup contact person" = zed example',
+  'socks, person picking up zed example', 'socks, ticket issued to zed example',
+  'socks, reservation was made under zed example', 'socks, name on order zed example',
+  'socks, name associated with reservation zed example', 'socks, name for pickup zed example',
+  'socks, passenger details zed example', 'socks, contact linked with my ticket zed example',
+  'socks, order was registered under zed example', 'socks, person collecting zed example',
+  'socks '.repeat(39) + 'boarding pass holder: zed example',
   'socks, reservation under zed example', 'socks, contact number: 555 123 4567',
   'socks, pickup at airport for zed example', 'socks, flight: qx123',
   'socks '.repeat(39) + 'name on ticket: zed example',
@@ -40,6 +58,9 @@ test('check original category text before dropping parent labels or joining word
     ['socks zed example contact on', 'Booking / Socks'],
     ['socks zed example', 'Card Owner | Accessories'],
     ['socks zed example passenger', 'One'],
+    ['socks zed example booking made', 'Under'],
+    ['socks zed example name on', 'Order'],
+    ['socks zed example name for', 'Pickup'],
   ]) {
     assert.equal(prepareCategoryQuery(query, category).prepared, null);
   }
@@ -56,6 +77,8 @@ const titles = [
   'FLORAL FILTER Face Mask',
   'Adult Paul Mitchell Iconic Hoodie',
   'Northwind Tote Bag #02', 'Seaside Canvas Bag #115',
+  'Rare Beauty Puffy Traveler Tote – Black', 'leather ticket holder', 'passenger side mirror',
+  'pickup truck floor mats', 'phone holder - black', 'boarding pass holder', 'custom name necklace',
   'IP67 Dust-Resistant Lantern', 'Meridian Nova Coastal Cotton Towel', 'cotton socks', 'credit card holder',
 ];
 for (const title of titles) {

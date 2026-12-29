@@ -16,7 +16,7 @@
 // Sequential bounded DB reads (at most 2 queries, never wide parallel fan-out) respect
 // `DB_POOL_MAX=6` and enforce wall-clock deadlines via `queryWithBudget`.
 
-const { clearRead, eligibleRawRow, recoverableReadError } = require('./nameSearchReadProof');
+const { observeNameReads } = require('./nameSearchReadProof');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
@@ -750,7 +750,11 @@ function isTimeoutErr(err) {
  */
 async function searchCatalogByName(input = {}, deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
-  const queryFn = typeof deps.queryWithBudget === 'function' ? deps.queryWithBudget : defaultQueryWithBudget;
+  const execute = typeof deps.queryWithBudget === 'function' ? deps.queryWithBudget : defaultQueryWithBudget;
+  const ticket = deps.nameReadTicket;
+  const observed = ticket ? observeNameReads(execute) : null;
+  const queryFn = observed ? observed.query : execute;
+  let plainTitleMisses = 0;
   const env = deps.env || process.env;
   const startedAt = now();
   const page = clampInt(input.page, 1, 1, 100);
@@ -816,22 +820,6 @@ async function searchCatalogByName(input = {}, deps = {}) {
   let seedRowsScanned = 0;
   let degradedReason = null;
 
-  const ticket = deps.nameReadTicket;
-  let precedingRead = null;
-  let technicalFailure = false;
-  const read = !ticket ? queryFn : async (...args) => {
-    let res;
-    try {
-      res = await queryFn(...args);
-    } catch (err) {
-      technicalFailure = recoverableReadError(err);
-      throw err;
-    }
-    // Defer inspection of the preceding read until a subsequent query fails.
-    precedingRead = res ?? false;
-    return res;
-  };
-
   const remainingForCatalog = deadlineAt - now();
   if (remainingForCatalog < MIN_REMAINING_BUDGET_MS) {
     degradedReason = 'db_timeout';
@@ -840,7 +828,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
       const catQuery = buildCatalogProductsQuery(parsed, {
         markets, currency: servingCurrency, merchantId, priceMin, priceMax, inStockOnly, candidateLimit,
       });
-      const res = await read(catQuery.sql, catQuery.params, { timeoutMs: remainingForCatalog });
+      const res = await queryFn(catQuery.sql, catQuery.params, { timeoutMs: remainingForCatalog });
       const rows = Array.isArray(res?.rows) ? res.rows : [];
       catalogRowsScanned = rows.length;
       for (const r of rows) rawRows.push(normalizeCandidateRow(r, 'catalog_products'));
@@ -856,7 +844,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         const seedQuery = buildExternalSeedsQuery(parsed, {
           markets, currency: servingCurrency, priceMin, priceMax, inStockOnly, candidateLimit,
         });
-        const res = await read(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
+        const res = await queryFn(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
         const rows = Array.isArray(res?.rows) ? res.rows : [];
         seedRowsScanned = rows.length;
         for (const r of rows) rawRows.push(normalizeCandidateRow(r, 'external_product_seeds'));
@@ -874,6 +862,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
   for (const row of rawRows) {
     const match = computeNameMatch(row, parsed);
     if (!match) {
+      // Count only candidates that reached the title check. A row
+      // removed earlier by offer or variant guards is a binding veto.
+      if (observed) plainTitleMisses += 1;
       excludedCount += 1;
       continue;
     }
@@ -950,16 +941,11 @@ async function searchCatalogByName(input = {}, deps = {}) {
       degraded: isDegraded,
       extraMeta: metaCounts,
     });
-    if (ticket && technicalFailure && isDegraded &&
+    if (observed && isDegraded &&
         !marketAssumed && page === 1 && !merchantId && priceMin == null && priceMax == null && !inStockOnly &&
         !scrubbed.redactions && scrubbed.text === rawQuery && !parsed.excludedPhrases.length &&
-        !parsed.excludedIngredientIds.length && excludedCount === rawRows.length &&
-        (precedingRead === null || (clearRead(precedingRead, undefined, resolvedMarket, servingCurrency) && !precedingRead.metadata &&
-          Array.isArray(precedingRead.rows) && precedingRead.rows.length === rawRows.length &&
-          precedingRead.rows.every(row => eligibleRawRow(row, resolvedMarket, servingCurrency) &&
-            ((!Object.hasOwn(row, 'price') && !Object.hasOwn(row, 'currency')) ||
-              (['number', 'string'].includes(typeof row.price) && Number.isFinite(Number(row.price)) &&
-                Number(row.price) > 0 && row.currency === servingCurrency))))) &&
+        !parsed.excludedIngredientIds.length && plainTitleMisses === rawRows.length &&
+        observed.permitsRecovery(rawRows.length, resolvedMarket, servingCurrency, env, now()) &&
         rawRows.every(row => {
           // A withheld accessory with the right head is not a plain title miss.
           const title = foldNameText(row.title);

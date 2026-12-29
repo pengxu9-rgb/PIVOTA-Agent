@@ -3,6 +3,8 @@
 const { contraryEvidence, evidenceKeys, moneyKeys, positiveAmount } = require('./catalogOfferCompleteness');
 
 const { conflictingVariantFacts } = require('./catalogOfferIdentity');
+const { PRICE_READ_AT, oldPriceMode, priceStanding } = require('./searchOldPrice');
+const { isoOrNull } = require('./listPriceTiers');
 
 // Inspect before normalization. A title-only nonmatch is distinguishable
 // from a suppressed row only while the raw flags are still available.
@@ -76,4 +78,43 @@ function recoverableReadError(error) {
     (error[key] == null || ['string', 'number'].includes(typeof error[key])));
 }
 
-module.exports = { clearRead, eligibleRawRow, recoverableReadError };
+// Observe the reader, never individual query sites. The caller alone owns
+// timeouts and any schema-compatibility retry. A second failure must not
+// turn a previous denial or an unsupported column into supplier authority.
+function observeNameReads(execute) {
+  let failures = 0;
+  let preceding = null;
+  let technicalFailure = false;
+  return {
+    async query(...args) {
+      try {
+        const result = await execute(...args);
+        technicalFailure = false;
+        preceding = result ?? false;
+        return result;
+      } catch (error) {
+        failures += 1;
+        technicalFailure = failures === 1 && recoverableReadError(error);
+        throw error;
+      }
+    },
+    permitsRecovery(count, market, currency, env, nowMs) {
+      if (!technicalFailure) return false;
+      if (preceding === null) return count === 0;
+      if (!clearRead(preceding, undefined, market, currency) || preceding.metadata ||
+          !Array.isArray(preceding.rows) || preceding.rows.length !== count) return false;
+      const checkDate = oldPriceMode(env) === 'on';
+      return preceding.rows.every(row => {
+        if (!eligibleRawRow(row, market, currency) ||
+            !['number', 'string'].includes(typeof row.price) ||
+            !Number.isFinite(Number(row.price)) || Number(row.price) <= 0 || row.currency !== currency) return false;
+        if (!checkDate) return true;
+        // Only the actual catalog offer timestamps the preceding read.
+        const readAt = isoOrNull(row.price_checked_at, nowMs);
+        return priceStanding({ price: Number(row.price), [PRICE_READ_AT]: readAt }, nowMs) === 'fresh';
+      });
+    },
+  };
+}
+
+module.exports = { clearRead, eligibleRawRow, recoverableReadError, observeNameReads };

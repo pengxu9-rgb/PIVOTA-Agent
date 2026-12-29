@@ -43,7 +43,10 @@ for (const [query, ok, wrong] of [
 const page = 'https://store.example/products/case';
 for (const key of ['pivota_canonical_url', 'pivotaCanonicalUrl', 'pivotaCanonicalURL', 'canonicalUrl',
   'sourceUrl', 'productUrl', 'destination_url', 'destinationUrl', 'merchant_canonical_url',
-  'merchantCanonicalUrl', 'external_redirect_url', 'variant_url', 'storefront_url']) {
+  'merchantCanonicalUrl', 'external_redirect_url', 'variant_url', 'storefront_url',
+  'onlineStoreUrl', 'online_store_url', 'onlineStoreURL', 'checkout_url', 'checkoutUrl', 'checkoutURL',
+  'external_url', 'externalUrl', 'externalCanonicalUrl', 'external_destination_url', 'redirect_url',
+  'continue_url', 'cartUrl', 'pivota_url', 'listing_url']) {
   test('require matching seller variant on ' + key, () => {
     const row = { ...selected, canonical_url: null, [key]: page + '?variant=407&tracking=1' };
     assert.equal(conflictingVariantFacts(row), false);
@@ -63,5 +66,24 @@ test('fallback URL selectors agree across query encoding, nested payloads and ra
   for (const query of ['%76ariant=777', 'Variant=777', 'variant=407&variant=777', 'variant=407&Variant=407',
     'variant=', 'variant_id=777', 'variantId=777', 'variant=407&selling_plan=1']) {
     assert.equal(conflictingVariantFacts(raw(page + '?' + query), gid), true, query);
+  }
+});
+
+test('a selected seller option must agree with the links on every selected projection', () => {
+  const url = page + '?variant=407';
+  const wrong = page + '?variant=777';
+  const option = { id: '407', price: 199, onlineStoreUrl: url, checkout_url: url };
+  const sibling = { id: '777', price: 5, checkout_url: wrong };
+  const row = { ...selected, variants: [sibling, option], url };
+  assert.equal(conflictingVariantFacts(row), false);
+  for (const key of ['checkoutUrl', 'online_store_url', 'externalUrl']) {
+    assert.equal(conflictingVariantFacts({ ...row, variants: [sibling, { ...option, [key]: wrong }] }), true);
+    assert.equal(conflictingVariantFacts({ ...row, selectedVariant: { id: '407', [key]: wrong } }), true);
+    assert.equal(conflictingVariantFacts({ ...row, product_payload: {
+      seed_data: { snapshot: { [key]: wrong } },
+    } }), true);
+    assert.equal(conflictingVariantFacts({ [key]: page + '?%76ariant=777' }, 'gid://shopify/ProductVariant/407'), true);
+    assert.equal(conflictingVariantFacts({ [key]: url + '&variant=407' }, '407'), true);
+    assert.equal(conflictingVariantFacts({ [key]: url + '&selling_plan=9' }, '407'), true);
   }
 });
