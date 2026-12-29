@@ -466,14 +466,19 @@ test('direct privacy refusal precedes the primary SQL, policy and supplier budge
   ].map(field => ({ query: 'socks, ' + field }));
   const logs = [];
   const log = { info(...args) { logs.push(args); }, warn(...args) { logs.push(args); } };
-  for (const input of [...contacts, ...instructions, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
+  const ambiguous = [
+    'socks for zed example', 'ticket holder zed example', 'ticket holder for zed example',
+    'socks for tavi relmont', 'shirt, tavi relmont', '行李箱 for tavi relmont',
+    '行李箱 李明', '24寸行李箱李明', '李明行李箱', '28英寸行李箱 张小明',
+  ].map(query => ({ query }));
+  for (const input of [...contacts, ...instructions, ...ambiguous, { query: 'yoga mat Alex Smith' }, { query: '瑜伽垫 张小明' },
     { query: 'マット 山田太郎' }, { query: '매트 김민수' }, { query: 'suitcase UA1234' },
     { query: 'suitcase PNR K5GP1T' }, { query: 'case buyer@example.com' },
     { query: 'socks +1 212 555 1234' }, { pickup: 'JFK_T4' }, { passenger_count: 1 }]) {
     const { calls, page } = await run({ input, log });
     assert.equal(calls.db + calls.policy + calls.primary + calls.quota + calls.sent.length, 0);
     assert.deepEqual(page.products, []);
-    assert.doesNotMatch(JSON.stringify(page), /zed example/i);
+    assert.doesNotMatch(JSON.stringify(page), /zed example|tavi relmont|李明|张小明/i);
   }
   assert.deepEqual(logs, []);
 });
@@ -483,12 +488,23 @@ test('ordinary product titles with a role or holder still reach authorized recov
     'cotton socks', 'credit card holder', 'ticket holder', 'boarding pass holder', 'leather ticket holder',
     'custom name necklace', 'passenger side mirror', 'pickup truck floor mats', 'name tag holder',
     'business card holder',
+    '行李箱', '24寸行李箱', '28英寸行李箱', 'ticket holder for car dashboard', '24吋行李箱',
   ]) {
     const { calls } = await run({ input: { query } });
     assert.equal(calls.quota, 1, query);
     assert.equal(calls.sent.length, 1, query);
     assert.equal(calls.sent[0].query, query);
   }
+});
+
+test('measurements do not erase an explicit price restriction or bypass recovery scope', async () => {
+  for (const query of ['24寸行李箱 300元以内', '28英寸行李箱 under $200', '24-28寸行李箱 $150']) {
+    const { calls } = await run({ input: { query } });
+    assert.equal(calls.primary, 1);
+    assert.equal(calls.db + calls.policy + calls.quota + calls.sent.length, 0);
+  }
+  const { calls } = await run({ input: { query: 'sunscreen for oily skin' } });
+  assert.ok(calls.db + calls.primary > 0);
 });
 
 test('recovery checks the raw fallback storefront URL before dropping supplier fields', async () => {
