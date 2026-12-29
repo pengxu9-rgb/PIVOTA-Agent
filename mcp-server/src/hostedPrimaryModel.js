@@ -10,7 +10,7 @@ const fold = text => text.normalize("NFKC").toLowerCase().replace(/\p{Pd}/gu, "-
 const words = text => text.match(/[a-z]{2,}/g) || [];
 // A single mention does not establish positive intent. Check the language
 // around the code in both directions. These vetoes never choose a product.
-function ambiguousContext(context) {
+export function ambiguousContext(context) {
   // A second number, punctuated comparison, or abbreviated model can escape
   // the code tokenizer. Withhold no rows if the rest isn't plain prose.
   if (/[^\p{L}\p{M} ]/u.test(context)) return true;

@@ -3,6 +3,8 @@
 import subject from "../../src/services/catalogSubject.js";
 import catalog from "../../src/services/catalogDiscovery.js";
 import { discoveryEvidence } from "./catalogOptionProof.js";
+import { ambiguousContext } from "./hostedPrimaryModel.js";
+import { privateRetrievalFields } from "./hostedSearchAccuracy.js";
 
 const excluded = /\b(?:unsuitable|incompatible|not|no|without|non|excluding|except|instead|avoid|vs|versus|or|compare|free of|replacement|refill|compatible|inspired|alternative|dupe|sample|replica|imitation|faux)\b/;
 const accessory = /^(?:kits?|bundles?|holders?|organizers?|brush(?:es)?|applicators?|removers?|pouches|pouch|charms?|stickers?|decals?|stands?|straps?|laces?|insoles?|protectors?|cleaners?|liners?|cases?|covers?|refills?|sleeves?|mounts?|scoops?|containers?)$/;
@@ -44,11 +46,59 @@ function containsAll(required, tokens) {
   return true;
 }
 
+// No language inference, translation or word extraction. A name must
+// survive as a whole, including any measurement in its original position.
+// Fold ASCII width only. Compatibility folding can turn m² into m2.
+const measurement = /(?:[1-9]\d{0,3}(?:\.\d{1,2})?|0\.(?:[1-9]\d?|0[1-9])) *(?:m[lL]|mm|cm|kg|oz|g|m|[lL])/;
+function nativeName(value) {
+  if (typeof value !== "string" || value.length > 200 || /\p{C}/u.test(value)) return null;
+  const text = value.normalize("NFC").replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .trim().replace(/[ 　]+/g, " ");
+  const size = text.match(measurement)?.[0];
+  const prose = size ? text.replace(size, "") : text;
+  // An extra digit, unit, model token, separator or range fails the
+  // entire test. Never join numeric runs by deleting spaces.
+  const spaced = /^[가-힣 ]+$/u.test(prose);
+  if (!spaced && !/^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}ー ]+$/u.test(prose)) return null;
+  const letters = prose.replace(/ /g, "");
+  if ([...letters.replace(/ー/g, "")].length < 2) return null;
+  const amount = size?.replace(" ", "").toLowerCase();
+  const name = size ? text.replace(size, amount) : text;
+  // Preserve Korean word boundaries. Spaces in Han and kana titles
+  // are optional. Neither path changes the order of the characters.
+  return { name: spaced ? name : name.replace(/ /g, ""), letters, prose, amount, original: value };
+}
+
+function nativeListing(requested, title, option, raw) {
+  if (option.title !== raw.title) return false;
+  // An unrequested trailing measurement may describe the item. Any
+  // other continuation could instead be a part or accessory.
+  if (title.name !== requested.name) {
+    if (requested.amount || !title.amount || !title.name.endsWith(title.amount) ||
+        title.name.slice(0, -title.amount.length).trim() !== requested.name) return false;
+  }
+  // Never infer what an independent option sells. Accept the placeholder,
+  // the repeated full title or the very same explicitly labelled size.
+  const fields = raw.options || [];
+  if (option.title === "Default Title" || option.title === title.original) {
+    return !fields.length || (fields.length === 1 && fields[0].name === "Title" && fields[0].label === option.title);
+  }
+  return !!title.amount && fields.length === 1 && /^(?:size|volume|capacity)$/i.test(fields[0].name) &&
+    fields[0].label === option.title && option.title.match(measurement)?.[0] === option.title &&
+    option.title.replace(/ +/g, "").toLowerCase() === title.amount;
+}
+
 // Never use a variant, brand, or description to establish the thing being
 // sold. The suffix after "for" can instead name what the accessory fits.
 function request(query) {
-  if (!catalog.productSearchText(query) || !/^[a-zA-Z'’ -]{3,120}$/.test(query) ||
-      /(?:^| )-|-(?: |$)/.test(query)) return null;
+  if (!catalog.productSearchText(query) || query.length > 120) return null;
+  if (!/^[a-zA-Z'’ -]{3,120}$/.test(query)) {
+    const native = nativeName(query);
+    if (!native || privateRetrievalFields(query) || ambiguousContext(native.prose) ||
+        /不[带帶附]|없/u.test(native.letters)) return null;
+    return { native };
+  }
+  if (/(?:^| )-|-(?: |$)/.test(query)) return null;
   const tokens = words(query);
   if (!tokens.length || tokens.length > 10 || excluded.test(tokens.join(" ")) ||
       tokens.some(w => /^(?:and|but|only|under|over|cheapest|cheaper|between|plus|minus|free)$/.test(w))) return null;
@@ -187,6 +237,7 @@ function supportsOption(requested, title, row, option, raw) {
       !(option.catalog_list_price.amount_minor > 0) || raw.url !== option.product_url ||
       (raw.source_id ?? raw.id) !== option.shopify_variant_id ||
       (row.matched_shopify_variant_id && row.matched_shopify_variant_id !== option.shopify_variant_id)) return false;
+  if (requested.native) return nativeListing(requested.native, title, option, raw);
   const label = words(option.title);
   if (option.title && !label.length) return false;
   // The adapter can repeat the entire product title on its sole option.
@@ -227,9 +278,10 @@ export function discoveryMatches(query) {
     observe(row, product, visible) {
       if (row.title !== product.title || row.requested_option_confirmed === false ||
           row.catalog_available === false || row.variant_coverage === "unknown") return;
-      const title = words(row.title);
+      const title = requested.native ? nativeName(row.title) : words(row.title);
+      if (!title) return;
       if (visible.some((raw, i) => discoveryEvidence(product, raw) &&
-          titleSupports(requested, title, false, raw) &&
+          (requested.native || titleSupports(requested, title, false, raw)) &&
           supportsOption(requested, title, row, row.catalog_variants[i], raw))) matches.add(row);
     },
     compare(primary, rows) {
@@ -239,6 +291,12 @@ export function discoveryMatches(query) {
       // A relevant primary card is already visible. Resolve ties in its
       // favor. Do not imply a primary offer is available for purchase.
       if (primary.some(row => {
+        if (requested.native) {
+          // Give a potentially relevant primary the benefit of extra
+          // wording, different spacing or a different modifier order.
+          const label = words(row?.title).join("").normalize("NFC");
+          return [...requested.native.letters].every(c => label.includes(c));
+        }
         const title = words(row?.title);
         return titleSupports(requested, title, true) && containsAll(requested.required, title);
       })) return null;

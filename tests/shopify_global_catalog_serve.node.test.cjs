@@ -750,7 +750,8 @@ test('nothing is kept: the module imports nothing that writes and holds counters
     './ucpExpectedSeller.js', './ucpResponseShaper.js']);
   const ordering = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedDiscoveryRank.js'), 'utf8');
   assert.deepEqual([...ordering.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]).sort(),
-    ['../../src/services/catalogDiscovery.js', '../../src/services/catalogSubject.js', './catalogOptionProof.js']);
+    ['../../src/services/catalogDiscovery.js', '../../src/services/catalogSubject.js', './catalogOptionProof.js',
+      './hostedPrimaryModel.js', './hostedSearchAccuracy.js']);
   assert.doesNotMatch(ordering, /\b(?:require\(|import\(|fetch\(|axios|console\.|process\.|writeFile|appendFile|createWriteStream|localStorage|setex)/);
   const comparison = fs.readFileSync(path.join(ROOT, 'mcp-server/src/hostedCatalogRelevance.js'), 'utf8');
   assert.match(comparison, /^import subject from "\.\.\/\.\.\/src\/services\/catalogSubject\.js";/m);
