@@ -2184,3 +2184,45 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
   }
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
 });
+
+test('SHOPLINE market and SKU agree with the signed US tenant preview only', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const host = 'demo.myshopline.com';
+  const plain = 'https://' + host + '/products/tray';
+  const id = '18074622181712579854172275';
+  const sku = 'sku=' + id;
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + id;
+  const exact = { ...selection, merchant_domain: host, variant_id: id, product_key };
+  const proof = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+  const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
+  state.prepare = [200, answer];
+  for (const query of [sku + '&country=US', 'country=US&' + sku]) {
+    const product_url = plain + '?' + query;
+    for (const extra of [{}, { variant_id: id, market_country: 'US' }]) {
+      const result = await call('prepare_purchase', { product_url, ...extra });
+      assert.equal(result.product_url, plain);
+      assert.deepEqual(result.checkout_compatibility, proof);
+      assert.deepEqual(state.calls.at(-1).body, { merchant_domain: host, product_url: plain, variant_id: id,
+        item_source: 'cart_link', quantity: 1, market_country: 'US' });
+    }
+  }
+  const product_url = plain + '?' + sku + '&country=US';
+  const before = state.calls.length;
+  for (const query of ['country=CA', 'country=us', 'country=%55S', 'coun%74ry=US', 'country=US&country=US',
+    'country=US&' + sku, 'country=US&', 'country=US#frag', 'country=US&tracking=ad']) {
+    await error('prepare_purchase', { product_url: plain + '?' + sku + '&' + query });
+  }
+  for (const extra of [{ market_country: 'JP' }, { quantity: 2 }, { variant_id: id + '0' },
+    { product_url: product_url.replace(host, 'garden.example') }, { product_url: product_url.replace('/products/', '/en-us/products/') },
+    { product_url: product_url.replace(sku, 'variant=22222222-0000-0000-0000-000000000002') }]) {
+    await error('prepare_purchase', { product_url, ...extra });
+  }
+  await error('start_purchase', { ...start, product_url, merchant_domain: host, variant_id: id });
+  assert.equal(state.calls.length, before);
+  for (const change of [{ checkout_compatibility: undefined }, { checkout_compatibility: { ...proof, native_evidence: 'shopline_domain' } },
+    { selection: { ...exact, variant_id: id + '1' } }, { checkout_compatibility: { ...proof, payment: 'verified' } }]) {
+    state.prepare = [200, { ...answer, ...change }];
+    await error('prepare_purchase', { product_url });
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
+});
