@@ -32533,6 +32533,10 @@ function withBoundIssuingAssertion(axiosConfig) {
       rid: spec.rid,
       rawBody,
     });
+    if (spec.op === offersPartnerAccess.OP &&
+        (!signed[offersPartnerAccess.HEADER] || !offersPartnerAccess.matchesCaller(spec.invokeContext))) {
+      throw new Error('PARTNER_AUTH_REQUIRED');
+    }
     if (!Object.keys(signed).length) return axiosConfig;
     return {
       ...axiosConfig,
@@ -32540,6 +32544,7 @@ function withBoundIssuingAssertion(axiosConfig) {
       headers: { ...(axiosConfig.headers || {}), ...signed },
     };
   } catch (_) {
+    if (axiosConfig?.[BOUND_ASSERTION_SPEC]?.op === offersPartnerAccess.OP) throw new Error('PARTNER_AUTH_REQUIRED');
     return axiosConfig;
   }
 }
@@ -32747,6 +32752,7 @@ function merchantVariantSourcingBrands() {
 // docs/agent_purchases_routes.md). Built once; the dial is read per call in buildReadAgentPurchase, so it is
 // live. Same auth rule as the Reap client: the CALLER's agent key and buyer token, never the internal key.
 const mcpPlatformPolicy = require('./services/mcpPlatformPolicy');
+const offersPartnerAccess = require('./services/offersPartnerAccess');
 const mcpPurchaseIdentity = require('./services/mcpPurchaseIdentity');
 function purchaseAuthHeaders() {
   return mcpPurchaseIdentity.purchaseHeaders(() =>
@@ -34065,7 +34071,12 @@ async function invokeCommerceKernelRawUpstream(operation, payload, headers = {},
     ...(options && options.signal ? { signal: options.signal } : {}),
   };
   // FIX_PLAN O-04: the partner's request-bound assertion, signed per attempt (withBoundIssuingAssertion).
-  if (!COMMERCE_CACHED_READ_OPS.has(op) && isBoundOp(op)) {
+  if (op === 'offers.resolve' && offersPartnerAccess.authenticated() &&
+      require('./agentSignals/getOffersPartnerInput').carriesPartnerInput(payload)) {
+    // Never fall back to an unsigned gateway request if the verified caller is missing.
+    if (!offersPartnerAccess.matchesCaller(invokeContext)) throw new Error('PARTNER_AUTH_REQUIRED');
+    axiosConfig[BOUND_ASSERTION_SPEC] = { op: offersPartnerAccess.OP, invokeContext, rid: null };
+  } else if (!COMMERCE_CACHED_READ_OPS.has(op) && isBoundOp(op)) {
     axiosConfig[BOUND_ASSERTION_SPEC] = { op, invokeContext, rid: boundAssertionResourceId(op, requestBody, payload) };
   }
 
@@ -35212,10 +35223,9 @@ async function getCommerceRemoteMcpAdapter() {
           emptyReasonDoor: getOffersEmptyReason.emptyReasonDoorActive,
           // LIVE_LANE_SERVE=shadow: one detached catalog search + judge after a partner-door answer; counts only.
           liveLane: getOffersLiveLane,
-          // GET_OFFERS_PARTNER_INPUT=off (default) | on, read per call: a call with no product id may name the
-          // product by gtin / product_url / product (agentSignals/getOffersPartnerInput; pivota-backend
-          // OFFERS_RESOLVE_PARTNER_INPUT resolves them, exact matches only). Off: never read, never forwarded.
-          partnerInputEnabled: () => require('./agentSignals/getOffersPartnerInput').getOffersPartnerInputEnabled(process.env),
+          // OFF by default. Authenticated partner fields require the native request context.
+          partnerInputEnabled: () => require('./agentSignals/getOffersPartnerInput').getOffersPartnerInputEnabled(process.env)
+            || offersPartnerAccess.matchesCaller(getInvokeAuthContext()),
           fetchOffers: async ({ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, gtin, product_url, partner_product, signal }) =>
             mapOffersResolveResponse(
               await invokeCommerceKernelRawUpstream('offers.resolve', {
@@ -36373,6 +36383,9 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       if (profile?.geminiReview && !profile.readAllowed) {
         return res.status(403).json({ error: 'review_unavailable' });
       }
+      if (offersPartnerAccess.authenticated() && (req.body?.method === 'tools/list' || req.body?.params?.name === 'get_offers')) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      }
       const refusal = mcpPlatformPolicy.admit(profile, req.body, getSdkTransport ? 'host_commerce' : door, logger);
       if (refusal) {
         // ChatGPT probes server/discover before initialize. Match the native
@@ -36518,7 +36531,11 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
                 sessionContext: verified,
               }, toolCallRecorder), usePilotTransport ? urlPilotTransport.lifecycle : undefined),
             );
-            let out = await (execution ? execution.run(dispatch) : dispatch());
+            const invoke = () => execution ? execution.run(dispatch) : dispatch();
+            const nativePartner = door === 'mcp' && !getSdkTransport && !req.syntheticCaller;
+            let out = await (offersPartnerAccess.authenticated()
+              ? offersPartnerAccess.withVerifiedCaller(nativePartner ? getInvokeAuthContext() : null, profile, invoke)
+              : invoke());
             // A listed synthetic caller is shown only the tools it may call: an LLM simulator would otherwise
             // try the rest, be refused, and count those refusals as tool errors.
             if (req.syntheticCaller && req.body?.method === 'tools/list') out = filterToolsListForSynthetic(out);

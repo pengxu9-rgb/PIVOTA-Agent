@@ -124,6 +124,7 @@ import listPriceTiers from "../../src/services/listPriceTiers.js";
 import recallProjection from "../../src/services/recallProjection.js";
 import recommendIngredientExclusionFlag from "../../src/agentSignals/recommendIngredientExclusionFlag.js";
 // P5: get_offers names a product by gtin / product_url / product while GET_OFFERS_PARTNER_INPUT=on (read per call).
+import offersPartnerAccess from "../../src/services/offersPartnerAccess.js";
 import getOffersPartnerInput from "../../src/agentSignals/getOffersPartnerInput.js";
 
 // THE LIST PRICE TIERS AT THIS DOOR (src/services/listPriceTiers.js; LIST_ROW_PRICE_AS_OF / PRICE_STALENESS_DEMOTE,
@@ -2395,13 +2396,13 @@ function withRecommendIngredientExclusion(tool) {
 
 // --- get_offers: a product named by gtin / product_url / product (P5) ----------------------------------------
 //
-// GET_OFFERS_PARTNER_INPUT=off (default) | on (src/agentSignals/getOffersPartnerInput.js), read per call. Off, the
+// GET_OFFERS_PARTNER_INPUT=off (default) | authenticated | on (src/agentSignals/getOffersPartnerInput.js), read per call. Off, the
 // declaration, the schema the door enforces and the params are exactly what they were: the three arguments are
 // undeclared (so refused as unknown, as before) and never picked. On, get_offers declares them, says what each
 // means and that only an exact match is answered, and picks them for makeGetOffers, which checks them (the
 // backend's rules) and forwards them only when no product_id / product_group_id is given.
 function getOffersPartnerInputOn() {
-  return getOffersPartnerInput.getOffersPartnerInputEnabled(process.env);
+  return offersPartnerAccess.enabled();
 }
 
 const GET_OFFERS_PARTNER_INPUT_SCHEMA = Object.freeze({
