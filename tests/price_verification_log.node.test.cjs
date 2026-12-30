@@ -449,7 +449,8 @@ test('get_product reader: a 503 lookup is logged with its status (flag on) and n
   for (const flag of [false, true]) {
     if (flag) on(); else off();
     const logs = [];
-    const r = createUcpLiveProductReader({ ucpClient: failingClient(503), mode: 'enforce', log: (event, fields) => logs.push({ event, ...fields }) });
+    // Freeze checked_at so a .503Z timestamp cannot mimic the HTTP status in the response.
+    const r = createUcpLiveProductReader({ ucpClient: failingClient(503), now: () => NOW, mode: 'enforce', log: (event, fields) => logs.push({ event, ...fields }) });
     const product = {
       product_id: 'p1', currency: 'USD', price: 25, destination_url: 'https://store.test/products/tint',
       variants: [{ variant_id: '43734829564039', price: { current: { amount: 25, currency: 'USD' } } }],
