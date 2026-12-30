@@ -9,6 +9,8 @@ const { createShopifyGlobalCatalogLane } = require('../src/services/shopifyGloba
 // Never emit the synthetic contact in the test title. Verify at the real
 // shared cache key builder as well as the requests that could reach it.
 const privateInputs = [
+  ...[',', '、', ' / ', '／', '·', '：', '. ', ' ', '\n', '-', ''].flatMap(sep =>
+    ['tavi relmont', 'Tavi Relmont'].map(name => ['行李箱', name, '24寸'].join(sep))),
   'socks for zed example', 'ticket holder zed example', 'ticket holder for zed example',
   'socks for tavi relmont', 'shirt, tavi relmont', '行李箱 for tavi relmont',
   '行李箱 李明', '24寸行李箱李明', '李明行李箱', '28英寸行李箱 张小明',
