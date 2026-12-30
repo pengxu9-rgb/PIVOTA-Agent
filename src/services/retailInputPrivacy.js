@@ -2,6 +2,7 @@
 
 // Local, synchronous checks only. The input cannot be sent to a second
 // recognizer to decide whether we are allowed to share it with a supplier.
+const { readIngredientExclusions } = require('../agentSignals/recommendIngredientExclusions');
 const { prepareShopifyQuery } = require('./catalogSearchQuery');
 
 function isPrivateRetailText(raw) {
@@ -25,12 +26,40 @@ const ceiling = /^(?:pricemax|maxprice|budget|budgetmax|maxbudget|pricelimit|pri
 const plain = value => value && typeof value === 'object' && !Array.isArray(value) &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
+// Only the typed avoid field has a reviewed list grammar. The recommendation
+// parser normalizes punctuation, so also require literal words before treating
+// a comma as a list separator instead of a potential contact boundary.
+function privateAvoid(value) {
+  const list = Array.isArray(value);
+  if (!list && value.length > 500) return true;
+  const terms = list ? value : value.split(/[,;、，]/u);
+  if (terms.length > 8) return true;
+  let unknown = 0;
+  for (const term of terms) {
+    if (typeof term !== 'string' || isPrivateRetailText(term)) return true;
+    if (/^[a-zA-Z ]+$/u.test(term) && readIngredientExclusions({ avoid: [term] })?.unsupported === false) continue;
+    // Keep a single unsupported hint (e.g. alcohol). Refuse a possible
+    // name, including a pair split across two unrecognized entries.
+    const hint = term.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim();
+    if (++unknown > 1 || /[,;、]/u.test(hint) ||
+        (terms.length > 1 && !/^[\p{L}\p{M}]+$/u.test(hint)) ||
+        /^[\p{L}\p{M}'’-]+\s+[\p{L}\p{M}'’-]+$/u.test(hint)) return true;
+  }
+  if (unknown && !list && isPrivateRetailText(value)) return true;
+  return isPrivateRetailText(terms.join(' '));
+}
+
 function projectRetailConstraints(raw) {
   if (raw === undefined) return undefined;
   if (!plain(raw) || Object.keys(raw).length > 8) return null;
   const out = {};
   for (const [key, value] of Object.entries(raw)) {
     if (key.length > 64 || (!constraintKeys.includes(key) && !ceiling.test(key.replace(/[-_ ]/gu, '')))) return null;
+    if (key === 'avoid' && (typeof value === 'string' || Array.isArray(value))) {
+      if (privateAvoid(value)) return null;
+      out[key] = Array.isArray(value) ? value.slice() : value;
+      continue;
+    }
     const items = Array.isArray(value) ? value : [value];
     if (items.length > 8 || items.some(item => typeof item === 'string' ?
       isPrivateRetailText(item) : typeof item !== 'boolean' && (!Number.isFinite(item) || Math.abs(item) >= 1000000))) return null;
