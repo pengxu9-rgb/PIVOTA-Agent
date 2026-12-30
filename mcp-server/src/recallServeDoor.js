@@ -11,6 +11,9 @@ import { checkOffers, checkSearch } from "./recallSellerProof.js";
 import { createRecallBroker } from "./recallBroker.js";
 import { applyLive, byRelevance, DEFER_OVERLAY, groupOf, verifyShortlist } from "./recallLive.js";
 import discovery from "../../src/services/catalogDiscovery.js";
+import shoplineSourceMod from "../../src/services/recallShopline.js";
+import shoplineAttribution from "../../src/services/shoplineAttribution.js";
+import shoplineLookupMod from "../../src/services/shoplineLiveLookup.js";
 import { PivotaCommerceError } from "../../safety-kernel/src/errors.js";
 import { ucpToNativeToolArgs } from "./ucpArgumentAdapter.js";
 import { AGENT_ID_RE, CATALOG_RESULTS_FIELD, failureBehind, isOrdinaryMiss, OPTION_FIELDS, queryOnlySourcesAllowed, servedAgentIdOf, SERVE_SOURCE } from "./globalCatalogServeDoor.js";
@@ -141,8 +144,13 @@ function linkOf(item, market) {
   };
 }
 
+const { SHOPLINE_SCOPED, SHOPLINE_META } = shoplineSourceMod;
+const { renderAttributedShoplineUrl } = shoplineAttribution;
+const { verifyShoplineCandidates } = shoplineLookupMod;
+
 // A fixed source registry shared by both partner doors. Only these two internal projections
-// see the per-call search promise. External sources receive query, market and abort signal.
+// see the per-call search promise. External sources receive query, market and abort signal;
+// only the scoped SHOPLINE source receives the verified per-request agent context privately.
 const NO_EXTRAS = Object.freeze([]);
 const brokers = new WeakMap();
 function brokerFor(extraSources, budgetMs, now) {
@@ -174,14 +182,43 @@ function brokerFor(extraSources, budgetMs, now) {
         // belongs to the primary, never trip this shared source's breaker
         // because a different caller was denied or throttled.
         search: async (_, { innerCall }) => innerCall.then(v => v?.[CATALOG_RESULTS_FIELD], () => []) },
-      ...extraSources.map((s) => ({ ...s,
-        search: typeof s.search === "function" ? (args) => s.search(args) : null,
-      })),
+      ...extraSources.map((s) => {
+        const scopedShopline = s.name === "shopline" && s[SHOPLINE_SCOPED] === true;
+        return {
+          ...s,
+          enabled: typeof s.enabled === "function"
+            ? (callArgs, ctx) => (scopedShopline ? s.enabled(callArgs, ctx?.shoplineContext) : s.enabled(callArgs))
+            : undefined,
+          search: typeof s.search === "function"
+            ? (callArgs, ctx) => (scopedShopline ? s.search(callArgs, ctx?.shoplineContext) : s.search(callArgs))
+            : null,
+        };
+      }),
     ],
     now,
   });
   brokers.set(extraSources, { broker, budgetMs, now });
   return broker;
+}
+
+function renderShoplineRowAttribution(row, liveUrl) {
+  const meta = row?.item?.[SHOPLINE_META];
+  if (!meta?.scoped) return true;
+  const domain = row.result.merchant_domain;
+  const rawUrl = liveUrl || meta.raw_destination_url || row.result.product_url;
+  const attributed = renderAttributedShoplineUrl(domain, rawUrl, meta.agent_slug);
+  if (!attributed) return false;
+  row.result.product_url = attributed;
+  if (Array.isArray(row.result.variants)) {
+    const mapped = [];
+    for (const v of row.result.variants) {
+      const vUrl = renderAttributedShoplineUrl(domain, v.product_url || rawUrl, meta.agent_slug);
+      if (!vUrl) return false;
+      mapped.push({ ...v, product_url: vUrl });
+    }
+    row.result.variants = mapped;
+  }
+  return true;
 }
 
 const rankedOf = (rows) => rows.map(({ result }, i) => ({ rank: i + 1, ...result }));
@@ -203,7 +240,7 @@ function failAsBefore(failure) {
 }
 
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
-  searchRows, projection, requirePrimary = false, getSellerProof, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
+  searchRows, projection, requirePrimary = false, getSellerProof, shoplineLookup, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
@@ -234,7 +271,8 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   try {
     if (args && !queryOnlySourcesAllowed(args, "mcp")) return { innerCall, served: null };
     const broker = brokerFor(extraSources, budgetMs, now);
-    recalled = await broker.recall({ query, market }, { innerCall, searchRows, args });
+    const shoplineContext = agentId ? Object.freeze({ agentId }) : null;
+    recalled = await broker.recall({ query, market }, { innerCall, searchRows, args, shoplineContext });
     const status = recalled.sources[0]?.status;
     behind = failureBehind(inner);
     partial = Boolean(behind) || status !== "ok" || !(isList(inner) || isOrdinaryMiss(inner));
@@ -262,16 +300,26 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       }
       return { item, result };
     }), query);
-    if (!partial) await verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader });
+    let liveShoplineUrls = new Map();
+    let suppressedShopline = new Set();
+    if (!partial) {
+      const [, shoplineChecked] = await Promise.all([
+        verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader }),
+        verifyShoplineCandidates(rows, { agentId, market, now, deadline: started + budgetMs, lookup: shoplineLookup, broker }),
+      ]);
+      suppressedShopline = shoplineChecked.suppressed;
+      liveShoplineUrls = shoplineChecked.liveUrls;
+    }
+    const survivingRows = rows.filter((row) => !suppressedShopline.has(row) && renderShoplineRowAttribution(row, liveShoplineUrls.get(row)));
     // Stable sort preserves cross-source relevance within each group.
     const byGroup = (a, b) => groupOf(a) - groupOf(b);
-    let selected = rows.slice().sort(byGroup).slice(0, MAX_RESULTS);
+    let selected = survivingRows.slice().sort(byGroup).slice(0, MAX_RESULTS);
     if (getSellerProof) {
       moved = await checkSearch(selected, market, { getSellerProof, deadline: started + budgetMs, now });
       // Regroup only the selected page, preserving relevance within each group.
       if (moved) {
         const pageRows = new Set(selected);
-        selected = rows.filter((row) => pageRows.has(row)).sort(byGroup);
+        selected = survivingRows.filter((row) => pageRows.has(row)).sort(byGroup);
       }
     }
     ranked = rankedOf(selected);
@@ -337,7 +385,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
  * The door view (see the header). For every call it does not serve, it calls the inner surface and returns its answer
  * as it is; an inner failure is rethrown untouched.
  */
-export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, requirePrimary = false, getSellerProof, env = process.env, now = Date.now, newTraceId } = {}) {
+export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, requirePrimary = false, getSellerProof, shoplineLookup, env = process.env, now = Date.now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
@@ -405,6 +453,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         log,
         agentId,
         getSellerProof: proof,
+        shoplineLookup,
         now,
         ...(newTraceId ? { newTraceId } : {}),
       });
