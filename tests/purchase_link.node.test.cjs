@@ -2144,3 +2144,37 @@ test('SHOPLINE domain proof is bound to a custom host, distinct strategy and US 
   }
   assert.deepEqual(state.calls.map(c => c.route), ['prepare']);
 });
+
+test('agent_go_live_required on prepare_purchase and start_purchase directs partners to the developer Go-Live page', async t => {
+  const { state, error } = await fixture(t);
+  const envelope = {
+    status: 'error',
+    error: {
+      code: 'CONFLICT',
+      message: 'agent_go_live_required',
+      details: { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' },
+    },
+    detail: { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' },
+  };
+  for (const body of [{ error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' }, envelope]) {
+    state.prepare = [409, body];
+    const prepErr = await error('prepare_purchase', prepare);
+    assert.equal(prepErr.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(prepErr.retriable, false);
+    assert.deepEqual(prepErr.detail, { reason: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' });
+    assert.match(prepErr.message, /developer\.pivota\.cc\/go-live/);
+    assert.match(prepErr.recovery, /developer\.pivota\.cc\/go-live/);
+
+    state.create = [409, body];
+    const startErr = await error('start_purchase', start);
+    assert.equal(startErr.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(startErr.retriable, false);
+    assert.deepEqual(startErr.detail, {
+      reason: 'purchase_refused',
+      refusal_code: 'agent_go_live_required',
+      go_live_url: 'https://developer.pivota.cc/go-live',
+    });
+    assert.match(startErr.message, /opened nothing.*developer\.pivota\.cc\/go-live/);
+    assert.match(startErr.recovery, /get_order.*developer\.pivota\.cc\/go-live/);
+  }
+});

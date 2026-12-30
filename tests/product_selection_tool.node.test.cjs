@@ -154,6 +154,12 @@ test('refusals: a URL we do not support is named before the backend; the backend
   const conflict = await f.error('create_product_selection', args);
   assert.deepEqual([conflict.code, conflict.detail.reason], ['OPERATION_NOT_ALLOWED', 'client_reference_used_for_another_product']);
   assert.match(conflict.recovery, /new client_reference/);
+  f.state.answer = [409, { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' }];
+  const goLive = await f.error('create_product_selection', args);
+  assert.equal(goLive.code, 'OPERATION_NOT_ALLOWED');
+  assert.deepEqual(goLive.detail, { reason: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' });
+  assert.match(goLive.message, /developer\.pivota\.cc\/go-live/);
+  assert.match(goLive.recovery, /developer\.pivota\.cc\/go-live/);
   f.state.answer = [404, { error: 'not_available' }];
   assert.deepEqual((await f.call(args)).reason, 'not_available');
   f.state.answer = [422, { error: 'seller_excluded' }];
