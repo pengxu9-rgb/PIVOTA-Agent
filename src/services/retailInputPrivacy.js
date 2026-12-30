@@ -29,6 +29,9 @@ const plain = value => value && typeof value === 'object' && !Array.isArray(valu
 // Only the typed avoid field has a reviewed list grammar. The recommendation
 // parser normalizes punctuation, so also require literal words before treating
 // a comma as a list separator instead of a potential contact boundary.
+// These are ordinary recommendation hints only. This does not certify
+// an exclusion or add a matcher for unsupported ingredients.
+const AVOID_HINT = /^(?:mineral oil|coconut oil|peanut oil|tree nuts|essential oils)$/iu;
 function privateAvoid(value) {
   const list = Array.isArray(value);
   if (!list && value.length > 500) return true;
@@ -37,6 +40,7 @@ function privateAvoid(value) {
   let unknown = 0;
   for (const term of terms) {
     if (typeof term !== 'string' || isPrivateRetailText(term)) return true;
+    if (AVOID_HINT.test(term.trim())) continue;
     if (/^[a-zA-Z ]+$/u.test(term) && readIngredientExclusions({ avoid: [term] })?.unsupported === false) continue;
     // Keep a single unsupported hint (e.g. alcohol). Refuse a possible
     // name, including a pair split across two unrecognized entries.
