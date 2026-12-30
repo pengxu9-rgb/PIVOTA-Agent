@@ -28,6 +28,17 @@ const labels = [
   'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
 ];
 const privateInputs = [
+  '２０寸行李箱, tavi relmont, 24寸', '２０寸行李箱，Tavi Relmont，24寸',
+  '行李箱、tavi relmont、２４寸', '24寸, 行李箱, tavi relmont', 'tavi relmont, 行李箱, 24寸',
+  'socks, tavi relmont, size 2', 'USB-C travel adapter for tavi relmont',
+  'USB-C travel adapter for South Korea, tavi relmont',
+  'adapter for United States, rina telden', 'adapter for United States rina telden',
+  'adapter for South Korea, zed example, 24寸', 'adapter for South Korea for luma norven',
+  'adapter for United States, zed example, 24寸', 'socks for tavi states',
+  'adapter for tavi relmont', 'adapter for South Relmont', 'adapter for Faren Korea',
+  'adapter for South Korea, zed example', 'tavi relmont adapter for South Korea',
+  'adapter for South Korea, 乗客名: luma', 'adapter for South Korea, collector: faren',
+  'socks for South Korea', 'ticket holder for South Korea', 'adapter for South, Korea',
   'socks, collector zed example', 'socks, collector is faren', 'travel mug, collector = luma', 'socks, designated collector: norven',
   'wallet, collection was arranged for rina telden', 'socks, pickup collector faren',
   'socks, pass holder: rina', 'socks, voucher holder = faren', 'socks, 乗客名は luma',
@@ -123,6 +134,10 @@ test('keep suitcase measurements through normal width folding and category compo
 });
 
 const titles = [
+  'adapter for New Zealand', 'adapter for Saudi Arabia', 'adapter for South Africa',
+  'USB-C travel adapter for South Korea', '行李箱,黑色,24寸',
+  'adapter for South Korea', 'travel adapter for south korea', 'power plug for United Kingdom',
+  'travel plug adapter for United States', 'adaptor for Hong Kong',
   'ticket holder, leather', 'ticket holder, canvas', 'pickup by tomorrow', 'stamp collector album', 'dust collector bags',
   'pass holder', 'voucher holder', '乗客用ネックピロー', '搭乗券ケース', '게스트북',
   'ticket holders with lanyard', 'ticket holder gift box', 'ticket holder display frame',
