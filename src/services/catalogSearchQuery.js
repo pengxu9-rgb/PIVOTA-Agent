@@ -1,6 +1,7 @@
 'use strict';
 
 // Used by the partner shadow search and first-party Shopping Agent before any catalog search.
+const { ISO_3166_1_ALPHA_2_CODES } = require('../findProductsMulti/iso3166Alpha2');
 const { sharedProductLength } = require('./catalogSubject');
 const MAX_QUERY_LENGTH = 200;
 
@@ -174,7 +175,7 @@ const HOLDER_ROLE = new RegExp('^' + HOLDER + '$', 'iu');
 const FUNCTION_WORD = /^(?:the|this|that|an|for|with|without|in|on|of|by|to|and|or|all|any|every|your|their|his|her|my|me|our|us|ages?|size|pack|pair|set)$/iu;
 const AUDIENCE = /^(?:kids|children|teens|women|men|adults|students|parents|babies|friend|dogs|cats)$/iu;
 const BODY_AREA = /^(?:skin|hair|eyes?|lash(?:es)?|lips?|brows?|scalp|feet|hands?|thighs?|circles|lines|prone|ends|loss|undertones?)$/iu;
-const USAGE = /^(?:dashboard|frame|box|use|wear|weather|pro|flights?|support|running|hiking|training|sports|night|walks|school|watch|gaming|calls|tag|states|born|bottles?|mugs?|shirts?|pads|earbuds)$/iu;
+const USAGE = /^(?:dashboard|frame|box|use|wear|weather|pro|flights?|support|running|hiking|training|sports|night|walks|school|watch|gaming|calls|tag|born|bottles?|mugs?|shirts?|pads|earbuds)$/iu;
 const ATTRIBUTE = /^(?:black|brown|white|red|blue|green|pink|silver|gold|cotton|wool|leather|high|low|small|medium|large|clear|new|light|dark|warm|cool|long|short|wide|thin|thick|non|running|hiking|thermal|crew|waterproof|wireless)$/iu;
 function recipientPair(first, second) {
   if (!first || !second || !LATIN_WORD.test(first) || !LATIN_WORD.test(second)) return false;
@@ -195,6 +196,23 @@ function detachedPair(pair) {
   return pair.length === 2 && recipientPair(...pair) && !ATTRIBUTE.test(pair[0]) &&
     !/^(?:wallet|phone|gift|display|ticket|boarding|face|hand|body)$/iu.test(pair[0]);
 }
+
+// A plug's compatibility can be a two-word region. Require the entire
+// product phrase and a region name from the local vocabulary. This only
+// narrows the two recipient-pair checks and never selects the buyer market.
+const regionPairs = new Set();
+for (const style of ['long', 'short']) {
+  const names = new Intl.DisplayNames('en', { type: 'region', style });
+  for (const code of ISO_3166_1_ALPHA_2_CODES) {
+    const name = names.of(code);
+    if (/^[A-Za-z]+ [A-Za-z]+$/u.test(name)) regionPairs.add(name.toLowerCase());
+  }
+}
+function plugDestination(text) {
+  const match = /^(?:usb-c )?(?:travel |power )?(?:(?:plug |wall )?adapt[eo]rs?|plugs?) for ([a-z]+ [a-z]+)$/iu.exec(text.trim());
+  return !!match && regionPairs.has(match[1].toLowerCase());
+}
+
 function unmarkedRecipient(text) {
   // A script change can delimit a name without an intervening space.
   const parts = text.replace(/(?<=\p{Script=Han})(?=\p{Script=Latin})|(?<=\p{Script=Latin})(?=\p{Script=Han})/gu, ' ')
@@ -207,17 +225,21 @@ function unmarkedRecipient(text) {
       // phrase are modifiers, e.g. "for thicker, fuller looking lashes".
       if (i > 3 && i + 4 < parts.length && /er$/iu.test(parts[i + 1]) && /er$/iu.test(parts[i + 2]) &&
           /^looking$/iu.test(parts[i + 3]) && /s$/iu.test(parts[i + 4])) continue;
-      if (recipientPair(parts[i + 1], parts[i + 2])) return true;
+      if (recipientPair(parts[i + 1], parts[i + 2]) && !plugDestination(text)) return true;
     }
     if (i > 0 && HOLDER_ROLE.test(parts[i - 1] + ' ' + parts[i]) && detachedPair(parts.slice(i + 1, i + 3))) return true;
   }
   // Preserve punctuation as evidence before flattening query fields.
-  const clauses = text.trim().split(/[,;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
+  const clauses = text.trim().split(/[,、;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
   // A detached role can introduce a value without an assignment marker.
   if (clauses.slice(1).some(part => {
     const [role, value] = part.split(/\s+/u);
     return value && ROLE_CATEGORY.test(role) && LATIN_WORD.test(value);
   })) return true;
+  // A personal pair beside a Han product description can be separated
+  // from a quantity or option by an additional comma. Keep all boundaries.
+  if (clauses.length > 1 && /\p{Script=Han}/u.test(text) &&
+      clauses.some(part => detachedPair(part.split(/\s+/u)))) return true;
   if (clauses.length === 2 && parts.length <= 4 && clauses.some(s =>
       /^\p{Ll}/u.test(s) && detachedPair(s.split(/\s+/u)))) return true;
   // A two-word name can also follow an item and precede an option.
@@ -366,7 +388,7 @@ function possibleIdentity(raw) {
   if ((!descriptive && words.length >= 4 && PROPER.test(words[0]) && PROPER.test(words[1]) &&
        !label(words[1]) && words.slice(2).every(lower)) ||
       (words.length >= 3 && PROPER.test(words.at(-2)) && PROPER.test(words.at(-1)) &&
-       !label(words.at(-1)) && words.slice(0, -2).every(lower)) ||
+       !label(words.at(-1)) && words.slice(0, -2).every(lower) && !plugDestination(text)) ||
       /[,;:]\s*\p{Lu}[\p{Ll}\p{M}'’\-]+\s+\p{Lu}[\p{Ll}\p{M}'’\-]+$/u.test(text)) return true;
   const compact = text.replace(/[\p{P}\p{S}\s]+/gu, '');
   // Check original boundaries too. Compaction joins a leading Han name

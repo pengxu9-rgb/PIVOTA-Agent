@@ -44,6 +44,10 @@ function validReply(body, market, currency) {
   return [body, body.result, data, data.ucp].every(v => clearRead(v, undefined, market, currency) && !v.metadata);
 }
 
+// The name reader already folds digit width. Permit exactly that change
+// on inch measurements, never general NFKC, trimming or redaction.
+const foldInchDigits = text => text.replace(/(?<![０-９0-9])[０-９0-9]+(?= ?英?[寸吋])/gu, digits => digits.normalize("NFKC"));
+
 async function recover(opts, args, parsed, computeNameMatch, authorized, primary) {
   const serve = opts.serve || defaultGlobalCatalogServe(opts);
   const plan = serve.plan({ toolName: SERVED_TOOL, toolArgs: args, dialect: "mcp", agentId: authorized });
@@ -72,7 +76,7 @@ async function recover(opts, args, parsed, computeNameMatch, authorized, primary
     const matched = matchCatalogProducts(products, { query, market, currency, source: SERVE_SOURCE, limit: max });
     if (matched[incompleteCatalog]) return primary;
     const candidates = matched.filter(({ item }) => {
-      const match = computeNameMatch(item, parsed);
+      const match = computeNameMatch({ ...item, title: foldInchDigits(item.title) }, parsed);
       const [option] = item.catalog_variants;
       // Preserve model punctuation and quantities the local parser can fold.
       const exact = value => value.normalize("NFKC").toLowerCase().trim() === query.normalize("NFKC").toLowerCase();
@@ -115,8 +119,13 @@ export function prepareNameRecovery(opts, { toolArgs, params, envOf, invokeConte
     const id = servedAgentIdOf(start);
     const call = start?.gw_request_id;
     const source = start?.introspect_auth_source;
-    const snapshot = JSON.stringify([toolArgs, params]);
     const { query, market } = toolArgs;
+    const cleaned = cleanText(query);
+    if (!cleaned || params.query !== query || cleaned !== foldInchDigits(query)) return;
+    const args = cleaned === query ? toolArgs : { ...toolArgs, query: cleaned };
+    const readParams = cleaned === query ? params : { ...params, query: cleaned };
+    const requestState = () => JSON.stringify(args === toolArgs ? [toolArgs, params] : [toolArgs, params, args, readParams]);
+    const snapshot = requestState();
     const currency = marketPolicy.resolveServingCurrency(market, envOf());
     const authorized = () => {
       const env = envOf();
@@ -124,22 +133,24 @@ export function prepareNameRecovery(opts, { toolArgs, params, envOf, invokeConte
       return !isSynthetic() && enrolled(env, ctx, id) && ctx.gw_request_id === call &&
         ctx.introspect_auth_source === source && !opts.queryWithheld?.() &&
         currency && currency === marketPolicy.resolveServingCurrency(market, env) &&
-        snapshot === JSON.stringify([toolArgs, params]) && queryOnlySourcesAllowed(toolArgs, "mcp") ? id : null;
+        snapshot === requestState() && queryOnlySourcesAllowed(toolArgs, "mcp") &&
+        (args === toolArgs || queryOnlySourcesAllowed(args, "mcp")) ? id : null;
     };
-    if (!authorized() || cleanText(query) !== query || !discovery.productSearchText(query) ||
-        privateRetrievalFields(query) || privacy.privateRetailArgs("search_catalog", toolArgs)) return;
+    const safe = a => discovery.productSearchText(a.query) && !privateRetrievalFields(a.query) &&
+      !privacy.privateRetailArgs("search_catalog", a);
+    if (!authorized() || !safe(toolArgs) || (args !== toolArgs && !safe(args))) return;
     const nameReadTicket = {};
     return {
-      deps: { nameReadTicket },
+      params: readParams, deps: { nameReadTicket },
       async finish(primary) {
         if (!primary?.metadata?.primary_recall_degraded || primary.products?.length) return primary;
         try {
           const { default: search } = await import("../../src/services/catalogNameSearch.js");
-          const parsed = search.takeNameReadFailure(nameReadTicket, params, primary);
+          const parsed = search.takeNameReadFailure(nameReadTicket, readParams, primary);
           if (!parsed || !authorized()) return primary;
           const snapshot = JSON.stringify(primary);
           const current = () => snapshot === JSON.stringify(primary) ? authorized() : null;
-          const result = await recover(opts, toolArgs, parsed, search.computeNameMatch, current, primary);
+          const result = await recover(opts, args, parsed, search.computeNameMatch, current, primary);
           return current() ? result : primary;
         } catch { return primary; }
       },

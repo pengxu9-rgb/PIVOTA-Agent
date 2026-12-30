@@ -498,6 +498,39 @@ test('ordinary product titles with a role or holder still reach authorized recov
   }
 });
 
+test('fullwidth measurement digits recover only the same size, without changing the request', async () => {
+  for (const query of ['２０寸行李箱', '２４英寸行李箱', '２８吋行李箱', '行李箱 ２８英寸']) {
+    const title = query.normalize('NFKC');
+    const result = await run({ input: { query }, products: [{ ...offer(), title }],
+      afterRead: ({ args }) => assert.equal(args.query, query) });
+    assert.equal(result.calls.db, 1);
+    assert.equal(result.calls.sent[0]?.query, title, query);
+    assert.equal(recovered(result, 'db_error').title, title);
+  }
+  const input = { query: '２０寸行李箱' };
+  recovered(await run({ input, products: [{ ...offer(), title: input.query }] }), 'db_error');
+  failed(await run({ input, products: [{ ...offer(), title: '24寸行李箱' }] }));
+  veto(await run({ input, quota: false }));
+  veto(await run({ input, afterRead: ({ args }) => { args.query = '20寸行李箱'; } }));
+  veto(await run({ input, reserve: ({ args }) => { args.query = '２４寸行李箱'; } }));
+});
+
+test('measurement width cannot authorize other transformations, private or scoped recovery', async () => {
+  for (const query of ['２０寸行李箱 李明', '２０寸行李箱, tavi relmont, 24寸', '２０寸行李箱, collector: zed example', '２０寸行李箱 user@example.org',
+    '２０寸行李箱 ４１５５５５０１４３', '２０寸行李箱 PNR: QWERTY']) {
+    const result = await run({ input: { query } });
+    veto(result);
+    assert.equal(result.calls.db + result.calls.quota + result.calls.policy, 0);
+  }
+  for (const query of ['２０寸行李箱 under $200', '２０寸行李箱 ３００元以内', '２０寸行李箱  ', '２０寸行李箱，红色',
+    '②０寸行李箱', '２０寸行李箱 Ａ', '２０寸行李箱 ２件', '２０寸行李箱\u200b']) {
+    const result = await run({ input: { query } });
+    veto(result);
+    assert.equal(result.calls.quota + result.calls.policy, 0, query);
+  }
+  veto(await run({ input: { query: '２０寸行李箱', price_max: 200 } }));
+});
+
 test('measurements do not erase an explicit price restriction or bypass recovery scope', async () => {
   for (const query of ['24寸行李箱 300元以内', '28英寸行李箱 under $200', '24-28寸行李箱 $150']) {
     const { calls } = await run({ input: { query } });

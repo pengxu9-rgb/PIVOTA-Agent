@@ -348,7 +348,7 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
       if (mode === "primary") {
         try {
           const recovery = prepareNameRecovery(nameRecovery, { toolArgs, params, envOf, invokeContext, isSynthetic });
-          const primary = recovery ? await runSearch(params, recovery.deps) : await runSearch(params);
+          const primary = recovery ? await runSearch(recovery.params, recovery.deps) : await runSearch(params);
           const answer = recovery ? await recovery.finish(primary) : primary;
           if (!isObj(answer)) return degradedPrimaryAnswer(params.page);
           return {
