@@ -5,6 +5,7 @@
 const { BUYER_REGION_CURRENCY } = require('../auroraBff/buyerRegion');
 const { isStorefrontPath } = require('./storefrontProduct');
 const { scrubQuery, MAX_QUERY_LENGTH } = require('./catalogSearchQuery');
+const { isPrivateRetailText } = require('./retailInputPrivacy');
 const ID = /^sig_[a-f0-9]{32}$/;
 const market = { type: 'string', enum: Object.keys(BUYER_REGION_CURRENCY), default: 'US' };
 const pageSize = { type: 'integer', minimum: 1, maximum: 10, default: 5 };
@@ -47,6 +48,7 @@ function plan(tool, args) {
   const out = { tool: tool.name, market: region, page_size };
   if (tool.name === 'search_catalog') {
     const q = args.query;
+    if (isPrivateRetailText(q)) return null;
     if (typeof q !== 'string' || q.length > MAX_QUERY_LENGTH || /\p{C}|https?:|@/iu.test(q)) return null;
     const { text, redactions } = scrubQuery(q);
     if (redactions || !/[\p{L}\p{N}]{3}/u.test(text) || !/\p{L}/u.test(text)) return null;

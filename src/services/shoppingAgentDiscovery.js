@@ -6,6 +6,7 @@ const { timingSafeEqual } = require('node:crypto');
 const express = require('express');
 const { isSandbox } = require('../config/sandbox');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
+const { isPrivateRetailText } = require('./retailInputPrivacy');
 const {
   createShopifyCatalogSharedBudget,
   sharedBudgetEnabled,
@@ -35,6 +36,7 @@ function searchText(body) {
       Object.keys(body).some(k => !['market', 'query', 'requested_size'].includes(k))) return null;
   const size = body.requested_size;
   if (size !== undefined && (typeof size !== 'string' || size.length > 64 || /[\p{C}]/u.test(size) || !SIZE.test(size))) return null;
+  if (isPrivateRetailText(body.query)) return null;
   const normalized = body.query.normalize('NFKC');
   if (normalized.length > 160 || /[\p{C}@:/\\#?=<>]|%[0-9a-f]{2}/iu.test(normalized)) return null;
   const { text, redactions } = scrubQuery(normalized);

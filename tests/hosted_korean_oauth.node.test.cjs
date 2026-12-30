@@ -198,14 +198,19 @@ test('Korean, Chinese and Japanese guidance stays with one active OAuth tester a
     assert.equal(partial.shopify_catalog_results[0].catalog_variants[0].product_url, url);
   }
   for (const query of ['靴 ﾊﾟｽﾜｰﾄﾞ テスト', '携帯番号 例', '帽子 住\u200B所 例', '白色陶器 身份证号 示例',
-    '白色陶器 聯絡方式 範例', '白色陶器 驗證碼 範例']) {
-    const skipped = await search(mine, query, { count: 0 });
-    assert.equal(skipped.shopify_catalog_results, undefined);
-    assert.equal(skipped.shopify_catalog_note, undefined);
-  }
-  for (const query of ['거치대 test@example.org', '거치대 010-1234-5678',
-    '거치대 계정 비밀번호 예시값', '환자 이름 가상인 샴푸', '거치대 비 밀\u200b번 호 예시값'.normalize('NFD')]) {
-    assert.equal((await search(mine, query, { count: 0 })).shopify_catalog_results, undefined);
+    '白色陶器 聯絡方式 範例', '白色陶器 驗證碼 範例', '거치대 test@example.org', '거치대 010-1234-5678',
+    '거치대 계정 비밀번호 예시값', '환자 이름 가상인 샴푸', '거치대 비 밀\u200b번 호 예시값'.normalize('NFD'),
+    'mat Maria Garcia', '瑜伽垫 王小明', 'マット 山田太郎', '매트 홍길동', 'case JFK T4 pickup', 'mat AA104', 'mat Q7XZ92']) {
+    // No nock for primary reads. A private search is withheld before either read or cache.
+    const before = requests.length;
+    const response = await post(mine, { method: 'tools/call', params: {
+      name: 'search_catalog', arguments: { query, market: 'US' },
+    } });
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    assert.equal(response.body.result.isError, true);
+    assert.match(response.body.result.content[0].text, /Omit personal/);
+    assert.ok(!JSON.stringify(response.body).includes(query));
+    assert.equal(requests.length, before);
   }
   for (const query of [ko, kana, han]) {
     assert.equal((await search(other, query, { count: 0 })).shopify_catalog_note, undefined);

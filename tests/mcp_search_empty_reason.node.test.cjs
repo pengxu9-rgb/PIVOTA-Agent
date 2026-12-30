@@ -32,19 +32,21 @@ test.after(() => { nock.cleanAll(); nock.enableNetConnect(); server.close(); ser
 
 const TOKEN = 'buyer_market_has_no_pricing_currency';
 
-async function search(query, market) {
+async function search(query, market, { local = false } = {}) {
   lane.last = null;
   const { body } = await requestTo(server).post('/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'search_catalog', arguments: { query, market, page_size: 3 } } }).expect(200);
   assert.ok(body.result && body.result.isError !== true, JSON.stringify(body).slice(0, 400));
-  assert.ok(lane.last, 'the lane itself answered');
+  if (local) assert.equal(lane.last, null, 'unreadable market stayed outside the lane');
+  else assert.ok(lane.last, 'the lane itself answered');
   return JSON.parse(body.result.content[0].text);
 }
 
 test('an unpriced or unreadable market is told to the partner in the documented field', async () => {
   for (const [query, market] of [['toner', 'DE'], ['toner', 'ZZ'], ['lipstick', 'SG,USA']]) {
-    const answer = await search(query, market);
-    assert.equal(lane.last.metadata.search_decision.decision_lock_reason, TOKEN, `${market}: the lane's own answer`);
+    const local = market.includes(',');
+    const answer = await search(query, market, { local });
+    if (!local) assert.equal(lane.last.metadata.search_decision.decision_lock_reason, TOKEN, `${market}: the lane's own answer`);
     assert.deepEqual(answer.products, []);
     assert.deepEqual(answer.metadata.search_decision, { decision_lock_reason: TOKEN }, `${query} ${market}`);
     assert.equal(answer.empty_reason, 'filtered_out');

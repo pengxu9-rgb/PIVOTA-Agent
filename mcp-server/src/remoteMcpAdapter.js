@@ -1,4 +1,7 @@
-import { ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
+import { readSearchCountry } from "./ucpArgumentAdapter.js";
+import { UNPRICED_MARKET_REASON } from "./partnerSearchAnswer.js";
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
+import { invalidSearchMarket, ToolValidationError, UnknownToolError, toToolError, toToolResult } from "./commerceToolSurface.js";
 import { describeToolError, describeToolErrorReason, noteToolCall, resultCountOf, toolErrorFieldsOf } from "./toolCallOutcome.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import sandbox from "../../src/config/sandbox.js";
@@ -109,10 +112,42 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
         // (src/config/sandbox.js). Read per call. Anywhere else `marked` is the identity and nothing changes.
         const inSandbox = sandbox.isSandbox();
         const marked = (result) => (inSandbox ? sandbox.markSandboxToolResult(result) : result);
+        const withheld = retailPrivacy.privateRetailArgs(params.name, params.arguments);
+        const privateResponse = withheld || retailPrivacy.ambiguousRetailTitle(params.name, params.arguments);
         try {
+          // Runs outside all discovery wrappers, including hosted ranking, direct
+          // name search and UCP. A rejected request never even reaches the cache.
+          if (withheld) {
+            const args = params.arguments;
+            const market = args?.market;
+            if (params.name === "search_catalog" && args?.catalog !== undefined) {
+              // Preserve the country refusal without invoking a search wrapper.
+              readSearchCountry(args.catalog?.context);
+            }
+            // A list of countries is unpriceable. Return the documented
+            // empty page locally, without sending it to the catalog.
+            if (params.name === "search_catalog" && args.catalog === undefined && typeof market === "string" &&
+                /^[a-z]{2,3}(?:\s*,\s*[a-z]{2,3}){1,7}$/i.test(market.trim()) &&
+                !retailPrivacy.privateRetailArgs(params.name, { ...args, market: undefined })) {
+              const value = { status: "success", products: [], total: 0, has_more: false, empty_reason: "filtered_out",
+                metadata: { search_decision: { decision_lock_reason: UNPRICED_MARKET_REASON } } };
+              const reply = ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+              reply.headers["cache-control"] = "private, no-store";
+              return reply;
+            }
+            if (params.name === "search_catalog" && market != null && typeof market !== "string") {
+              throw invalidSearchMarket(market);
+            }
+            throw new ToolValidationError("Send only product details. Omit personal and itinerary information.");
+          }
+          if (params.name === "search_catalog" && params.arguments?.catalog !== undefined) {
+            callArgs[1] = { ...params.arguments, catalog: retailPrivacy.projectCatalog(params.arguments.catalog) };
+          }
           const value = await surface.callTool(...callArgs);
           noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(value, params.name) }));
-          return ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+          const reply = ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(value) : value, params.name)));
+          if (privateResponse) reply.headers["cache-control"] = "private, no-store";
+          return reply;
         } catch (error) {
           const recall = hostedSearchFailure(params.name, error, isHostedRecallFailure);
           const reported = recall || error;
@@ -136,7 +171,9 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
             ...describeToolError(reported),
             ...describeToolErrorReason(reported),
           }));
-          return ok(id, result);
+          const reply = ok(id, result);
+          if (privateResponse) reply.headers["cache-control"] = "private, no-store";
+          return reply;
         }
       }
 

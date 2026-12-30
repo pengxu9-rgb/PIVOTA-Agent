@@ -109,6 +109,16 @@ test('private fragments and encoded checkout links never reach the provider or t
   assert.equal(calls.length, 0);
 });
 
+test('first-party input stays private before supplier reservation and token acquisition', async () => {
+  let debits = 0;
+  const { calls, post } = fixture({ reserve: async () => { debits++; return true; } });
+  for (const fields of [{ query: 'shampoo Alex Smith' }, { query: 'suitcase UA1234' },
+    { query: 'socks PNR: A34HX2' }, { pickup_local_datetime: '2027-04-01' }, { passenger_count: 2 }]) {
+    await post({ ...payload, ...fields }).expect('Cache-Control', 'private, no-store').expect(400);
+  }
+  assert.equal(calls.length + debits, 0);
+});
+
 test('requested_size accepts only a single bounded Shopping Agent size, never arbitrary text or extra fields', async () => {
   const { calls, post } = fixture();
   for (const requested_size of [

@@ -475,10 +475,16 @@ test('enforce, real loopback: a synthetic search is never answered from, or stor
   process.env.SELF_INVOKE_BASE = `http://127.0.0.1:${server.address().port}`;
   nock.enableNetConnect('127.0.0.1');
   const searchHops = (seen) => seen.filter((r) => String(r.path).startsWith('/agent/v2/products/search')).length;
-  const SEARCH = rpc('tools/call', { name: 'search_catalog', arguments: { query: `bamboo toothbrush ${Date.now()}` } });
+  const SEARCH = rpc('tools/call', { name: 'search_catalog', arguments: { query: 'bamboo toothbrush soft bristles' } });
   try {
     const token = await tokenFor({ client_id: EVAL_CID });
     const seen = captureBackend();
+    // Keep the timestamp as a privacy veto independent of the cache probe.
+    const sensitive = rpc('tools/call', { name: 'search_catalog', arguments: { query: `bamboo toothbrush ${Date.now()}` } });
+    const withheld = await call(supertest(server), token, sensitive);
+    assert.equal(withheld.body.result.isError, true);
+    assert.equal(withheld.headers['cache-control'], 'private, no-store');
+    assert.equal(searchHops(seen), 0);
     await call(supertest(server), token, SEARCH);
     const first = searchHops(seen);
     assert.ok(first > 0, 'the first synthetic search reached the backend');

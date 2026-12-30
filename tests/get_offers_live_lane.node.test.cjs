@@ -162,18 +162,19 @@ const input = (c, extra = {}) => ({ anchor: anchor(), market: 'US', servedOffers
 
 // --- the switch ------------------------------------------------------------------------------------------------
 
-test('switch: off by default; `shadow` (trimmed, any case) is the only on-word; `on` and others are off with ONE warning', () => {
+test('switch: off by default; `shadow` and `on` (trimmed, any case) are accepted; others are off with ONE warning', () => {
   resetModeWarningsForTest();
   assert.equal(readMode({}), 'off');
   assert.equal(readMode({ LIVE_LANE_SERVE: 'off' }), 'off');
   assert.equal(readMode({ LIVE_LANE_SERVE: ' Shadow ' }), 'shadow');
+  assert.equal(readMode({ LIVE_LANE_SERVE: ' ON ' }), 'on');
   const warnings = [];
   const warn = (f, m) => warnings.push({ f, m });
-  for (let i = 0; i < 3; i += 1) assert.equal(readMode({ LIVE_LANE_SERVE: 'on' }, { warn }), 'off');
+  for (let i = 0; i < 3; i += 1) assert.equal(readMode({ LIVE_LANE_SERVE: 'enforce' }, { warn }), 'off');
   assert.equal(readMode({ LIVE_LANE_SERVE: 'serve' }, { warn }), 'off');
   assert.equal(warnings.length, 2, 'one warning per distinct value');
   assert.equal(warnings[0].f.event, 'get_offers_live_lane_mode_refused');
-  assert.match(warnings[0].m, /LIVE_LANE_SERVE=on is not a mode/);
+  assert.match(warnings[0].m, /LIVE_LANE_SERVE=enforce is not a mode/);
 });
 
 test('store cap setting: an integer 1..8, default 3', () => {

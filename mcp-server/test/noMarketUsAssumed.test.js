@@ -86,10 +86,16 @@ describe("native /mcp: every read is answered for one market", () => {
       }
     });
 
-    test(`${tool}: a declared market (valid or not) is sent exactly as given and the answer carries no label`, async () => {
+    test(`${tool}: a declared market with an accepted shape is sent exactly as given and the answer carries no label`, async () => {
       for (const declared of ["US", "SG", "sg", "USA", "en-US", "ZZ"]) {
         const ex = recordingExecutor();
         const surface = createCommerceToolSurface(ex, { cache: false });
+        if (tool === "search_catalog" && declared.length !== 2) {
+          // Free text never enters a shared search key, even as a market.
+          await assert.rejects(surface.callTool(tool, { ...args, market: declared }, SESSION), /product details/i);
+          assert.equal(ex.calls.length, 0);
+          continue;
+        }
         const out = await surface.callTool(tool, { ...args, market: declared }, SESSION);
         assert.equal(marketSent(ex.calls[0]), declared, `${tool} market=${declared}`);
         assert.equal("market_assumed" in out, false, `${tool} market=${declared}`);

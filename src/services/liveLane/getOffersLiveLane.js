@@ -1,71 +1,58 @@
 'use strict';
 
 /*
- * THE GET_OFFERS LIVE LANE: SHADOW ONLY. Serves nothing.
+ * THE GET_OFFERS LIVE LANE: SHADOW (`shadow`) OR OPT-IN SERVE (`on` / `LIVE_LANE_SERVE_AGENT_IDS`).
  *
- * WHAT IT MEASURES. ADR-031 Amendments 1 and 2: a live search of Shopify's Global Catalog for the product a
- * get_offers call is about may one day add sellers to that same answer, once each candidate's match is judged in
- * the request (ADR-032) and its seller admitted at its own door (ADR-033). This module is that lane's SHADOW step:
- * after a partner's get_offers answer has been handed back, it runs ONE catalog search for the answer's anchor
- * product in the declared market, keeps the candidates from sellers the answer did not already name, asks the
- * backend's judge whether each is the same item, and logs ONE line of COUNTS. The partner's answer is never
- * changed, delayed or added to; nothing here returns a candidate, a verdict or a catalog field to any caller.
+ * SWITCHES (all read per call, 100% default-off):
+ *   - LIVE_LANE_SERVE = off (default) | shadow | on, trimmed and case-insensitive. Any other value is off with ONE
+ *     warning naming it.
+ *   - LIVE_LANE_SERVE_AGENT_IDS = default empty, CSV of verified `agent_[0-9a-f]{8,64}` read ONLY from authenticated
+ *     `servedAgentIdOf(invokeContext)`. Never read from headers/body. When an authenticated caller's agent_id is listed,
+ *     serve mode activates for that caller even while global LIVE_LANE_SERVE is `off` or `shadow`.
+ *   - LIVE_LANE_SERVE_BUDGET_MS = default 5000, clamped 500..5000 (total serve budget from door-call start).
+ *   - LIVE_LANE_STOP = any non-empty value disables serve mode immediately.
+ *   - Partner sandbox (`isSandbox(env)`) always disables serve mode.
+ *   - Synthetic, auth_degraded, auth_replayed, ambiguous_credentials, or emergency_fallback callers never get serve mode.
  *
- * SWITCH: LIVE_LANE_SERVE = off (default) | shadow, trimmed and case-insensitive, read per call. Any other value,
- * `on` included, is off with ONE warning naming it: serving waits for the door read (P3) and seller admission.
+ * SHADOW (`shadow`): after a partner's get_offers answer has been handed back, ONE IN LIVE_LANE_SAMPLE eligible calls
+ * runs search + judge (or five stages when LIVE_LANE_SHADOW_STAGES=full) and logs counts only. Byte-identical to off.
  *
- * WHERE. makeGetOffers (src/agentSignals/intelligenceReads.js) fires it only when the switch is shadow, the call
- * DECLARED a market (never an assumed one), the call came through one of the two authenticated partner MCP doors
- * (the door scope, partnerDoorScope.js), it runs inside an invoke auth context (`hasInvokeContext`; without one the
- * call is treated as synthetic), and it is not synthetic. Of those eligible calls, ONE IN LIVE_LANE_SAMPLE runs
- * (integer 1..1000, default 20), so the lane does not take the shared bucket's tokens from the search shadow. Every
- * lane call comes from that one buyer request; no catalog is swept.
+ * SERVE (`on` or listed agent): unsampled (100% of eligible partner-door calls with a declared priceable market and
+ * subject_resolution.status not 'unavailable'/'ambiguous'), runs synchronously before makeGetOffers returns, strictly
+ * bounded by LIVE_LANE_SERVE_BUDGET_MS (default 5000 ms), sharing the same catalogLane bucket/in-flight/breaker.
+ * Admits ONLY candidates where the pinned backend judge returns `verdict === 'confirmed'` (never `not_shown`, never
+ * `likely`, never unjudged, never duplicate conflicting indices), drops sellers already in the answer, maps them
+ * honestly as `source: 'shopify_global_catalog'` (unverified informational unless `readOffersLive` verifies price/stock
+ * in the declared market currency), and fails open to the base answer on any error/timeout/breaker/budget exhaustion.
  *
- * THE STEPS, each bounded:
- *   1. The query: the anchor's brand + title core + variant words (buildAnchorQuery). No title -> skipped
- *      (`anchor_no_title`). The text is scrubbed by THE SCRUB of the catalog lane (inside searchForLiveLane), and
- *      SHOPIFY_GLOBAL_CATALOG_LANE_QUERY=none withholds it, exactly as for the search shadow.
- *   2. The search: the catalog lane INSTANCE the door view uses (its bucket, in-flight cap, 1.5 s budget and
- *      breaker: Shopify's per-client limit is one limit, so there is never a second bucket), for `country = market`.
- *      It is given that 1.5 s budget WHOLE, so a live timeout counts toward the breaker like any other; a call with
- *      under 500 ms of its 5 s left is not searched at all (`budget_spent`).
- *   3. The candidates: each variant mapped by catalogVariantToOffer; a variant whose seller (by any host it is named
- *      by) the answer already served is dropped; at most LIVE_LANE_MAX_STORES distinct seller hosts (default 3) and
- *      at most MAX_CANDIDATES (8) candidates.
- *   4. The judge: POST {PIVOTA_API_BASE}/internal/identity/v1/judge with the gateway's own service-caller
- *      authentication. The URL is PINNED to the backend every other service call goes to: an origin other than
- *      PIVOTA_API_BASE's (or the private backend hop's target while the hop is on) sends nothing and no key. The
- *      client's deadline is what remains of the 5 s get_offers budget measured from the call's start, less a 300 ms
- *      margin; the backend is told 150 ms less than that (so it stops before the client gives up); under 200 ms
- *      for the backend, the judge is skipped. Any error, timeout or non-200 is a reason on the log line, never an
- *      exception.
- *   5. One `get_offers_live_lane_shadow` line: the request id, the market, counts, verdict counts and reason codes,
- *      per-stage elapsed ms, and skip/failure reasons. NEVER the query, a title, a URL, a host or a price. A search
- *      the shared bucket or in-flight cap refused gets no line of its own: it is counted, and at most once a minute
- *      per process one `get_offers_live_lane_shadow_refusals` line carries those counts.
- *
- * THE FIVE STAGES (LIVE_LANE_SHADOW_STAGES=full, ./getOffersLiveShadow.js): instead of steps 2 to 5, the same sampled
- * call runs search, door, pointers, judge and admission and logs its own line. Any other value of that setting, unset
- * included, is the search + judge described here, unchanged.
- *
- * NOTHING IS KEPT (ADR-031 Am1 item 3, open dependency 1): no DB, cache, file or memo; the catalog's answer is
- * reduced to counts inside the call and dropped. The candidates reach the backend judge only, inside the request.
+ * NOTHING IS KEPT: no DB, cache, file or memo across requests.
  */
 
 const catalogLane = require('../shopifyGlobalCatalogLane');
-const { hostOf, capText, capUrl, capId } = require('./getOffersAnchor');
+const { scrubQuery } = require('../catalogSearchQuery');
+const { isSandbox } = require('../../config/platform');
+const { numericVariantId } = require('../ucpLiveOfferRead');
+const { currencyForBuyerRegion } = require('../../auroraBff/buyerRegion');
+const { anchorFromPartnerInput, hostOf, comparableVariantKey, capText, capUrl, capId } = require('./getOffersAnchor');
 
 const { catalogVariantToOffer, normalOfferDomains, normalHost, CALL_BUDGET_MS, REASON } = catalogLane;
 
 const MODE_FLAG = 'LIVE_LANE_SERVE';
+const SERVE_AGENTS_FLAG = 'LIVE_LANE_SERVE_AGENT_IDS';
+const SERVE_BUDGET_FLAG = 'LIVE_LANE_SERVE_BUDGET_MS';
+const STOP_FLAG = 'LIVE_LANE_STOP';
 const MAX_STORES_FLAG = 'LIVE_LANE_MAX_STORES';
 const SAMPLE_FLAG = 'LIVE_LANE_SAMPLE';
 const STAGES_FLAG = 'LIVE_LANE_SHADOW_STAGES';
 const FULL_STAGES = 'full';
-const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow' });
-const ON_REFUSAL = 'serving waits for the seller door read and seller admission';
+const MODES = Object.freeze({ OFF: 'off', SHADOW: 'shadow', ON: 'on' });
+const AGENT_ID_RE = /^agent_[0-9a-f]{8,64}$/;
+const SERVE_OFFER_NOTE = 'Shopify Global Catalog offer matched by judge. Price and availability are informational; '
+  + 'call prepare_purchase with product_url and variant_id to lock the exact storefront price before purchase.';
 
 const CALL_BUDGET_TOTAL_MS = 5000; // the whole get_offers call (ADR-031 Am1 item 2)
+const SERVE_BUDGET_MIN_MS = 500;
+const SERVE_BUDGET_MAX_MS = 5000;
 const JUDGE_MARGIN_MS = 300;
 const MIN_STAGE_MS = 200;
 const DEFAULT_MAX_STORES = 3;
@@ -81,26 +68,32 @@ const REFUSAL_SUMMARY_EVERY_MS = 60 * 1000;
 const QUIET_SEARCH_REFUSALS = Object.freeze(new Set(['rate_cap', 'in_flight_cap']));
 const MEMO_SAMPLED = 'get_offers_live_lane:sampled';
 const MEMO_RAN = 'get_offers_live_lane:ran';
+const MEMO_SERVE_RAN = 'get_offers_live_lane:serve_ran';
+const EMPTY_SET = Object.freeze(new Set());
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (v == null ? '' : String(v).trim());
 
-// --- the switch -------------------------------------------------------------------------------------------------
+// --- the switches -------------------------------------------------------------------------------------------------
 
 const warnedValues = new Set();
+let parsedAgentIdsRaw = null;
+let parsedAgentIds = EMPTY_SET;
+const warnedAgentIdsRaw = new Set();
 
-/** LIVE_LANE_SERVE, read per call: `shadow` is the only on-word; any other value but off is off with ONE warning. */
+/** LIVE_LANE_SERVE, read per call: `off` (default) | `shadow` | `on`; any other value is off with ONE warning. */
 function readMode(env = process.env, { warn } = {}) {
   const raw = str(env && env[MODE_FLAG]);
   const v = raw.toLowerCase();
   if (v === MODES.SHADOW) return MODES.SHADOW;
+  if (v === MODES.ON) return MODES.ON;
   if (v && v !== MODES.OFF && !warnedValues.has(v)) {
     warnedValues.add(v);
     const printable = raw.slice(0, 32).replace(/[^A-Za-z0-9_.-]/g, '?');
     try {
       if (typeof warn === 'function') {
         warn({ event: 'get_offers_live_lane_mode_refused', flag: MODE_FLAG, value: printable },
-          `${MODE_FLAG}=${printable} is not a mode and is read as off: ${ON_REFUSAL}`);
+          `${MODE_FLAG}=${printable} is not a mode and is read as off`);
       }
     } catch { /* a log failure changes nothing */ }
   }
@@ -109,6 +102,81 @@ function readMode(env = process.env, { warn } = {}) {
 
 /** Tests only. */
 function resetModeWarningsForTest() { warnedValues.clear(); }
+
+/** LIVE_LANE_STOP: any non-empty trimmed value stops serve mode immediately. */
+function stopDialOn(env = process.env) {
+  return str(env && env[STOP_FLAG]) !== '';
+}
+
+/** LIVE_LANE_SERVE_BUDGET_MS: integer clamped 500..5000, read per call; anything else is CALL_BUDGET_TOTAL_MS (5000). */
+function serveBudgetMs(env = process.env) {
+  const raw = str(env && env[SERVE_BUDGET_FLAG]);
+  if (!/^\d+$/.test(raw)) return CALL_BUDGET_TOTAL_MS;
+  const n = Number(raw);
+  return Math.min(SERVE_BUDGET_MAX_MS, Math.max(SERVE_BUDGET_MIN_MS, n));
+}
+
+/**
+ * LIVE_LANE_SERVE_AGENT_IDS, read per call: CSV of verified `agent_[0-9a-f]{8,64}` entries.
+ * Invalid entries are ignored with ONE warning per distinct raw string, reporting counts only.
+ */
+function serveAgentIds(env = process.env, { warn } = {}) {
+  const raw = env && typeof env[SERVE_AGENTS_FLAG] === 'string' ? env[SERVE_AGENTS_FLAG] : '';
+  if (!raw.trim()) return EMPTY_SET;
+  if (raw === parsedAgentIdsRaw) return parsedAgentIds;
+  const entries = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const ids = new Set(entries.filter((s) => AGENT_ID_RE.test(s)));
+  const ignored = entries.filter((s) => !AGENT_ID_RE.test(s)).length;
+  if (ignored > 0 && !warnedAgentIdsRaw.has(raw)) {
+    if (warnedAgentIdsRaw.size > 64) warnedAgentIdsRaw.clear();
+    warnedAgentIdsRaw.add(raw);
+    try {
+      if (typeof warn === 'function') {
+        warn({ event: 'get_offers_live_lane_serve_agent_ids_ignored', flag: SERVE_AGENTS_FLAG, ignored, kept: ids.size },
+          `${SERVE_AGENTS_FLAG}: ${ignored} entr${ignored === 1 ? 'y is' : 'ies are'} not an agent id and ignored`);
+      }
+    } catch { /* a log failure changes nothing */ }
+  }
+  parsedAgentIdsRaw = raw;
+  parsedAgentIds = Object.freeze(ids);
+  return parsedAgentIds;
+}
+
+/** Tests only. */
+function resetServeAgentIdsForTest() {
+  parsedAgentIdsRaw = null;
+  parsedAgentIds = EMPTY_SET;
+  warnedAgentIdsRaw.clear();
+}
+
+/** True only when an invoke auth context is safe for live-lane serve mode. */
+function isAuthContextEligibleForServe(context) {
+  if (!isObj(context)) return false;
+  if (context.auth_degraded === true) return false;
+  if (context.auth_replayed === true) return false;
+  if (context.ambiguous_credentials === true) return false;
+  if (context.synthetic === true) return false;
+  if (str(context.introspect_auth_source).toLowerCase() === 'emergency_fallback') return false;
+  return true;
+}
+
+/**
+ * The authenticated agent id for serve allowlisting, read from the verified invoke context only — never from
+ * unverified headers/body. Rejects synthetic, replayed, degraded, ambiguous-credential, and emergency-fallback callers.
+ */
+function servedAgentIdOf(context) {
+  if (!isAuthContextEligibleForServe(context)) return null;
+  if (context.auth_mode === 'mcp_oauth' && !context.agent_id
+    && Object.prototype.hasOwnProperty.call(context, 'hostedAgentId')
+    && typeof context.hostedAgentId === 'function') {
+    let bound = null;
+    try { bound = context.hostedAgentId(); } catch { bound = null; }
+    return typeof bound === 'string' && AGENT_ID_RE.test(bound) ? bound : null;
+  }
+  if (context.auth_mode !== 'api_key') return null;
+  const id = typeof context.agent_id === 'string' ? context.agent_id : '';
+  return AGENT_ID_RE.test(id) ? id : null;
+}
 
 /** LIVE_LANE_MAX_STORES: an integer 1..8, read per call; anything else is the default (3). */
 function maxStores(env = process.env) {
@@ -206,12 +274,117 @@ function candidateListing(offer, product, variant, host) {
   };
 }
 
+function productHandleKeyOfUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const u = new URL(value.trim());
+    const m = /^(?:\/[a-z]{2}(?:-(?:[a-z]{2}|[a-z]{4}))?)?(?:\/collections\/[^/]+)?\/products\/([^/?#]+?)(?:\.json|\.js)?\/?$/i.exec(u.pathname);
+    return m ? decodeURIComponent(m[1]).trim().toLowerCase() : u.pathname.replace(/\/+$/, '').toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeGtinDigits(raw) {
+  const s = str(raw);
+  return /^\d{8,14}$/.test(s) ? s.padStart(14, '0') : null;
+}
+
+function normalizeOptionTokens(raw) {
+  const s = str(raw).toLowerCase();
+  if (!s || /^default\s+title$/i.test(s)) return [];
+  return s.replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+}
+
+function variantMatchesOptionTokens(variantTitle, wantedTokens) {
+  if (!wantedTokens.length) return false;
+  const cand = new Set(normalizeOptionTokens(variantTitle));
+  if (!cand.size) return false;
+  return wantedTokens.every((t) => cand.has(t));
+}
+
+function sameServeVariantId(a, b) {
+  const ka = comparableVariantKey(a) || numericVariantId(a);
+  const kb = comparableVariantKey(b) || numericVariantId(b);
+  return Boolean(ka && kb && ka === kb);
+}
+
+/**
+ * In serve mode, filter a multi-variant product's variants so a cheap sibling variant (e.g. a $5 cap/sample)
+ * is never substituted when the anchor names a specific variant_id, gtin, variant_title, or higher price tier.
+ */
+function filterServeProductVariants(product, variants, anchor) {
+  if (!isObj(anchor) || !variants.length) return variants;
+  const anchorHost = normalHost(anchor.host);
+  const anchorHandle = anchor.url ? productHandleKeyOfUrl(anchor.url) : null;
+  const anchorVid = anchor.variant_id;
+  const anchorGtin = normalizeGtinDigits(anchor.gtin);
+  const anchorOptTokens = normalizeOptionTokens(anchor.variant_title);
+  const anchorPrice = typeof anchor.price === 'number' && Number.isFinite(anchor.price) && anchor.price > 0 ? anchor.price : null;
+
+  // 1. Same-store guard: if candidate belongs to anchorHost, enforce exact handle (when known) and exact variant_id (when pinned).
+  const filteredSameHost = variants.filter((variant) => {
+    const seller = sellerOf(product, variant);
+    const hosts = [
+      normalHost(seller && seller.domain),
+      normalHost(variant.url),
+      normalHost(variant.checkout_url),
+      normalHost(product.url),
+    ].filter(Boolean);
+    if (!anchorHost || !hosts.includes(anchorHost)) return true;
+    if (anchorHandle) {
+      const candHandle = productHandleKeyOfUrl(variant.url || product.url);
+      if (candHandle && candHandle !== anchorHandle) return false;
+    }
+    if (anchorVid) {
+      return sameServeVariantId(variant.id, anchorVid);
+    }
+    return true;
+  });
+  if (filteredSameHost.length <= 1) return filteredSameHost;
+
+  // 2. If anchor carries a GTIN and any variant on this product matches it, keep only GTIN-matching variants.
+  if (anchorGtin) {
+    const gtinMatched = filteredSameHost.filter((v) => {
+      const vg = normalizeGtinDigits(firstString(v.barcode, v.gtin));
+      return vg && vg === anchorGtin;
+    });
+    if (gtinMatched.length > 0) return gtinMatched;
+  }
+
+  // 3. If anchor carries a non-default variant_title and any variant on this product matches those option words,
+  // keep only matching variants (never falling back to an in-stock sibling when the matching variant is sold out).
+  if (anchorOptTokens.length > 0) {
+    const optMatched = filteredSameHost.filter((v) => variantMatchesOptionTokens(v.title, anchorOptTokens));
+    if (optMatched.length > 0) return optMatched;
+  }
+
+  // 4. Multi-variant price-cliff sibling guard: if the product has a variant in the anchor's price tier (0.5x..2.0x)
+  // alongside a tiny-fraction sibling (<= 0.35x, e.g. $5 sibling on a sold-out $199 product), drop the fractional sibling.
+  if (anchorPrice !== null && anchorPrice >= 20) {
+    const mappedPrices = filteredSameHost.map((v) => {
+      const mapped = catalogVariantToOffer(product, v);
+      return mapped && typeof mapped.price === 'number' && Number.isFinite(mapped.price) && mapped.price > 0 ? mapped.price : null;
+    });
+    const hasPeerInAnchorTier = mappedPrices.some((p) => p !== null && p >= anchorPrice * 0.5 && p <= anchorPrice * 2.0);
+    if (hasPeerInAnchorTier) {
+      return filteredSameHost.filter((_, idx) => {
+        const p = mappedPrices[idx];
+        return p !== null && p > anchorPrice * 0.35;
+      });
+    }
+  }
+
+  return filteredSameHost;
+}
+
 /**
  * The catalog's products -> at most MAX_CANDIDATES candidate Listings from at most `storeCap` distinct sellers the
  * answer did not serve, and counts. Read only; nothing here leaves but the Listings (for the judge) and numbers.
  * `resultOf` (the five-stage shadow only): each variant's MARKED catalog result; they are answered beside the Listings.
+ * `includeOffers` (serve mode only): aligned candidate offer metadata `{ offer, host, brand, image_url }` per listing.
  */
-function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null } = {}) {
+function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null, includeOffers = false, anchor = null } = {}) {
   const counts = {
     result_count: 0,
     variant_count: 0,
@@ -228,10 +401,14 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
   const kept = new Set();
   const listings = [];
   const results = [];
+  const offers = [];
   for (const product of Array.isArray(products) ? products : []) {
     if (!isObj(product)) continue;
     counts.result_count += 1;
-    const variants = (Array.isArray(product.variants) ? product.variants : []).filter(isObj);
+    const rawVariants = (Array.isArray(product.variants) ? product.variants : []).filter(isObj);
+    const variants = includeOffers ? filterServeProductVariants(product, rawVariants, anchor) : rawVariants;
+    counts.variant_count += rawVariants.length - variants.length;
+    counts.variants_dropped_unmapped += rawVariants.length - variants.length;
     for (const variant of variants) {
       counts.variant_count += 1;
       const seller = sellerOf(product, variant);
@@ -249,12 +426,21 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
       kept.add(key);
       listings.push(candidateListing(offer, product, variant, key));
       results.push(offer);
+      if (includeOffers) {
+        offers.push({
+          offer,
+          host: key,
+          brand: capText(firstString(product.brand, product.vendor)),
+          image_url: capUrl(firstString(imageOf(product, variant))),
+        });
+      }
     }
   }
   counts.seller_count = sellers.size;
   for (const served of sellers.values()) if (!served) counts.new_seller_count += 1;
   counts.stores_kept = kept.size;
-  return resultOf ? { listings, counts, results } : { listings, counts };
+  if (resultOf) return { listings, counts, results };
+  return includeOffers ? { listings, counts, offers } : { listings, counts };
 }
 
 /** The anchor as it is SENT: every field bounded as a candidate's are, whatever the caller handed in. */
@@ -262,7 +448,7 @@ function boundedAnchor(anchor) {
   const price = typeof anchor.price === 'number' && Number.isFinite(anchor.price) && anchor.price > 0 ? anchor.price : null;
   const currency = typeof anchor.currency === 'string' && /^[A-Z]{3}$/.test(anchor.currency) ? anchor.currency : null;
   return {
-    source: 'pivota_catalog',
+    source: anchor.source === 'partner_input' ? 'partner_input' : 'pivota_catalog',
     host: capText(anchor.host),
     url: capUrl(anchor.url),
     title: capText(anchor.title),
@@ -275,6 +461,69 @@ function boundedAnchor(anchor) {
     product_id: capId(anchor.product_id),
     variant_id: capId(anchor.variant_id),
   };
+}
+
+/**
+ * Map a single judge-confirmed Shopify Global Catalog candidate into an honest unverified informational offer.
+ * Never sets a sentinel `external_seed` merchant_id (ADR-009): `merchant_id` stays null and `merchant_domain` names the store.
+ */
+function mapConfirmedOffer(candidate, { marketCurrency }) {
+  if (!isObj(candidate) || !isObj(candidate.offer)) return null;
+  const { offer, host, brand } = candidate;
+  const currency = typeof offer.currency === 'string' ? offer.currency.trim().toUpperCase() : '';
+  if (!marketCurrency || currency !== marketCurrency) return null;
+  if (typeof offer.price !== 'number' || !Number.isFinite(offer.price) || offer.price <= 0) return null;
+  if (!offer.url || !host || !offer.variant_id) return null;
+  const inStock = offer.in_stock === true ? true : offer.in_stock === false ? false : null;
+  return {
+    source: catalogLane.SOURCE,
+    merchant_id: null,
+    merchant_domain: host,
+    merchant_name: host,
+    title: capText(offer.title),
+    variant_title: capText(offer.variant_title),
+    brand: capText(brand),
+    product_url: offer.url,
+    url: offer.url,
+    variant_id: offer.variant_id,
+    shopify_variant_id: offer.variant_id,
+    price: offer.price,
+    catalog_list_price: offer.price,
+    currency: marketCurrency,
+    in_stock: inStock,
+    availability: inStock === true ? 'in_stock' : inStock === false ? 'out_of_stock' : 'unknown',
+    merchant_price_verified: false,
+    stock_verified: false,
+    price_is_informational: true,
+    live_quote_required: false,
+    informational_note: SERVE_OFFER_NOTE,
+    purchase_route: null,
+    cart_prefilled: null,
+    affiliate_url: null,
+    offer_id: null,
+    execution_spec: {
+      merchant_domain: host,
+      pdp_url: offer.url,
+      variant_id: numericVariantId(offer.variant_id) || offer.variant_id,
+      cart_url: null,
+    },
+  };
+}
+
+/** Valid confirmed-only indices from a judge response. Duplicate indices invalidate that candidate (fail closed). */
+function confirmedIndicesOf(payload, n) {
+  const seen = new Set();
+  const confirmed = new Set();
+  for (const r of Array.isArray(payload && payload.results) ? payload.results : []) {
+    if (!isObj(r) || !Number.isInteger(r.index) || r.index < 0 || r.index >= n) continue;
+    if (seen.has(r.index)) {
+      confirmed.delete(r.index);
+      continue;
+    }
+    seen.add(r.index);
+    if (r.verdict === 'confirmed') confirmed.add(r.index);
+  }
+  return confirmed;
 }
 
 // --- the judge client ---------------------------------------------------------------------------------------------
@@ -472,6 +721,8 @@ function createGetOffersLiveLane(options = {}) {
   const doorCallOf = typeof options.doorCall === 'function' ? options.doorCall : () => null;
   const requestIdOf = typeof options.requestId === 'function' ? options.requestId : () => null;
   const hasInvokeContextOf = typeof options.hasInvokeContext === 'function' ? options.hasInvokeContext : () => false;
+  const hasInvokeContextFn = typeof options.invokeContext === 'function';
+  const invokeContextOf = hasInvokeContextFn ? options.invokeContext : () => null;
   // The recall test's expected sellers for THIS call (./evalExpectScope.js), a Set or null; read once, in observe.
   const evalExpectOf = typeof options.evalExpect === 'function' ? options.evalExpect : () => null;
   // ... and the shade it asks for (./evalExpect.js, THE SHADE), a string or null; read with the set, never without it.
@@ -493,7 +744,40 @@ function createGetOffersLiveLane(options = {}) {
     try { if (logger && typeof logger.info === 'function') logger.info(fields, msg); } catch { /* never reaches a caller */ }
   };
 
-  function mode() { return readMode(envOf(), { warn }); }
+  function mode() {
+    const env = envOf();
+    const rawMode = readMode(env, { warn });
+    const listed = serveAgentIds(env, { warn });
+    if (rawMode === MODES.ON || listed.size > 0) {
+      let sandboxed = true;
+      try { sandboxed = isSandbox(env); } catch { sandboxed = true; }
+      const blocked = stopDialOn(env) || sandboxed;
+      if (!blocked) {
+        if (hasInvokeContextFn) {
+          let ctx = null;
+          try { ctx = invokeContextOf(); } catch { ctx = null; }
+          if (isAuthContextEligibleForServe(ctx)) {
+            if (listed.size > 0) {
+              const agentId = servedAgentIdOf(ctx);
+              if (agentId && listed.has(agentId)) return MODES.ON;
+            }
+            if (rawMode === MODES.ON) return MODES.ON;
+          }
+        } else if (rawMode === MODES.ON) {
+          let inContext = false;
+          try { inContext = hasInvokeContextOf() === true; } catch { inContext = false; }
+          if (inContext) return MODES.ON;
+        }
+      }
+    }
+    return rawMode === MODES.SHADOW ? MODES.SHADOW : MODES.OFF;
+  }
+
+  function remainingBudgetMs(startedAtMs) {
+    const totalBudget = serveBudgetMs(envOf());
+    const start = Number.isFinite(startedAtMs) ? startedAtMs : now();
+    return totalBudget - (now() - start);
+  }
   /**
    * The partner door this call came through, or null. A call outside every invoke auth context is never one we can
    * vouch for (the synthetic verdict lives in that context), so it is SYNTHETIC here: no lane.
@@ -535,10 +819,10 @@ function createGetOffersLiveLane(options = {}) {
     return isObj(stageClients) ? stageClients : {};
   }
 
-  /** The seller hosts of the answer, the anchor's included. */
-  function servedHosts({ servedOffers, anchor }) {
+  /** The seller hosts of the answer, the anchor's included (except unresolved partner_input anchors with no stored offer). */
+  function servedHosts({ servedOffers, anchor, includeAnchorHost = true }) {
     const served = normalOfferDomains(servedOffers);
-    const anchorHost = isObj(anchor) ? hostOf(anchor.host) : null;
+    const anchorHost = includeAnchorHost && isObj(anchor) ? hostOf(anchor.host) : null;
     if (anchorHost) served.add(anchorHost);
     return served;
   }
@@ -732,9 +1016,231 @@ function createGetOffersLiveLane(options = {}) {
     }
   }
 
+  /**
+   * Race `promise` against a deadline in ms (unref'd timer). Resolves to `{ timedOut: true }` or `{ value }`;
+   * never rejects (a late settlement on the raced promise is swallowed).
+   */
+  async function raceBudget(promise, ms) {
+    const clamped = Math.max(1, Math.floor(Number(ms) || 0));
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), clamped);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+    const work = Promise.resolve(promise).then(
+      (value) => ({ timedOut: false, value }),
+      () => ({ timedOut: false, error: true }),
+    );
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Build the anchor for serve mode: stored offer anchor, or scrubbed partner_input / product_url anchor. */
+  function resolveServeAnchor({ anchor, partnerAnchor, partnerText, partnerProductUrl, partnerGtin }) {
+    if (!partnerAnchor) return isObj(anchor) ? anchor : null;
+    let scrubbedText = null;
+    if (isObj(partnerText)) {
+      let scrub = null;
+      try { scrub = require('./getOffersLiveShadow').scrubPartnerText; } catch { scrub = null; }
+      const clean = (v) => (typeof scrub === 'function' ? scrub(v).text : (typeof v === 'string' ? v.trim() || null : null));
+      scrubbedText = {
+        brand: clean(partnerText.brand),
+        title: clean(partnerText.title),
+        variant_title: clean(partnerText.variant_title),
+      };
+    }
+    const built = anchorFromPartnerInput({ partnerText: scrubbedText, partnerUrl: partnerProductUrl, partnerGtin });
+    if (!built) return null;
+    const scrubbedTitle = scrubQuery(built.title);
+    const titleFromSlug = !(scrubbedText && scrubbedText.title);
+    const cleanTitle = capText(scrubbedTitle.text);
+    if (!cleanTitle) return null;
+    if (titleFromSlug && scrubbedTitle.redactions > 0) {
+      return { ...built, title: cleanTitle, url: null, host: null };
+    }
+    return { ...built, title: cleanTitle };
+  }
+
+  /**
+   * Synchronous bounded serve execution for one eligible partner-door get_offers call.
+   * Unsampled; strictly bounded by LIVE_LANE_SERVE_BUDGET_MS (default 5000 ms) from door-call start.
+   * Fails open: never throws; returns `{ offers, metadata: { mode: 'serve', added_offers_count, status } }`.
+   */
+  async function serve(input = {}) {
+    const t0 = now();
+    const env = envOf();
+    const totalBudget = serveBudgetMs(env);
+    const start = Number.isFinite(input.startedAtMs) ? input.startedAtMs : t0;
+    const remaining = () => totalBudget - (now() - start);
+    const rid = input.requestId || requestId();
+    const market = /^[A-Z]{2}$/.test(str(input.market).toUpperCase()) ? str(input.market).toUpperCase() : null;
+    const marketCurrency = (typeof input.marketCurrency === 'string' && /^[A-Z]{3}$/.test(input.marketCurrency.trim().toUpperCase()))
+      ? input.marketCurrency.trim().toUpperCase()
+      : (market ? currencyForBuyerRegion(market) || null : null);
+    const fields = {
+      event: 'get_offers_live_lane_serve',
+      request_id: typeof rid === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(rid) ? rid : null,
+      market,
+      mode: 'serve',
+      status: null,
+      search_reason: null,
+      judge_reason: null,
+      partner_anchor: input.partnerAnchor === true,
+      candidates_sent: 0,
+      verdict_confirmed: 0,
+      verdict_likely: 0,
+      verdict_not_shown: 0,
+      added_offers_count: 0,
+      search_ms: null,
+      judge_ms: null,
+      total_ms: null,
+    };
+    const finish = (status, offers = []) => {
+      fields.status = status;
+      fields.added_offers_count = offers.length;
+      fields.total_ms = Math.max(0, now() - t0);
+      count(`serve:${status}`);
+      info(fields, 'get_offers live lane serve');
+      return {
+        offers,
+        metadata: { mode: 'serve', added_offers_count: offers.length, status },
+      };
+    };
+    try {
+      if (stopDialOn(env)) return finish('stopped');
+      let sandboxed = true;
+      try { sandboxed = isSandbox(env); } catch { sandboxed = true; }
+      if (sandboxed) return finish('skipped');
+      if (!market || !marketCurrency) return finish('skipped');
+      const memo = input.memo instanceof Map ? input.memo : null;
+      if (memo && memo.get(MEMO_SERVE_RAN) === true) return finish('skipped');
+      const resolvedAnchor = resolveServeAnchor(input);
+      if (!resolvedAnchor) return finish('skipped');
+      const query = buildAnchorQuery(resolvedAnchor);
+      if (!query) return finish('skipped');
+      const lane = laneOf();
+      if (!lane || typeof lane.searchForLiveLane !== 'function') return finish('search_failed');
+      if (remaining() - JUDGE_MARGIN_MS < MIN_STAGE_MS) return finish('budget_spent');
+      if (!judge || typeof judge.judge !== 'function' || (typeof judge.configured === 'function' && !judge.configured())) {
+        fields.judge_reason = 'judge_not_configured';
+        return finish('judge_unavailable');
+      }
+      if (memo) memo.set(MEMO_SERVE_RAN, true);
+
+      const served = servedHosts({
+        servedOffers: input.servedOffers,
+        anchor: resolvedAnchor,
+        includeAnchorHost: input.partnerAnchor !== true,
+      });
+
+      const s0 = now();
+      const searchOutcome = await raceBudget(
+        lane.searchForLiveLane({ query, country: market, budgetMs: CALL_BUDGET_MS }),
+        Math.max(1, remaining() - JUDGE_MARGIN_MS),
+      );
+      fields.search_ms = Math.max(0, now() - s0);
+      if (searchOutcome.timedOut) {
+        fields.search_reason = 'timeout';
+        return finish('budget_spent');
+      }
+      if (searchOutcome.error) {
+        fields.search_reason = 'error';
+        return finish('search_failed');
+      }
+      const found = searchOutcome.value;
+      fields.search_reason = found && typeof found.reason === 'string' ? safeCode(found.reason) : 'error';
+      if (fields.search_reason !== REASON.OK) return finish('search_failed');
+
+      const { listings, counts, offers: candidateOffers } = selectCandidates(found.products, served, {
+        storeCap: maxStores(env),
+        includeOffers: true,
+        anchor: resolvedAnchor,
+      });
+      Object.assign(fields, {
+        result_count: counts.result_count,
+        variant_count: counts.variant_count,
+        seller_count: counts.seller_count,
+        new_seller_count: counts.new_seller_count,
+        variants_dropped_served: counts.variants_dropped_served,
+        stores_kept: counts.stores_kept,
+      });
+      if (!listings.length) return finish('no_candidates');
+      if (stopDialOn(env)) return finish('stopped');
+
+      const deadlineMs = Math.floor(remaining() - JUDGE_MARGIN_MS);
+      const backendDeadlineMs = deadlineMs - BACKEND_DEADLINE_SLACK_MS;
+      if (backendDeadlineMs < MIN_STAGE_MS) return finish('budget_spent');
+
+      fields.candidates_sent = listings.length;
+      const j0 = now();
+      const judgeOutcome = await raceBudget(
+        judge.judge({
+          request_id: fields.request_id || randomId(),
+          market,
+          deadline_ms: backendDeadlineMs,
+          anchor: boundedAnchor(resolvedAnchor),
+          candidates: listings,
+        }, { deadlineMs }),
+        Math.max(1, deadlineMs),
+      );
+      fields.judge_ms = Math.max(0, now() - j0);
+      if (judgeOutcome.timedOut) {
+        fields.judge_reason = 'judge_timeout';
+        return finish('budget_spent');
+      }
+      if (judgeOutcome.error) {
+        fields.judge_reason = 'judge_network';
+        return finish('judge_unavailable');
+      }
+      const verdict = judgeOutcome.value;
+      fields.judge_reason = verdict && typeof verdict.reason === 'string' ? safeCode(verdict.reason) : 'judge_network';
+      if (fields.judge_reason === 'judge_timeout') return finish('budget_spent');
+      if (fields.judge_reason !== 'ok') return finish('judge_unavailable');
+
+      const summary = summarizeVerdicts(verdict.payload, listings.length);
+      fields.verdict_confirmed = summary.verdict_confirmed;
+      fields.verdict_likely = summary.verdict_likely;
+      fields.verdict_not_shown = summary.verdict_not_shown;
+      const confirmed = confirmedIndicesOf(verdict.payload, listings.length);
+      if (!confirmed.size) return finish('no_confirmed');
+
+      const mapped = [];
+      const seenVariants = new Set();
+      for (const idx of [...confirmed].sort((a, b) => a - b)) {
+        const offer = mapConfirmedOffer(candidateOffers[idx], { marketCurrency });
+        if (!offer) continue;
+        if (seenVariants.has(offer.variant_id)) continue;
+        seenVariants.add(offer.variant_id);
+        mapped.push(offer);
+      }
+      if (!mapped.length) return finish('no_candidates');
+      const maxOffers = Number.isInteger(input.maxOffers) && input.maxOffers > 0 ? input.maxOffers : mapped.length;
+      const admitted = mapped.slice(0, maxOffers);
+      return finish(admitted.length ? 'served' : 'no_candidates', admitted);
+    } catch {
+      return finish('error');
+    }
+  }
+
   function laneOutcomes() { return Object.fromEntries(outcomes); }
 
-  return { mode, doorCall, now: () => now(), observe, run, laneOutcomes };
+  function isStopped() { return stopDialOn(envOf()); }
+
+  return {
+    mode,
+    doorCall,
+    now: () => now(),
+    remainingBudgetMs,
+    isStopped,
+    minStageMs: MIN_STAGE_MS,
+    observe,
+    serve,
+    run,
+    laneOutcomes,
+  };
 }
 
 module.exports = {
@@ -743,20 +1249,35 @@ module.exports = {
   buildAnchorQuery,
   selectCandidates,
   summarizeVerdicts,
+  confirmedIndicesOf,
+  mapConfirmedOffer,
   safeReasonToken,
   judgeEndpoint,
   readMode,
+  serveAgentIds,
+  servedAgentIdOf,
+  isAuthContextEligibleForServe,
+  stopDialOn,
+  serveBudgetMs,
   maxStores,
   sampleOneIn,
   shadowStages,
   boundedAnchor,
   safeLabel,
   resetModeWarningsForTest,
+  resetServeAgentIdsForTest,
   MODES,
   MODE_FLAG,
+  SERVE_AGENTS_FLAG,
+  SERVE_BUDGET_FLAG,
+  STOP_FLAG,
   MAX_STORES_FLAG,
   SAMPLE_FLAG,
   STAGES_FLAG,
+  AGENT_ID_RE,
+  SERVE_OFFER_NOTE,
+  SERVE_BUDGET_MIN_MS,
+  SERVE_BUDGET_MAX_MS,
   DEFAULT_SAMPLE_ONE_IN,
   BACKEND_DEADLINE_SLACK_MS,
   REFUSAL_SUMMARY_EVERY_MS,

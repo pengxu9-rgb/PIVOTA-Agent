@@ -1,3 +1,4 @@
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 // The MCP commerce tool surface — the UCP-aligned set of tools (capabilities ↔ MCP tools 1:1) that an
 // agent (Gemini/UCP, or Claude over MCP) calls to discover, quote, and CHECKOUT against Pivota. Every tool
 // routes through the ONE canonical executor → kernel, so the safety invariants (quote-first, amount-from-
@@ -506,6 +507,12 @@ function withContinueUrl(checkout, url) {
   return out;
 }
 
+// Share the country refusal at the adapter boundary without passing
+// private inputs to any search, cart or cache implementation.
+export function invalidSearchMarket(market) {
+  return new ToolValidationError(`search_catalog: ${storefrontMarketProblem(market)}`);
+}
+
 /**
  * Build the MCP commerce tool surface over an already-composed canonical executor.
  * @param {{ execute: (opId:string, params:object, ctx:object)=>Promise<any> }} executor
@@ -551,10 +558,10 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
         // query distribution for ~28MB — one instance, because the public tier passes cache:false rather
         // than stacking a second copy of the same payloads.
         maxEntries: positiveIntEnv("COMMERCE_READ_CACHE_MAX", 60),
-        onRevalidateError: (err, key) => {
+        onRevalidateError: () => {
           if (logger) {
             logger.warn(
-              { err: err?.message || String(err), key },
+              {},
               "commerce read cache revalidation failed (stale kept)",
             );
           }
@@ -684,6 +691,26 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
     if (toolArgs === undefined) toolArgs = {};
     if (!isPlainObject(toolArgs)) {
       throw new ToolValidationError("Tool arguments must be an object.");
+    }
+
+    if (op.id === "search_catalog" && typeof toolArgs.query === "string" &&
+        toolArgs.query.trim().length > queryLengthLimit.resolveSearchQueryMaxChars()) {
+      toParams(op, toolArgs); // Preserve the bounded query-length refusal, before privacy processing.
+    }
+    if (retailPrivacy.privateRetailArgs(op.id, toolArgs)) {
+      // Preserve fixed, field-specific country refusals without echoing
+      // the supplied value. No cache, executor or supplier work here.
+      if (op.id === "search_catalog" && dialect === TOOL_DIALECTS.ucp) {
+        ucpToNativeToolArgs(op, {
+          meta: toolArgs.meta, catalog: retailPrivacy.projectCatalog(toolArgs.catalog),
+        });
+      } else if (op.id === "search_catalog" && toolArgs.market != null && typeof toolArgs.market !== "string") {
+        throw invalidSearchMarket(toolArgs.market);
+      }
+      if (op.id === "recommend_products") {
+        return { subject: { kind: "need", text: null }, signals: [], metadata: { reason: "private_input" } };
+      }
+      throw new ToolValidationError("Send only product details. Omit personal and itinerary information.");
     }
 
     // 0b) ENFORCE THE ADVERTISED SCHEMA — native dialect. Every tool's inputSchema declares
@@ -1859,12 +1886,12 @@ function toParams(op, toolArgs, { assumeMarket = false } = {}) {
     case "get_intel":
       return { payload: pick(a, ["merchant_id", "product_id", "product_ref", "pivota_signature_id"]) };
     case "recommend_products":
-      // `constraints` is a free-form object: cloned through the same prototype-safe copier the payment
-      // envelope uses, so a hostile key cannot ride into the lane.
+      // The guard above rejects malformed fields. Copy only bounded retail
+      // attributes. Never pass nested request objects to the model.
       return {
         payload: {
           ...pick(a, ["need", "language", "limit"]),
-          constraints: a.constraints === undefined ? undefined : safeClone(a.constraints),
+          constraints: retailPrivacy.projectRetailConstraints(a.constraints),
         },
       };
     case "create_checkout_session":
@@ -2623,6 +2650,7 @@ export function commerceToolParamsKey(toolName, toolArgs = {}, { dialect } = {})
   const resolved = normalizeDialect(dialect);
   const op = (resolved === TOOL_DIALECTS.ucp ? OP_BY_UCP_TOOL : OP_BY_MCP)[toolName];
   if (!op) throw new UnknownToolError(toolName);
+  if (retailPrivacy.privateRetailArgs(op.id, toolArgs)) throw new ToolValidationError("Use product details only.");
   const args = isPlainObject(toolArgs) ? toolArgs : {};
   const nativeArgs = resolved === TOOL_DIALECTS.ucp ? ucpToNativeToolArgs(op, args) : args;
   const assumed = marketAssumedFor(op, nativeArgs, { namedElsewhere: resolved === TOOL_DIALECTS.ucp && ucpNamesUnforwardedMarket(op, args) });
