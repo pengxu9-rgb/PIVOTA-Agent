@@ -201,6 +201,17 @@ function brokerFor(extraSources, budgetMs, now) {
   return broker;
 }
 
+// Current, unambiguous caller check applied ONLY to new Agent-scoped SHOPLINE grants.
+// Unrelated legacy recall authentication semantics remain untouched.
+function shoplineScopedAgentIdOf(ctx, { agentId, dialect, synthetic }) {
+  if (!agentId || synthetic || !isObj(ctx)) return null;
+  if (ctx.synthetic === true || ctx.auth_degraded === true || ctx.auth_replayed === true
+      || ctx.ambiguous_credentials === true || ctx.dual_credentials === true) return null;
+  if (ctx.auth_mode === "mcp_oauth" && dialect !== "mcp") return null;
+  if (["configured_service_key", "emergency_fallback"].includes(ctx.introspect_auth_source)) return null;
+  return agentId;
+}
+
 function renderShoplineRowAttribution(row, liveUrl) {
   const meta = row?.item?.[SHOPLINE_META];
   if (!meta?.scoped) return true;
@@ -212,9 +223,13 @@ function renderShoplineRowAttribution(row, liveUrl) {
   if (Array.isArray(row.result.variants)) {
     const mapped = [];
     for (const v of row.result.variants) {
-      const vUrl = renderAttributedShoplineUrl(domain, v.product_url || rawUrl, meta.agent_slug);
-      if (!vUrl) return false;
-      mapped.push({ ...v, product_url: vUrl });
+      if (v.product_url) {
+        const vUrl = renderAttributedShoplineUrl(domain, v.product_url, meta.agent_slug);
+        if (!vUrl) return false;
+        mapped.push({ ...v, product_url: vUrl });
+      } else {
+        mapped.push({ ...v });
+      }
     }
     row.result.variants = mapped;
   }
@@ -240,7 +255,7 @@ function failAsBefore(failure) {
 }
 
 export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
-  searchRows, projection, requirePrimary = false, getSellerProof, shoplineLookup, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
+  shoplineAgentId = agentId, searchRows, projection, requirePrimary = false, getSellerProof, shoplineLookup, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
   const innerCall = Promise.resolve().then(callInner).then((v) => { inner = v; return v; });
@@ -271,7 +286,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
   try {
     if (args && !queryOnlySourcesAllowed(args, "mcp")) return { innerCall, served: null };
     const broker = brokerFor(extraSources, budgetMs, now);
-    const shoplineContext = agentId ? Object.freeze({ agentId }) : null;
+    const shoplineContext = shoplineAgentId ? Object.freeze({ agentId: shoplineAgentId }) : null;
     recalled = await broker.recall({ query, market }, { innerCall, searchRows, args, shoplineContext });
     const status = recalled.sources[0]?.status;
     behind = failureBehind(inner);
@@ -300,16 +315,14 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       }
       return { item, result };
     }), query);
-    let liveShoplineUrls = new Map();
-    let suppressedShopline = new Set();
-    if (!partial) {
-      const [, shoplineChecked] = await Promise.all([
-        verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader }),
-        verifyShoplineCandidates(rows, { agentId, market, now, deadline: started + budgetMs, lookup: shoplineLookup, broker }),
-      ]);
-      suppressedShopline = shoplineChecked.suppressed;
-      liveShoplineUrls = shoplineChecked.liveUrls;
-    }
+    // Apply one explicit Lookup serving decision to every scoped SHOPLINE row,
+    // including partial search paths (a primary outage must never bypass enabled Lookup).
+    const [, shoplineChecked] = await Promise.all([
+      partial ? Promise.resolve() : verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader }),
+      verifyShoplineCandidates(rows, { agentId: shoplineAgentId, market, now, deadline: started + budgetMs, lookup: shoplineLookup, broker }),
+    ]);
+    const suppressedShopline = shoplineChecked.suppressed;
+    const liveShoplineUrls = shoplineChecked.liveUrls;
     const survivingRows = rows.filter((row) => !suppressedShopline.has(row) && renderShoplineRowAttribution(row, liveShoplineUrls.get(row)));
     // Stable sort preserves cross-source relevance within each group.
     const byGroup = (a, b) => groupOf(a) - groupOf(b);
@@ -397,6 +410,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
       let agentId = null;
+      let shoplineAgentId = null;
       let proof;
       try {
         if (env?.RECALL_SELLER_PROOF === "on" && typeof getSellerProof === "function" && !platform.isSandbox(env)) proof = getSellerProof;
@@ -404,12 +418,17 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
           const listed = recallAgentIds(env);
           if (listed.size) {
             const synthetic = (() => { try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; } })();
-            const id = servedAgentIdOf(typeof invokeContext === "function" ? invokeContext() : null);
-            if (!synthetic && id && listed.has(id)) agentId = id;
+            const rawCtx = typeof invokeContext === "function" ? invokeContext() : null;
+            const id = servedAgentIdOf(rawCtx);
+            if (!synthetic && id && listed.has(id)) {
+              agentId = id;
+              shoplineAgentId = shoplineScopedAgentIdOf(rawCtx, { agentId: id, dialect, synthetic });
+            }
           }
         }
       } catch {
         agentId = null;
+        shoplineAgentId = null;
       }
       if (!agentId) return surface.callTool(toolName, toolArgs, ...rest);
       if (toolName === "get_offers") {
@@ -452,6 +471,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         extraSources: Array.isArray(extraSources) ? extraSources : NO_EXTRAS,
         log,
         agentId,
+        shoplineAgentId,
         getSellerProof: proof,
         shoplineLookup,
         now,

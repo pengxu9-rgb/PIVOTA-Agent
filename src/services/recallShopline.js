@@ -1,8 +1,9 @@
 'use strict';
 
 const { isSandbox } = require('../config/platform');
+const { resolveSearchQueryMaxChars } = require('../findProductsMulti/queryLengthLimit');
 const { resolveServingCurrency } = require('./buyerMarket');
-const { storedSource } = require('./recallStoredSource');
+const { storedSource, productLink } = require('./recallStoredSource');
 const { AGENT_SLUG_RE, validateShoplineDestination } = require('./shoplineAttribution');
 
 const SHOPLINE_SCOPED = Symbol.for('pivota.recall.shoplineScoped');
@@ -42,14 +43,15 @@ const LEGACY_SQL = `
   LIMIT 20`;
 
 // Agent-scoped SHOPLINE copy query: binds the exact Agent source, verifies the matching
-// Agent Profile recorded in poll state, enforces an authorization age cap independent of
-// polling retry/backoff, and projects non-price variant metadata only (never feed prices
-// or stock).
+// Agent Profile recorded in poll state, enforces independent per-store freshness beneath
+// a fully verified current merchant roster (full suppression on roster failure or stale
+// grants; failed stores suppressed while healthy stores remain available), and projects
+// non-price variant metadata only (never feed prices or stock).
 const SCOPED_SQL = `
   SELECT r.title, m.name AS merchant_name, m.seller_domain AS merchant_domain,
          COALESCE(r.body->>'url', r.body #>> '{variants,0,url}') AS product_url,
          r.merchant_id, r.product_id, r.variant_ids, r.market, r.currency,
-         p.last_success AS auth_verified_at, ms.published_at AS roster_verified_at,
+         s.published_at AS auth_verified_at, ms.published_at AS roster_verified_at,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object(
             'id', v->>'id', 'title', v->>'title', 'sku', v->>'sku', 'url', v->>'url'
           )), '[]'::jsonb)
@@ -60,10 +62,11 @@ const SCOPED_SQL = `
   JOIN public.ucp_feed_snapshots ms ON ms.source = s.source AND ms.active AND ms.merchant_feed
   JOIN public.ucp_feed_merchants m ON m.source = ms.source AND m.feed = ms.feed
     AND m.snapshot_id = ms.snapshot_id AND m.merchant_id = r.merchant_id
-  WHERE p.source = $5 AND p.mode = 'on' AND p.last_status IN ('published', 'unchanged')
-    AND p.last_success IS NOT NULL AND p.last_success = p.updated_at AND p.next_at > now()
+  WHERE p.source = $5 AND p.mode = 'on' AND p.last_status IN ('published', 'unchanged', 'partial')
+    AND p.next_at > now()
     AND p.validators->>'agent_profile' = $6
-    AND p.last_success >= now() - ($7::bigint * interval '1 second')
+    AND (p.last_counts->'feeds'->ms.feed->>'status') IN ('published', 'unchanged')
+    AND COALESCE(p.last_counts->'feeds'->s.feed->>'status', '') <> 'failed'
     AND s.published_at >= now() - ($7::bigint * interval '1 second')
     AND ms.published_at >= now() - ($7::bigint * interval '1 second')
     AND s.market = $2 AND r.market = $2 AND s.currency = $3 AND r.currency = $3
@@ -216,39 +219,58 @@ function createShoplineSource(queryWithBudget, env = process.env) {
       const market = typeof args?.market === 'string' ? args.market.toUpperCase() : 'US';
       return Boolean(resolveShoplineAgentBinding(env, agentId, market));
     }
-    const source = env.RECALL_SHOPLINE_SOURCE?.trim();
-    return Boolean(source && !isReservedScopedSource(source));
+    // Keep legacy flag check distinct from missing/reserved source checks (enforced in scope/search).
+    return true;
   }
 
   async function search(args, shoplineContext = null) {
     if (!scopedModeConfigured(env)) {
       return legacy.search(args);
     }
+    const { query, market, signal } = args || {};
     const agentId = shoplineContext?.agentId;
-    const market = typeof args?.market === 'string' ? args.market : '';
+    if (signal?.aborted || typeof query !== 'string' || !query.trim()
+        || query.trim().length > resolveSearchQueryMaxChars(env)
+        || typeof market !== 'string' || !/^[A-Z]{2}$/.test(market)) return [];
+    const currency = resolveServingCurrency(market);
     const binding = resolveShoplineAgentBinding(env, agentId, market);
-    if (!binding || args?.signal?.aborted) return [];
+    if (!currency || !binding) return [];
 
-    const scoped = storedSource({
-      name: 'shopline',
-      sql: SCOPED_SQL,
-      queryWithBudget,
-      env,
-      scope: () => [binding.source, binding.profile_url, binding.max_auth_age_seconds],
-    });
+    const pattern = '%' + query.trim().replace(/[\\%_]/g, '\\$&') + '%';
+    const { rows } = await queryWithBudget(
+      SCOPED_SQL,
+      [pattern, market, currency, query.trim(), binding.source, binding.profile_url, binding.max_auth_age_seconds],
+      { timeoutMs: legacy.timeoutMs },
+    );
+    if (signal?.aborted || !Array.isArray(rows)) return [];
 
-    return scoped.searchMapped(args, (link, row) => {
-      const rawDestination = validateShoplineDestination(link.merchant_domain, row.product_url);
+    return rows.map((row) => {
+      if (typeof row?.title !== 'string' || !row.title.trim()) return null;
+      // Validate the full SHOPLINE destination first (preserving short `?variant=456`, `?sku=456`, etc.
+      // without relaxing recallStoredSource.js globally). Derive the canonical dedupe link from the
+      // validated origin + path only so Shopify's 6-20 digit variant check cannot discard valid SHOPLINE rows.
+      const rawDestination = validateShoplineDestination(row.merchant_domain, row.product_url);
       if (!rawDestination) return null;
+      let canonicalPage;
+      try {
+        const parsed = new URL(rawDestination);
+        canonicalPage = `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        return null;
+      }
+      const canonical = productLink(row.merchant_domain, canonicalPage);
+      if (!canonical) return null;
       const merchantId = typeof row.merchant_id === 'string' && row.merchant_id.trim() ? row.merchant_id.trim() : null;
       const productId = typeof row.product_id === 'string' && row.product_id.trim() ? row.product_id.trim() : null;
       const variantIds = Array.isArray(row.variant_ids)
         ? row.variant_ids.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
         : [];
       if (!merchantId || !productId || !variantIds.length) return null;
-      const variants = sanitizeRowVariants(link.merchant_domain, row.shopline_variants);
+      const variants = sanitizeRowVariants(canonical.merchant_domain, row.shopline_variants);
       return {
-        ...link,
+        title: row.title.trim().slice(0, 300),
+        merchant_domain: canonical.merchant_domain,
+        product_url: canonical.product_url,
         ...(typeof row.merchant_name === 'string' && row.merchant_name.trim()
           ? { merchant_name: row.merchant_name.trim().slice(0, 200) }
           : {}),
@@ -264,14 +286,14 @@ function createShoplineSource(queryWithBudget, env = process.env) {
           variants: Object.freeze(variants),
           raw_destination_url: rawDestination,
           market: row.market || binding.market,
-          currency: row.currency || resolveServingCurrency(binding.market),
+          currency: row.currency || currency,
           auth_verified_at: row.auth_verified_at || null,
           roster_verified_at: row.roster_verified_at || null,
           max_auth_age_seconds: binding.max_auth_age_seconds,
           ...(binding.lookup_endpoint ? { lookup_endpoint: binding.lookup_endpoint } : {}),
         }),
       };
-    });
+    }).filter(Boolean);
   }
 
   return {
@@ -288,6 +310,7 @@ module.exports = {
   createShoplineSource,
   resolveShoplineAgentBinding,
   parseAgentBindings,
+  scopedModeConfigured,
   isReservedScopedSource,
   SHOPLINE_SCOPED,
   SHOPLINE_META,

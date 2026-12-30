@@ -30,7 +30,7 @@ const {
   forbiddenLiteralHost,
 } = require('./ucpBuyerAgentClient');
 const { SHOPLINE_META } = require('./recallShopline');
-const { validateShoplineDestination } = require('./shoplineAttribution');
+const { extractCommerceSelectors, validateShoplineDestination } = require('./shoplineAttribution');
 
 const MAX_LOOKUP_CANDIDATES = 10;
 const DEFAULT_LOOKUP_TIMEOUT_MS = 1200;
@@ -239,9 +239,25 @@ function createShoplineLookup({
   });
 }
 
+function selectorMatchesVariant(urlStr, variantId, expectedSku) {
+  if (!urlStr) return true;
+  const selectors = extractCommerceSelectors(urlStr);
+  if (!selectors) return false;
+  if (selectors.sku !== undefined && expectedSku && selectors.sku !== expectedSku) return false;
+  for (const key of ['variant', 'variant_id']) {
+    const val = selectors[key];
+    if (val === undefined) continue;
+    const idMatches = val === variantId || variantId.endsWith(`/${val}`);
+    if (!idMatches) return false;
+  }
+  return true;
+}
+
 function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
   if (!liveItem || typeof liveItem !== 'object') return { outcome: 'invalid' };
-  const status = typeof liveItem.status === 'string' ? liveItem.status.trim().toLowerCase() : 'ok';
+  // Require an explicit non-empty status string; null/missing/non-string fails closed.
+  if (typeof liveItem.status !== 'string' || !liveItem.status.trim()) return { outcome: 'invalid' };
+  const status = liveItem.status.trim().toLowerCase();
   if (DENIED_STATUSES.has(status)) {
     return { outcome: 'suppressed', reason: status === 'withdrawn' ? 'withdrawn' : 'authorization_denied' };
   }
@@ -274,24 +290,45 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
     if (!v.availability || typeof v.availability !== 'object' || typeof v.availability.available !== 'boolean') {
       return { outcome: 'invalid' };
     }
+    const stored = storedById.get(v.id);
+    const liveSku = typeof v.sku === 'string' && v.sku.trim() ? v.sku.trim().slice(0, 128) : null;
+    const storedSku = typeof stored?.sku === 'string' && stored.sku.trim() ? stored.sku.trim().slice(0, 128) : null;
+    if (liveSku && storedSku && liveSku !== storedSku) return { outcome: 'invalid' };
+    const expectedSku = liveSku || storedSku;
+
     const liveVariantUrl = typeof v.url === 'string'
       ? validateShoplineDestination(result.merchant_domain, v.url)
       : null;
     if (v.url !== undefined && v.url !== null && !liveVariantUrl) return { outcome: 'invalid' };
-    const stored = storedById.get(v.id);
+    if (liveVariantUrl && !selectorMatchesVariant(liveVariantUrl, v.id, expectedSku)) {
+      return { outcome: 'invalid' };
+    }
+    const storedVariantUrl = stored?.url && selectorMatchesVariant(stored.url, v.id, expectedSku)
+      ? stored.url
+      : null;
+    // Prefer an exact verified live option link, then a still-valid matching stored option link.
+    // Never overwrite a distinct stored option link with a generic parent product_url.
+    const exactOptionUrl = liveVariantUrl || storedVariantUrl || null;
     validated.push({
       variant_id: v.id,
       ...(typeof v.title === 'string' && v.title.trim()
         ? { title: v.title.trim().slice(0, 300) }
         : stored?.title ? { title: stored.title } : {}),
-      ...(typeof v.sku === 'string' && v.sku.trim()
-        ? { sku: v.sku.trim().slice(0, 128) }
-        : stored?.sku ? { sku: stored.sku } : {}),
-      product_url: liveVariantUrl || liveProductUrl || stored?.url || meta.raw_destination_url,
+      ...(expectedSku ? { sku: expectedSku } : {}),
+      ...(exactOptionUrl ? { product_url: exactOptionUrl } : {}),
       price: { amount: major, currency },
       price_as_of: checkedAt,
       availability: v.availability.available ? 'in_stock' : 'out_of_stock',
     });
+  }
+
+  // For a sole-variant product, verify any parent liveProductUrl / stored destination does not carry a conflicting selector.
+  if (meta.variant_ids.length === 1 && validated.length === 1) {
+    const [sole] = validated;
+    const fallbackUrl = liveProductUrl || meta.raw_destination_url;
+    if (!sole.product_url && fallbackUrl && !selectorMatchesVariant(fallbackUrl, sole.variant_id, sole.sku || null)) {
+      return { outcome: 'invalid' };
+    }
   }
 
   return { outcome: 'verified', liveProductUrl, variants: validated };
@@ -299,6 +336,8 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
 
 /**
  * Verify shortlisted Agent-scoped SHOPLINE candidates using the Agent's bound Profile.
+ * Applies one explicit serving decision to every scoped row (never treats shortlist caps,
+ * exhausted deadlines, or request-wide denials as a Lookup timeout).
  * Returns { suppressed: Set<row>, liveUrls: Map<row, string> }.
  */
 async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now, deadline, lookup, broker }) {
@@ -312,12 +351,12 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
   if (!scopedRows.length) return { suppressed, liveUrls };
 
   const currency = resolveServingCurrency(market);
-  if (!currency) {
+  if (!currency || !agentId) {
     for (const row of scopedRows) suppressed.add(row);
     return { suppressed, liveUrls };
   }
 
-  // Only shortlist up to MAX_LOOKUP_CANDIDATES; any row belonging to another agent or market is suppressed.
+  // Shortlist up to MAX_LOOKUP_CANDIDATES; rows beyond the cap are unverified (not timed out) and omitted.
   const eligible = [];
   for (const row of scopedRows) {
     const meta = row.item[SHOPLINE_META];
@@ -328,23 +367,16 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
     if (eligible.length < MAX_LOOKUP_CANDIDATES) {
       eligible.push(row);
     } else {
-      // Beyond shortlist cap: keep unpriced link only if auth is current and timeout/unverified policy allows, else omit.
-      if (!isAuthCurrent(meta, now()) || !lookup.allowTimeoutLink()) suppressed.add(row);
+      suppressed.add(row);
     }
   }
   if (!eligible.length) return { suppressed, liveUrls };
 
   const firstMeta = eligible[0].item[SHOPLINE_META];
   const remainingMs = deadline ? deadline - now() : DEFAULT_LOOKUP_TIMEOUT_MS;
+  // An exhausted search deadline before Lookup runs is missing verification, never a Lookup timeout.
   if (!(remainingMs > 0)) {
-    for (const row of eligible) {
-      const meta = row.item[SHOPLINE_META];
-      if (isAuthCurrent(meta, now()) && lookup.allowTimeoutLink()) {
-        row.result.reasons = ['live_lookup_timeout'];
-      } else {
-        suppressed.add(row);
-      }
-    }
+    for (const row of scopedRows) suppressed.add(row);
     return { suppressed, liveUrls };
   }
 
@@ -378,8 +410,9 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
     return { suppressed, liveUrls };
   }
 
+  // Request-wide denial (e.g. HTTP 401/403) suppresses every scoped row for this binding.
   if (response?.denied === true) {
-    for (const row of eligible) {
+    for (const row of scopedRows) {
       broker?.noteLiveCheck?.('shopline', false);
       suppressed.add(row);
     }
@@ -416,7 +449,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
     const { variants, liveProductUrl } = checked;
 
     if (meta.variant_ids.length === 1 && variants.length === 1) {
-      // Sole-variant product: safe to surface the single verified price, stock, and live URL.
+      // Sole-variant product: safe to surface the single verified price, stock, and live/stored URL.
       const [sole] = variants;
       row.result.variant_id = sole.variant_id;
       row.result.price = sole.price;
@@ -425,7 +458,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
       row.result.availability = sole.availability;
       row.result.buy_status = sole.availability === 'in_stock' ? 'buyable' : 'link_only';
       row.result.reasons = sole.availability === 'in_stock' ? [] : ['out_of_stock'];
-      liveUrls.set(row, sole.product_url);
+      liveUrls.set(row, sole.product_url || liveProductUrl || meta.raw_destination_url);
     } else {
       // Multi-variant product: NEVER choose the first variant on the buyer's behalf.
       row.result.price = null;

@@ -12,6 +12,7 @@ import shoplineLookupMod from "../../src/services/shoplineLiveLookup.js";
 import storedSourceMod from "../../src/services/recallStoredSource.js";
 import ucpClient from "../../src/services/ucpBuyerAgentClient.js";
 import { recallServeSurface } from "../src/recallServeDoor.js";
+import { federatedCatalogSurface } from "../src/federatedDiscovery.js";
 
 const { createShoplineSource } = shoplineSourceMod;
 const {
@@ -614,4 +615,322 @@ test("attribution: replaces all prior utm_source with one trusted slug, preserve
     allowedRedirectHosts: ["api.pivota.cc"],
     buildRedirectUrl: () => "https://evil.example/r?token=abc",
   }), null);
+});
+
+// --- Codex review regression tests (Findings 1, 2, 4, 5) -----------------------------------------------------
+
+test("Finding 1: 11+ candidates on request-wide denial, primary outage, and exhausted deadline never leak unverified rows on MCP or UCP", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+  const elevenRows = Array.from({ length: 11 }, (_, i) => dbRow({
+    productId: `Product/${i}`,
+    productUrl: `https://acme.example.com/products/tee-${i}?market=US`,
+    variantIds: ["v1"],
+    variants: [{ id: "v1", sku: `sku-${i}`, url: `https://acme.example.com/products/tee-${i}?market=US&sku=sku-${i}` }],
+  }));
+
+  for (const dialect of ["mcp", "ucp"]) {
+    const reqArgs = dialect === "ucp"
+      ? { meta: { "ucp-agent": { profile: "https://caller.example/p" } }, catalog: { query: "tee", context: { address_country: "US" } } }
+      : { query: "tee", market: "US" };
+
+    // 1A: 11 candidates + allowTimeoutLink=on + request-wide denial -> ALL 11 suppressed (not just first 10).
+    const envDeny = makeEnv({ keyPair, lookupEnabled: "on", allowTimeoutLink: "on" });
+    const surfDeny = recallServeSurface({ callTool: async () => ({ status: "success", products: [] }) }, {
+      dialect,
+      env: envDeny,
+      extraSources: [createShoplineSource(async () => ({ rows: elevenRows }), envDeny)],
+      shoplineLookup: createShoplineLookup({ env: envDeny, now: () => NOW_MS, dispatch: async () => ({ denied: true, items: [] }) }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    assert.equal((await surfDeny.callTool("search_catalog", reqArgs)).results.length, 0, `${dialect} batch denial must hide row 11 too`);
+
+    // 1B: Primary MERCHANT_UNAVAILABLE outage must NOT bypass enabled Lookup when fallback is off, while unrelated sources still work.
+    const envOutage = makeEnv({ keyPair, lookupEnabled: "on", allowTimeoutLink: "off" });
+    const unrelated = {
+      name: "affiliate",
+      kind: "stored",
+      search: async () => [{ title: "Affiliate Tee", merchant_domain: "other.example", product_url: "https://other.example/products/a" }],
+    };
+    const surfOutage = recallServeSurface({ callTool: async () => ({ status: "error", error: { code: "MERCHANT_UNAVAILABLE" } }) }, {
+      dialect,
+      env: envOutage,
+      extraSources: [createShoplineSource(async () => ({ rows: [elevenRows[0]] }), envOutage), unrelated],
+      shoplineLookup: createShoplineLookup({ env: envOutage, now: () => NOW_MS, dispatch: async () => ({ denied: true, items: [] }) }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    const outageOut = await surfOutage.callTool("search_catalog", reqArgs);
+    assert.equal(outageOut.results.filter((r) => r.source === "shopline").length, 0, `${dialect} outage must not bypass enabled Lookup`);
+    assert.equal(outageOut.results.filter((r) => r.source === "affiliate").length, 1, `${dialect} unrelated source keeps working`);
+
+    // 1C: Exhausted search deadline before Lookup starts is NOT a Lookup timeout -> omitted even when allowTimeoutLink=on.
+    let clock = NOW_MS;
+    const surfExhausted = recallServeSurface({
+      callTool: async () => {
+        clock += 6000; // exceed BUDGET_MS (5000ms)
+        return { status: "success", products: [] };
+      },
+    }, {
+      dialect,
+      env: envDeny,
+      extraSources: [createShoplineSource(async () => ({ rows: [elevenRows[0]] }), envDeny)],
+      shoplineLookup: createShoplineLookup({
+        env: envDeny,
+        now: () => clock,
+        dispatch: async () => { throw new Error("should not run after deadline"); },
+      }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => clock,
+    });
+    assert.equal((await surfExhausted.callTool("search_catalog", reqArgs)).results.length, 0, `${dialect} exhausted deadline must omit scoped rows`);
+  }
+});
+
+test("Finding 2: auth_replayed and ambiguous/dual credentials make zero scoped DB or Lookup calls, including through composed federated surface", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+  const env = { ...makeEnv({ keyPair, lookupEnabled: "on" }), MCP_FEDERATED_DISCOVERY_AGENT_IDS: AGENT_CHANCE };
+  let dbCalls = 0;
+  let lookupCalls = 0;
+
+  const source = createShoplineSource(async () => { dbCalls++; return { rows: [dbRow()] }; }, env);
+  const lookup = createShoplineLookup({ env, now: () => NOW_MS, dispatch: async () => { lookupCalls++; return { items: [] }; } });
+
+  for (const badCtx of [
+    { auth_replayed: true },
+    { ambiguous_credentials: true, dual_credentials: true },
+    { introspect_auth_source: "emergency_fallback" },
+  ]) {
+    const legacy = recallServeSurface({ callTool: async () => ({ status: "success", products: [] }) }, {
+      env,
+      extraSources: [source],
+      shoplineLookup: lookup,
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE, ...badCtx }),
+      now: () => NOW_MS,
+    });
+    const out = await legacy.callTool("search_catalog", { query: "tee", market: "US" });
+    assert.equal((out.results || []).filter((r) => r.source === "shopline").length, 0, JSON.stringify(badCtx));
+
+    // Composed server stack: federatedCatalogSurface wrapping legacy + rankedPrimary (extraSources: []).
+    const primary = { tools: [{ name: "search_catalog" }], callTool: async () => ({ status: "success", products: [] }) };
+    const rankedPrimary = recallServeSurface(primary, {
+      env,
+      extraSources: [],
+      requirePrimary: true,
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE, ...badCtx }),
+      now: () => NOW_MS,
+    });
+    const composed = federatedCatalogSurface(legacy, {
+      primary,
+      rankedPrimary,
+      env,
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE, ...badCtx }),
+      isSynthetic: () => false,
+      queryWithheld: () => true,
+      queryWithBudget: async () => ({ rows: [] }),
+    });
+    const composedOut = await composed.callTool("search_catalog", { query: "tee", market: "US" });
+    assert.equal((composedOut.results || []).filter((r) => r.source === "shopline").length, 0);
+  }
+  assert.equal(dbCalls, 0, "denied contexts must make zero scoped DB queries");
+  assert.equal(lookupCalls, 0, "denied contexts must make zero Lookup calls");
+});
+
+test("Finding 4: distinct SKU links survive generic live URL, selector conflicts & null status are refused, duplicate selectors fail, and short ?variant=456 survives", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+
+  // 4A: Distinct stored SKU links survive when live reply returns generic parent product_url without per-variant url.
+  const envLookup = makeEnv({ keyPair, lookupEnabled: "on" });
+  const parentUrl = "https://acme.example.com/products/tee0?market=US";
+  const skuSurface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envLookup,
+    extraSources: [createShoplineSource(async () => ({
+      rows: [dbRow({
+        productUrl: parentUrl,
+        variantIds: ["v1", "v2"],
+        variants: [
+          { id: "v1", sku: "v1", url: `${parentUrl}&sku=v1` },
+          { id: "v2", sku: "v2", url: `${parentUrl}&sku=v2` },
+        ],
+      })],
+    }), envLookup)],
+    shoplineLookup: createShoplineLookup({
+      env: envLookup,
+      now: () => NOW_MS,
+      dispatch: async () => ({
+        items: [{
+          status: "ok",
+          merchant_id: "m-shared-1",
+          product_id: "Product/123",
+          market: "US",
+          currency: "USD",
+          product_url: parentUrl,
+          variants: [
+            { id: "v1", sku: "v1", price: { amount: 1299, currency: "USD" }, availability: { available: true } },
+            { id: "v2", sku: "v2", price: { amount: 1499, currency: "USD" }, availability: { available: true } },
+          ],
+        }],
+      }),
+    }),
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  const skuOut = await skuSurface.callTool("search_catalog", { query: "tee", market: "US" });
+  assert.deepEqual(skuOut.results[0].variants.map((v) => new URL(v.product_url).searchParams.get("sku")), ["v1", "v2"]);
+  assert.deepEqual(skuOut.results[0].variants.map((v) => new URL(v.product_url).searchParams.get("utm_source")), ["chanceai", "chanceai"]);
+
+  // 4B: Same-host wrong option selector (v1 sku=red with URL sku=blue) is refused.
+  const conflictSurface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envLookup,
+    extraSources: [createShoplineSource(async () => ({
+      rows: [dbRow({
+        productUrl: parentUrl,
+        variantIds: ["v1"],
+        variants: [{ id: "v1", sku: "red" }],
+      })],
+    }), envLookup)],
+    shoplineLookup: createShoplineLookup({
+      env: envLookup,
+      now: () => NOW_MS,
+      dispatch: async () => ({
+        items: [{
+          status: "ok",
+          merchant_id: "m-shared-1",
+          product_id: "Product/123",
+          market: "US",
+          currency: "USD",
+          variants: [{
+            id: "v1",
+            sku: "red",
+            url: `${parentUrl}&sku=blue`,
+            price: { amount: 1299, currency: "USD" },
+            availability: { available: true },
+          }],
+        }],
+      }),
+    }),
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  assert.equal((await conflictSurface.callTool("search_catalog", { query: "tee", market: "US" })).results.length, 0);
+
+  // 4C: Explicit null status cannot affirm a live result.
+  const nullStatusSurface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envLookup,
+    extraSources: [createShoplineSource(async () => ({ rows: [dbRow()] }), envLookup)],
+    shoplineLookup: createShoplineLookup({
+      env: envLookup,
+      now: () => NOW_MS,
+      dispatch: async () => ({
+        items: [{
+          status: null,
+          merchant_id: "m-shared-1",
+          product_id: "Product/123",
+          market: "US",
+          currency: "USD",
+          variants: [{ id: "ProductVariant/456", price: { amount: 1299, currency: "USD" }, availability: { available: true } }],
+        }],
+      }),
+    }),
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  assert.equal((await nullStatusSurface.callTool("search_catalog", { query: "tee", market: "US" })).results.length, 0);
+
+  // 4D: Duplicate selectors are rejected; valid short ?variant=456 survives scoped SHOPLINE while global productLink stays strict.
+  assert.equal(validateShoplineDestination("acme.example.com", `${parentUrl}&sku=red&sku=blue`), null);
+  assert.equal(validateShoplineDestination("acme.example.com", `${parentUrl}&variant=1&variant=2`), null);
+  const envFeedOnly = makeEnv({ keyPair, lookupEnabled: "off" });
+  const shortVariantSurface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envFeedOnly,
+    extraSources: [createShoplineSource(async () => ({
+      rows: [dbRow({ productUrl: `${parentUrl}&variant=456` })],
+    }), envFeedOnly)],
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  const shortOut = await shortVariantSurface.callTool("search_catalog", { query: "tee", market: "US" });
+  assert.equal(shortOut.results.length, 1);
+  assert.equal(shortOut.results[0].product_url, "https://acme.example.com/products/tee0?market=US&variant=456&utm_source=chanceai");
+  // Global recallStoredSource.productLink still rejects short 3-digit ?variant=456.
+  assert.equal(productLink("acme.example.com", `${parentUrl}&variant=456`), null);
+});
+
+test("Finding 5: seller-proof enforces blocked, trial-cap, and allowed verdicts for multi-variant SHOPLINE rows and regroups", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+  const env = { ...makeEnv({ keyPair, lookupEnabled: "on" }), RECALL_SELLER_PROOF: "on" };
+
+  for (const [verdict, expectedReason, expectStripped] of [
+    [{ allowed: false, reason: "seller_blocked" }, "seller_blocked", true],
+    [{ allowed: false, reason: "trial_over_cap" }, "seller_trial_limit", true],
+    [{ allowed: true, reason: "ok" }, "option_not_chosen", false],
+  ]) {
+    let contacted = 0;
+    let askedMinor = null;
+    const proof = () => ({
+      baseUrl: "https://backend.example",
+      opsIdentity: { getToken: () => "test.only.offline" },
+      fetchImpl: async (_, opts) => {
+        contacted++;
+        const batch = JSON.parse(opts.body);
+        askedMinor = batch[0].total_minor;
+        return { ok: true, json: async () => batch.map((r) => ({ ...r, ...verdict })) };
+      },
+    });
+    const surface = recallServeSurface({
+      callTool: async () => ({
+        products: [{
+          product_id: "p-unverified",
+          merchant_id: "m-other",
+          title: "Other Store Shirt",
+          destination_url: "https://other.example/products/shirt",
+        }],
+      }),
+    }, {
+      env,
+      extraSources: [createShoplineSource(async () => ({
+        rows: [dbRow({
+          variantIds: ["v1", "v2"],
+          variants: [
+            { id: "v1", sku: "v1", url: "https://acme.example.com/products/tee?sku=v1" },
+            { id: "v2", sku: "v2", url: "https://acme.example.com/products/tee?sku=v2" },
+          ],
+        })],
+      }), env)],
+      shoplineLookup: createShoplineLookup({
+        env,
+        now: () => NOW_MS,
+        dispatch: async () => ({
+          items: [{
+            status: "ok",
+            merchant_id: "m-shared-1",
+            product_id: "Product/123",
+            market: "US",
+            currency: "USD",
+            variants: [
+              { id: "v1", sku: "v1", price: { amount: 1299, currency: "USD" }, availability: { available: true } },
+              { id: "v2", sku: "v2", price: { amount: 1899, currency: "USD" }, availability: { available: true } },
+            ],
+          }],
+        }),
+      }),
+      getSellerProof: proof,
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    const out = await surface.callTool("search_catalog", { query: "shirt", market: "US" });
+    assert.equal(contacted, 1, `seller proof must be called for ${verdict.reason}`);
+    assert.equal(askedMinor, 1299, "seller proof must check lowest option price");
+    const row = out.results.find((r) => r.source === "shopline");
+    assert.deepEqual(row.reasons, [expectedReason]);
+    if (expectStripped) {
+      assert.equal(row.price_range, undefined);
+      assert.equal(row.price, null);
+      assert.ok(row.variants.every((v) => v.price === undefined && v.price_as_of === undefined && v.availability === undefined));
+    } else {
+      assert.deepEqual(row.price_range, { min: 12.99, max: 18.99, currency: "USD" });
+      assert.equal(row.variants[0].price.amount, 12.99);
+      assert.equal(out.results[0].source, "shopline", "allowed multi-variant in-stock SHOPLINE ranks in group 0");
+    }
+  }
 });

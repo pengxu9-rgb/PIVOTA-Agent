@@ -65,8 +65,10 @@ function entry(host, market, amount, currency) {
 
 export async function checkSearch(rows, market, options) {
   // A row priced by option is asked at its lowest price: a store refused there is refused for all of them.
+  // Supports both Shopify `catalog_variants` and SHOPLINE `variants`.
   const priced = rows.flatMap(({ result: r }) => {
-    const prices = r.buy_status === "buyable" ? [r.price] : (r.catalog_variants ?? []).flatMap((v) => v.price ?? []);
+    const optionList = [...(r.catalog_variants ?? []), ...(r.variants ?? [])];
+    const prices = r.buy_status === "buyable" ? [r.price] : optionList.flatMap((v) => (v?.price ? [v.price] : []));
     return prices.length ? [{ result: r, lowest: prices.reduce((a, b) => (b.amount < a.amount ? b : a)) }] : [];
   });
   const reasons = await read(priced.map(({ result: r, lowest }) =>
@@ -76,7 +78,9 @@ export async function checkSearch(rows, market, options) {
     if (!reason) return;
     const { result } = priced[i];
     delete result.price_range;
-    for (const option of result.catalog_variants ?? []) for (const field of ["price", "price_as_of", "availability"]) delete option[field];
+    for (const option of [...(result.catalog_variants ?? []), ...(result.variants ?? [])]) {
+      for (const field of ["price", "price_as_of", "availability"]) delete option[field];
+    }
     Object.assign(result, { buy_status: "link_only", price: null, price_as_of: null, reasons: [reason] });
     moved++;
   });

@@ -34,6 +34,19 @@ const ALLOWED_COMMERCE_PARAMS = new Set([
   'quantity',
 ]);
 
+// Unique commerce selector keys: repeated keys in one URL are ambiguous and refused.
+const UNIQUE_COMMERCE_PARAMS = new Set([
+  'sku',
+  'variant',
+  'variant_id',
+  'market',
+  'country',
+  'lang',
+  'language',
+  'locale',
+  'currency',
+]);
+
 // Tracking parameters stripped before stamping the single trusted `utm_source`.
 const STRIPPED_TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_-]*|gclid|fbclid|msclkid|ttclid|yclid|mc_cid|mc_eid|aff_id|affiliate_id|click_id|clickid|ref|referrer|pvt_click_id|shcgid|shclid)$/i;
 
@@ -52,10 +65,41 @@ function safeDecode(raw) {
 }
 
 /**
+ * Extract unique commerce selector query values (`sku`, `variant`, `variant_id`) from a URL.
+ * Returns null if the URL is malformed or contains duplicate selector keys.
+ */
+function extractCommerceSelectors(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  const hashIdx = rawUrl.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const qIdx = beforeHash.indexOf('?');
+  const rawQuery = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+  const selectors = {};
+  if (!rawQuery) return selectors;
+  for (const part of rawQuery.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+    const decodedKey = safeDecode(rawKey);
+    const decodedVal = safeDecode(rawVal);
+    if (decodedKey === null || decodedVal === null) return null;
+    const lowerKey = decodedKey.toLowerCase();
+    if (lowerKey === 'sku' || lowerKey === 'variant' || lowerKey === 'variant_id') {
+      if (Object.hasOwn(selectors, lowerKey)) return null;
+      const trimmed = decodedVal.trim();
+      if (!trimmed) return null;
+      selectors[lowerKey] = trimmed;
+    }
+  }
+  return selectors;
+}
+
+/**
  * Validate a SHOPLINE merchant destination URL (stored or live) against the merchant's domain.
  * Preserves raw path, allowlisted commerce parameters with their original percent-encoding, and
  * safe `#fragment`. Strips prior `utm_*` and tracking parameters. Rejects open redirects,
- * signed URLs, non-HTTPS, cross-domain hosts, and dangerous paths/fragments.
+ * signed URLs, duplicate selector parameters, non-HTTPS, cross-domain hosts, and dangerous paths/fragments.
  */
 function validateShoplineDestination(merchantDomain, rawUrl) {
   if (typeof merchantDomain !== 'string' || !merchantDomain.trim()
@@ -92,6 +136,7 @@ function validateShoplineDestination(merchantDomain, rawUrl) {
   const qIdx = beforeHash.indexOf('?');
   const rawQuery = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
   const keptPairs = [];
+  const seenUnique = new Set();
   if (rawQuery) {
     for (const part of rawQuery.split('&')) {
       if (!part) continue;
@@ -107,6 +152,10 @@ function validateShoplineDestination(merchantDomain, rawUrl) {
       if (STRIPPED_TRACKING_PARAM_RE.test(lowerKey)) continue;
       if (!ALLOWED_COMMERCE_PARAMS.has(lowerKey)) continue;
       if (/[\x00-\x1f\x7f]/.test(decodedVal)) return null;
+      if (UNIQUE_COMMERCE_PARAMS.has(lowerKey)) {
+        if (seenUnique.has(lowerKey) || !decodedVal.trim()) return null;
+        seenUnique.add(lowerKey);
+      }
       keptPairs.push(eq >= 0 ? `${rawKey}=${rawVal}` : rawKey);
     }
   }
@@ -158,6 +207,7 @@ function preserveShoplineAttributionInRedirect({ destinationUrl, merchantDomain,
 module.exports = {
   AGENT_SLUG_RE,
   ALLOWED_COMMERCE_PARAMS,
+  extractCommerceSelectors,
   validateShoplineDestination,
   renderAttributedShoplineUrl,
   preserveShoplineAttributionInRedirect,

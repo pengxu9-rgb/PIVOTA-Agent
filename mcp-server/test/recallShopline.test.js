@@ -33,12 +33,12 @@ test("shopline: reserves the shopline-us: namespace against legacy global source
   const env = { RECALL_SOURCE_SHOPLINE: "on", RECALL_SHOPLINE_SOURCE: "shopline-us:chanceai:sandbox" };
   let calls = 0;
   const source = createShoplineSource(async () => { calls++; return { rows: [] }; }, env);
-  assert.equal(source.enabled({ query: "tee", market: "US" }), false);
+  assert.equal(source.enabled({ query: "tee", market: "US" }), true);
   assert.deepEqual(await source.search({ query: "tee", market: "US" }), []);
   assert.equal(calls, 0);
 });
 
-test("shopline: agent-scoped SQL verifies bound profile, separate auth age, and never falls back to global", async () => {
+test("shopline: agent-scoped SQL verifies bound profile, per-store freshness under verified roster, and never falls back to global", async () => {
   const agentId = "agent_0123456789abcdef";
   const otherAgent = "agent_fedcba9876543210";
   const binding = {
@@ -79,8 +79,10 @@ test("shopline: agent-scoped SQL verifies bound profile, separate auth age, and 
     binding.profile_url,
     3600,
   ]);
+  assert.match(sql, /p\.last_status IN \('published', 'unchanged', 'partial'\)/);
   assert.match(sql, /p\.validators->>'agent_profile' = \$6/);
-  assert.match(sql, /p\.last_success >= now\(\) - \(\$7::bigint \* interval '1 second'\)/);
+  assert.match(sql, /\(p\.last_counts->'feeds'->ms\.feed->>'status'\) IN \('published', 'unchanged'\)/);
+  assert.match(sql, /COALESCE\(p\.last_counts->'feeds'->s\.feed->>'status', ''\) <> 'failed'/);
   assert.match(sql, /s\.published_at >= now\(\) - \(\$7::bigint \* interval '1 second'\)/);
   assert.match(sql, /ms\.published_at >= now\(\) - \(\$7::bigint \* interval '1 second'\)/);
   assert.doesNotMatch(sql, /price|availability/i);
