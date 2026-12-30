@@ -4,7 +4,7 @@ const { isSandbox } = require('../config/platform');
 const { resolveSearchQueryMaxChars } = require('../findProductsMulti/queryLengthLimit');
 const { resolveServingCurrency } = require('./buyerMarket');
 const { storedSource, productLink } = require('./recallStoredSource');
-const { AGENT_SLUG_RE, validateShoplineDestination } = require('./shoplineAttribution');
+const { AGENT_SLUG_RE, destinationMatchesScope, validateShoplineDestination } = require('./shoplineAttribution');
 
 const SHOPLINE_SCOPED = Symbol.for('pivota.recall.shoplineScoped');
 const SHOPLINE_META = Symbol.for('pivota.recall.shoplineMeta');
@@ -66,6 +66,9 @@ const SCOPED_SQL = `
     AND p.next_at > now()
     AND p.validators->>'agent_profile' = $6
     AND (p.last_counts->'feeds'->ms.feed->>'status') IN ('published', 'unchanged')
+    AND jsonb_typeof(ms.context->'authorized_feeds') = 'array'
+    AND (ms.context->'authorized_feeds') @> to_jsonb(s.feed)
+    AND COALESCE(s.context->>'last_attempt_failed', 'false') <> 'true'
     AND COALESCE(p.last_counts->'feeds'->s.feed->>'status', '') <> 'failed'
     AND s.published_at >= now() - ($7::bigint * interval '1 second')
     AND ms.published_at >= now() - ($7::bigint * interval '1 second')
@@ -177,15 +180,18 @@ function scopedModeConfigured(env = process.env) {
     || (typeof env?.RECALL_SHOPLINE_AGENT_SOURCES_JSON === 'string' && env.RECALL_SHOPLINE_AGENT_SOURCES_JSON.trim() !== '');
 }
 
-function sanitizeRowVariants(merchantDomain, rawVariants) {
+function sanitizeRowVariants(merchantDomain, rawVariants, market, currency) {
   if (!Array.isArray(rawVariants)) return [];
   const out = [];
   for (const v of rawVariants) {
     if (!v || typeof v !== 'object') continue;
     const id = typeof v.id === 'string' && v.id.trim() ? v.id.trim().slice(0, 200) : null;
     if (!id) continue;
-    const validatedUrl = typeof v.url === 'string' && v.url
+    const rawValidated = typeof v.url === 'string' && v.url
       ? validateShoplineDestination(merchantDomain, v.url)
+      : null;
+    const validatedUrl = rawValidated && destinationMatchesScope(rawValidated, market, currency)
+      ? rawValidated
       : null;
     out.push({
       id,
@@ -249,8 +255,10 @@ function createShoplineSource(queryWithBudget, env = process.env) {
       // Validate the full SHOPLINE destination first (preserving short `?variant=456`, `?sku=456`, etc.
       // without relaxing recallStoredSource.js globally). Derive the canonical dedupe link from the
       // validated origin + path only so Shopify's 6-20 digit variant check cannot discard valid SHOPLINE rows.
+      const rowMarket = row.market || binding.market;
+      const rowCurrency = row.currency || currency;
       const rawDestination = validateShoplineDestination(row.merchant_domain, row.product_url);
-      if (!rawDestination) return null;
+      if (!rawDestination || !destinationMatchesScope(rawDestination, rowMarket, rowCurrency)) return null;
       let canonicalPage;
       try {
         const parsed = new URL(rawDestination);
@@ -266,7 +274,7 @@ function createShoplineSource(queryWithBudget, env = process.env) {
         ? row.variant_ids.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
         : [];
       if (!merchantId || !productId || !variantIds.length) return null;
-      const variants = sanitizeRowVariants(canonical.merchant_domain, row.shopline_variants);
+      const variants = sanitizeRowVariants(canonical.merchant_domain, row.shopline_variants, rowMarket, rowCurrency);
       return {
         title: row.title.trim().slice(0, 300),
         merchant_domain: canonical.merchant_domain,

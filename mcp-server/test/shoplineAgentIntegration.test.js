@@ -323,6 +323,13 @@ test("live Lookup: signs with Agent Profile, never calls generic storefront or f
     rows: [dbRow({
       // Includes a numeric ?variant=... parameter that generic storefront checks would normally pick up.
       productUrl: "https://acme.example.com/products/classic-tee?variant=456789&sku=456&market=US&utm_source=old",
+      variantIds: ["ProductVariant/456789"],
+      variants: [{
+        id: "ProductVariant/456789",
+        title: "Red / S",
+        sku: "456",
+        url: "https://acme.example.com/products/classic-tee?variant=456789&sku=456&market=US",
+      }],
     })],
   }), env);
 
@@ -339,7 +346,7 @@ test("live Lookup: signs with Agent Profile, never calls generic storefront or f
       assert.deepEqual(parsed, {
         market: "US",
         currency: "USD",
-        items: [{ merchant_id: "m-shared-1", product_id: "Product/123", variant_ids: ["ProductVariant/456"] }],
+        items: [{ merchant_id: "m-shared-1", product_id: "Product/123", variant_ids: ["ProductVariant/456789"] }],
       });
       return {
         items: [{
@@ -350,7 +357,7 @@ test("live Lookup: signs with Agent Profile, never calls generic storefront or f
           currency: "USD",
           product_url: "https://acme.example.com/products/classic-tee?sku=456&market=US&lang=en#live-view",
           variants: [{
-            id: "ProductVariant/456",
+            id: "ProductVariant/456789",
             sku: "456",
             title: "Red / S",
             url: "https://acme.example.com/products/classic-tee?sku=456&market=US#live-variant",
@@ -387,7 +394,7 @@ test("live Lookup: signs with Agent Profile, never calls generic storefront or f
   assert.equal(item.availability, "in_stock");
   assert.equal(item.buy_status, "buyable");
   assert.equal(item.check, "live_verified");
-  assert.equal(item.variant_id, "ProductVariant/456");
+  assert.equal(item.variant_id, "ProductVariant/456789");
   assert.equal(item.product_url, "https://acme.example.com/products/classic-tee?sku=456&market=US&utm_source=chanceai#live-variant");
 });
 
@@ -890,6 +897,7 @@ test("Finding 5: seller-proof enforces blocked, trial-cap, and allowed verdicts 
       env,
       extraSources: [createShoplineSource(async () => ({
         rows: [dbRow({
+          productUrl: "https://acme.example.com/products/tee?market=US",
           variantIds: ["v1", "v2"],
           variants: [
             { id: "v1", sku: "v1", url: "https://acme.example.com/products/tee?sku=v1" },
@@ -932,5 +940,156 @@ test("Finding 5: seller-proof enforces blocked, trial-cap, and allowed verdicts 
       assert.equal(row.variants[0].price.amount, 12.99);
       assert.equal(out.results[0].source, "shopline", "allowed multi-variant in-stock SHOPLINE ranks in group 0");
     }
+  }
+});
+
+test("Re-review issue 3: repeated generic parent URLs preserve stored SKU links, multi-variant parent rejects unauthorized/implicit selectors, and contradictory market/country/currency destinations are rejected", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+  const envLookup = makeEnv({ keyPair, lookupEnabled: "on" });
+  const parentUrl = "https://acme.example.com/products/tee0?market=US";
+  const ids = ["v1", "v2"];
+  const storedMulti = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: ids.map((id) => ({ id, sku: id, url: `${parentUrl}&sku=${id}` })),
+  });
+
+  // 1. Generic parent URL repeated on every live option must NOT overwrite distinct stored SKU URLs.
+  const repeatedSurf = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envLookup,
+    extraSources: [createShoplineSource(async () => ({ rows: [storedMulti] }), envLookup)],
+    shoplineLookup: createShoplineLookup({
+      env: envLookup,
+      now: () => NOW_MS,
+      dispatch: async () => ({
+        items: [{
+          status: "ok",
+          merchant_id: "m-shared-1",
+          product_id: "Product/123",
+          market: "US",
+          currency: "USD",
+          product_url: parentUrl,
+          variants: ids.map((id) => ({
+            id,
+            sku: id,
+            url: parentUrl,
+            price: { amount: 1299, currency: "USD" },
+            availability: { available: true },
+          })),
+        }],
+      }),
+    }),
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  const repeatedOut = await repeatedSurf.callTool("search_catalog", { query: "tee", market: "US" });
+  assert.deepEqual(repeatedOut.results[0].variants.map((v) => new URL(v.product_url).searchParams.get("sku")), ids);
+  assert.deepEqual(repeatedOut.results[0].variants.map((v) => new URL(v.product_url).searchParams.get("utm_source")), ["chanceai", "chanceai"]);
+
+  // 1b. When neither live nor stored has an exact option URL on a multi-variant product, omit option product_url rather than repeating parent.
+  const noOptionUrlStored = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: ids.map((id) => ({ id, sku: id })),
+  });
+  const omitOptSurf = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+    env: envLookup,
+    extraSources: [createShoplineSource(async () => ({ rows: [noOptionUrlStored] }), envLookup)],
+    shoplineLookup: createShoplineLookup({
+      env: envLookup,
+      now: () => NOW_MS,
+      dispatch: async () => ({
+        items: [{
+          status: "ok",
+          merchant_id: "m-shared-1",
+          product_id: "Product/123",
+          market: "US",
+          currency: "USD",
+          product_url: parentUrl,
+          variants: ids.map((id) => ({
+            id,
+            sku: id,
+            url: parentUrl,
+            price: { amount: 1299, currency: "USD" },
+            availability: { available: true },
+          })),
+        }],
+      }),
+    }),
+    invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+    now: () => NOW_MS,
+  });
+  const omitOptOut = await omitOptSurf.callTool("search_catalog", { query: "tee", market: "US" });
+  assert.equal(omitOptOut.results[0].product_url, `${parentUrl}&utm_source=chanceai`);
+  assert.ok(omitOptOut.results[0].variants.every((v) => v.product_url === undefined));
+
+  // 2. Multi-variant live parent pointing to sku=outside (or implicitly selecting v1) is rejected.
+  for (const badParent of [`${parentUrl}&sku=outside`, `${parentUrl}&sku=v1`]) {
+    const badParentSurf = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+      env: envLookup,
+      extraSources: [createShoplineSource(async () => ({ rows: [storedMulti] }), envLookup)],
+      shoplineLookup: createShoplineLookup({
+        env: envLookup,
+        now: () => NOW_MS,
+        dispatch: async () => ({
+          items: [{
+            status: "ok",
+            merchant_id: "m-shared-1",
+            product_id: "Product/123",
+            market: "US",
+            currency: "USD",
+            product_url: badParent,
+            variants: ids.map((id) => ({
+              id,
+              sku: id,
+              price: { amount: 1299, currency: "USD" },
+              availability: { available: true },
+            })),
+          }],
+        }),
+      }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    assert.equal((await badParentSurf.callTool("search_catalog", { query: "tee", market: "US" })).results.length, 0, badParent);
+  }
+
+  // 3. Contradictory market, country, or currency parameters on live or stored destinations are rejected.
+  for (const badScopeUrl of [
+    "https://acme.example.com/products/tee0?market=CA&currency=CAD",
+    "https://acme.example.com/products/tee0?country=GB",
+    "https://acme.example.com/products/tee0?market=US&currency=EUR",
+  ]) {
+    const badLiveSurf = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+      env: envLookup,
+      extraSources: [createShoplineSource(async () => ({ rows: [dbRow()] }), envLookup)],
+      shoplineLookup: createShoplineLookup({
+        env: envLookup,
+        now: () => NOW_MS,
+        dispatch: async () => ({
+          items: [{
+            status: "ok",
+            merchant_id: "m-shared-1",
+            product_id: "Product/123",
+            market: "US",
+            currency: "USD",
+            variants: [{
+              id: "ProductVariant/456",
+              url: badScopeUrl,
+              price: { amount: 1299, currency: "USD" },
+              availability: { available: true },
+            }],
+          }],
+        }),
+      }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    assert.equal((await badLiveSurf.callTool("search_catalog", { query: "tee", market: "US" })).results.length, 0, badScopeUrl);
+
+    // Stored feed destination with contradictory market/currency is also dropped at read time.
+    const envFeedOnly = makeEnv({ keyPair, lookupEnabled: "off" });
+    const storedSource = createShoplineSource(async () => ({ rows: [dbRow({ productUrl: badScopeUrl })] }), envFeedOnly);
+    assert.deepEqual(await storedSource.search({ query: "tee", market: "US" }, { agentId: AGENT_CHANCE }), [], badScopeUrl);
   }
 });

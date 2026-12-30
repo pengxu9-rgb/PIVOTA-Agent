@@ -82,6 +82,9 @@ test("shopline: agent-scoped SQL verifies bound profile, per-store freshness und
   assert.match(sql, /p\.last_status IN \('published', 'unchanged', 'partial'\)/);
   assert.match(sql, /p\.validators->>'agent_profile' = \$6/);
   assert.match(sql, /\(p\.last_counts->'feeds'->ms\.feed->>'status'\) IN \('published', 'unchanged'\)/);
+  assert.match(sql, /jsonb_typeof\(ms\.context->'authorized_feeds'\) = 'array'/);
+  assert.match(sql, /\(ms\.context->'authorized_feeds'\) @> to_jsonb\(s\.feed\)/);
+  assert.match(sql, /COALESCE\(s\.context->>'last_attempt_failed', 'false'\) <> 'true'/);
   assert.match(sql, /COALESCE\(p\.last_counts->'feeds'->s\.feed->>'status', ''\) <> 'failed'/);
   assert.match(sql, /s\.published_at >= now\(\) - \(\$7::bigint \* interval '1 second'\)/);
   assert.match(sql, /ms\.published_at >= now\(\) - \(\$7::bigint \* interval '1 second'\)/);

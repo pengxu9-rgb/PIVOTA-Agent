@@ -65,8 +65,9 @@ function safeDecode(raw) {
 }
 
 /**
- * Extract unique commerce selector query values (`sku`, `variant`, `variant_id`) from a URL.
- * Returns null if the URL is malformed or contains duplicate selector keys.
+ * Extract unique commerce selector and scope query values (`sku`, `variant`, `variant_id`,
+ * `market`, `country`, `currency`) from a URL.
+ * Returns null if the URL is malformed or contains duplicate keys.
  */
 function extractCommerceSelectors(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return null;
@@ -85,7 +86,8 @@ function extractCommerceSelectors(rawUrl) {
     const decodedVal = safeDecode(rawVal);
     if (decodedKey === null || decodedVal === null) return null;
     const lowerKey = decodedKey.toLowerCase();
-    if (lowerKey === 'sku' || lowerKey === 'variant' || lowerKey === 'variant_id') {
+    if (lowerKey === 'sku' || lowerKey === 'variant' || lowerKey === 'variant_id'
+        || lowerKey === 'market' || lowerKey === 'country' || lowerKey === 'currency') {
       if (Object.hasOwn(selectors, lowerKey)) return null;
       const trimmed = decodedVal.trim();
       if (!trimmed) return null;
@@ -93,6 +95,34 @@ function extractCommerceSelectors(rawUrl) {
     }
   }
   return selectors;
+}
+
+/**
+ * Verify that any explicit `market`, `country`, or `currency` query parameters on a destination URL
+ * match the verified serving market and currency. Returns false on any contradiction or malformed query.
+ */
+function destinationMatchesScope(rawUrl, market, currency) {
+  if (!rawUrl) return true;
+  const selectors = extractCommerceSelectors(rawUrl);
+  if (!selectors) return false;
+  const expectedMarket = typeof market === 'string' ? market.trim().toUpperCase() : '';
+  const expectedCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
+  if (selectors.market !== undefined && (!expectedMarket || selectors.market.toUpperCase() !== expectedMarket)) {
+    return false;
+  }
+  if (selectors.country !== undefined && (!expectedMarket || selectors.country.toUpperCase() !== expectedMarket)) {
+    return false;
+  }
+  if (selectors.currency !== undefined && (!expectedCurrency || selectors.currency.toUpperCase() !== expectedCurrency)) {
+    return false;
+  }
+  return true;
+}
+
+function hasOptionSelector(rawUrl) {
+  const selectors = extractCommerceSelectors(rawUrl);
+  if (!selectors) return false;
+  return selectors.sku !== undefined || selectors.variant !== undefined || selectors.variant_id !== undefined;
 }
 
 /**
@@ -208,6 +238,8 @@ module.exports = {
   AGENT_SLUG_RE,
   ALLOWED_COMMERCE_PARAMS,
   extractCommerceSelectors,
+  destinationMatchesScope,
+  hasOptionSelector,
   validateShoplineDestination,
   renderAttributedShoplineUrl,
   preserveShoplineAttributionInRedirect,
