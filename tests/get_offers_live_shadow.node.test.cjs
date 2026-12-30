@@ -231,11 +231,13 @@ for (const value of [undefined, '', 'FULL', 'Full', ' full', 'full ', 'on', '1',
 }
 test('stages: exactly `full` is full', () => { assert.equal(shadowStages({ LIVE_LANE_SHADOW_STAGES: 'full' }), 'full'); });
 
-test('`on` stays refused, with the stages setting full or not', () => {
+test('`on` is serve mode (accepted with the stages setting full or not); unknown words remain refused', () => {
   for (const stages of [undefined, 'full']) {
     liveLane.resetModeWarningsForTest();
     const warned = [];
-    assert.equal(liveLane.readMode({ LIVE_LANE_SERVE: 'on', LIVE_LANE_SHADOW_STAGES: stages }, { warn: (f) => warned.push(f) }), 'off');
+    assert.equal(liveLane.readMode({ LIVE_LANE_SERVE: 'on', LIVE_LANE_SHADOW_STAGES: stages }, { warn: (f) => warned.push(f) }), 'on');
+    assert.equal(warned.length, 0);
+    assert.equal(liveLane.readMode({ LIVE_LANE_SERVE: 'enforce', LIVE_LANE_SHADOW_STAGES: stages }, { warn: (f) => warned.push(f) }), 'off');
     assert.equal(warned.length, 1);
     assert.equal(warned[0].event, 'get_offers_live_lane_mode_refused');
   }
@@ -1392,7 +1394,7 @@ const OFFERS = () => [{ merchant_id: 'm_a', merchant_name: 'Store A', price: 25,
 const CALL = { product_id: SIG, market: 'US' };
 const flush = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r)); };
 
-for (const serve of [undefined, 'off', 'shadow', 'on', 'SHADOW']) {
+for (const serve of [undefined, 'off', 'shadow', 'SHADOW']) {
   for (const stages of [undefined, '', 'full', 'FULL', 'on']) {
     test(`the answer is byte-identical with LIVE_LANE_SERVE=${serve} LIVE_LANE_SHADOW_STAGES=${stages}`, async () => {
       liveLane.resetModeWarningsForTest();

@@ -32991,6 +32991,7 @@ function buildGetOffersLiveLane(log, deps = {}) {
     doorCall: partnerDoorCall,
     evalExpect: currentEvalExpect,
     evalShade: currentEvalShade,
+    invokeContext: getCatalogInvokeContext,
     hasInvokeContext: () => Boolean(getInvokeAuthContext()),
     requestId: () => getInvokeAuthContext()?.gw_request_id || null,
     logger: log,
