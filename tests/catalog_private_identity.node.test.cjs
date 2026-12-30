@@ -225,3 +225,16 @@ test('avoid never hides a detached contact in a string or an array', () => {
     assert.equal(privateRetailArgs('recommend_products', { need: 'serum', constraints: { avoid } }), true);
   }
 });
+
+test('two-word avoid hints stay typed without authorizing extra exclusions or free text', () => {
+  const { projectRetailConstraints } = require('../src/services/retailInputPrivacy');
+  const { readIngredientExclusions } = require('../src/agentSignals/recommendIngredientExclusions');
+  for (const term of ['mineral oil', 'coconut oil', 'peanut oil', 'tree nuts', 'essential oils']) {
+    for (const avoid of [term, [term]]) {
+      assert.deepEqual(projectRetailConstraints({ avoid }), { avoid });
+      assert.equal(readIngredientExclusions({ avoid }).unsupported, true);
+    }
+    assert.equal(projectRetailConstraints({ avoid: [term, 'zed example'] }), null);
+    assert.equal(projectRetailConstraints({ avoid: term + ', collector: zed example' }), null);
+  }
+});
