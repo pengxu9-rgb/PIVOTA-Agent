@@ -31,6 +31,7 @@ const {
 } = require('./ucpBuyerAgentClient');
 const { SHOPLINE_META } = require('./recallShopline');
 const {
+  canonicalDestinationKey,
   destinationMatchesScope,
   extractCommerceSelectors,
   hasOptionSelector,
@@ -244,40 +245,84 @@ function createShoplineLookup({
   });
 }
 
-function selectorMatchesVariant(urlStr, variantId, expectedSku) {
-  if (!urlStr) return true;
+function originPath(urlStr) {
+  if (!urlStr) return null;
+  try {
+    const parsed = new URL(urlStr);
+    return `${parsed.origin.toLowerCase()}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function sameOriginPath(urlA, urlB) {
+  const a = originPath(urlA);
+  const b = originPath(urlB);
+  return Boolean(a && b && a === b);
+}
+
+/**
+ * Evaluate a URL's option selectors against one variant's known identity and the product's
+ * cross-option SKU ownership map.
+ * - `valid: false` means the URL contradicts this variant (mismatched variant/variant_id,
+ *   mismatched expectedSku, or a `sku` owned by another option).
+ * - `provenSelector: true` means the URL positively identifies this option (a matching
+ *   `variant`/`variant_id`, or a `sku` matching this variant's unique `expectedSku`).
+ * - `hasUnprovenSku: true` means the URL carries a `?sku=` selector without a matching
+ *   known `expectedSku` (never treated as positive option proof).
+ */
+function evaluateOptionUrl(urlStr, variantId, expectedSku, skuOwners) {
+  if (!urlStr) return { valid: true, provenSelector: false, hasUnprovenSku: false };
   const selectors = extractCommerceSelectors(urlStr);
-  if (!selectors) return false;
-  if (selectors.sku !== undefined && expectedSku && selectors.sku !== expectedSku) return false;
+  if (!selectors) return { valid: false, provenSelector: false, hasUnprovenSku: false };
+
+  let variantMatched = false;
   for (const key of ['variant', 'variant_id']) {
     const val = selectors[key];
     if (val === undefined) continue;
     const idMatches = val === variantId || variantId.endsWith(`/${val}`);
-    if (!idMatches) return false;
+    if (!idMatches) return { valid: false, provenSelector: false, hasUnprovenSku: false };
+    variantMatched = true;
   }
+
+  let skuMatched = false;
+  let hasUnprovenSku = false;
+  if (selectors.sku !== undefined) {
+    if (expectedSku && selectors.sku !== expectedSku) {
+      return { valid: false, provenSelector: false, hasUnprovenSku: false };
+    }
+    const owners = skuOwners?.get(selectors.sku);
+    if (owners && !owners.has(variantId)) {
+      return { valid: false, provenSelector: false, hasUnprovenSku: false };
+    }
+    if (expectedSku && selectors.sku === expectedSku && (!owners || owners.size <= 1)) {
+      skuMatched = true;
+    } else {
+      hasUnprovenSku = true;
+    }
+  }
+
+  return {
+    valid: true,
+    provenSelector: variantMatched || skuMatched,
+    hasUnprovenSku,
+  };
+}
+
+function isProvenOptionUrl(urlStr, evaluation, parentUrls, urlCounts, pathCounts) {
+  if (!urlStr || !evaluation || !evaluation.valid) return false;
+  const key = canonicalDestinationKey(urlStr);
+  if (!key) return false;
+  if (urlCounts && (urlCounts.get(key) || 0) > 1) return false;
+  if (evaluation.provenSelector) return true;
+  if (evaluation.hasUnprovenSku) return false;
+  // Without a proven query selector, a URL is only an exact option link if it has a unique
+  // variant-specific path distinct from BOTH live and stored parent paths and from other options.
+  if (parentUrls.some((p) => sameOriginPath(urlStr, p))) return false;
+  const pathKey = originPath(urlStr);
+  if (!pathKey) return false;
+  if (pathCounts && (pathCounts.get(pathKey) || 0) > 1) return false;
   return true;
-}
-
-function samePath(urlA, urlB) {
-  if (!urlA || !urlB) return false;
-  try {
-    return new URL(urlA).pathname === new URL(urlB).pathname;
-  } catch {
-    return false;
-  }
-}
-
-function isExactOptionUrl(urlStr, parentUrl, isMultiVariant, repeatedUrlCounts) {
-  if (!urlStr) return false;
-  if (hasOptionSelector(urlStr)) return true;
-  // Without a query selector, a URL is only an exact option link if it has a distinct
-  // variant-specific path (not repeating the generic parent URL or another option's URL).
-  if (isMultiVariant) {
-    if (repeatedUrlCounts && (repeatedUrlCounts.get(urlStr) || 0) > 1) return false;
-    if (parentUrl && samePath(urlStr, parentUrl)) return false;
-    return true;
-  }
-  return Boolean(parentUrl && !samePath(urlStr, parentUrl));
 }
 
 function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
@@ -312,11 +357,9 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
     return { outcome: 'invalid' };
   }
 
-  // First pass: validate every variant's identity, money, availability, and URL scope/selectors,
-  // and count repeated live option URLs to detect generic parent URLs echoed onto every option.
+  // First pass: validate every variant's identity, money, availability, and URL scope.
   const seenVariantIds = new Set();
   const staged = [];
-  const liveUrlCounts = new Map();
   for (const v of liveItem.variants) {
     if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !knownIds.has(v.id) || seenVariantIds.has(v.id)) {
       return { outcome: 'invalid' };
@@ -338,59 +381,105 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
       ? validateShoplineDestination(result.merchant_domain, v.url)
       : null;
     if (v.url !== undefined && v.url !== null && !liveVariantUrl) return { outcome: 'invalid' };
-    if (liveVariantUrl) {
-      if (!destinationMatchesScope(liveVariantUrl, market, currency)) return { outcome: 'invalid' };
-      if (!selectorMatchesVariant(liveVariantUrl, v.id, expectedSku)) return { outcome: 'invalid' };
-      liveUrlCounts.set(liveVariantUrl, (liveUrlCounts.get(liveVariantUrl) || 0) + 1);
+    if (liveVariantUrl && !destinationMatchesScope(liveVariantUrl, market, currency)) {
+      return { outcome: 'invalid' };
     }
     staged.push({ v, stored, expectedSku, major, liveVariantUrl });
   }
 
-  // Validate parent product_url against the returned variants:
-  // - Multi-variant parent links must NOT carry an unrelated SKU/variant selector (or implicit selection).
-  // - Sole-variant parent links must not contradict the sole variant's selector.
-  const parentRef = liveProductUrl || meta.raw_destination_url;
-  if (isMultiVariant) {
-    for (const candidateParent of [liveProductUrl, meta.raw_destination_url]) {
-      if (!candidateParent) continue;
-      if (hasOptionSelector(candidateParent)) {
-        // Check if the selector fails to match any returned variant (e.g. sku=outside) -> reject live item.
-        const matchesAny = staged.some(({ v, expectedSku }) => selectorMatchesVariant(candidateParent, v.id, expectedSku));
-        if (!matchesAny) return { outcome: 'invalid' };
-        // Even if it names one of the variants, a multi-variant parent link must not implicitly select an option.
-        if (candidateParent === liveProductUrl) return { outcome: 'invalid' };
-      }
+  // Map every known SKU across live and stored variants to its owning variant IDs so a SKU
+  // belonging to one option can never be accepted on another option.
+  const skuOwners = new Map();
+  const noteSkuOwner = (sku, id) => {
+    if (!sku || !id) return;
+    let owners = skuOwners.get(sku);
+    if (!owners) {
+      owners = new Set();
+      skuOwners.set(sku, owners);
     }
-  } else {
-    const [sole] = staged;
-    for (const candidateParent of [liveProductUrl, meta.raw_destination_url]) {
-      if (candidateParent && !selectorMatchesVariant(candidateParent, sole.v.id, sole.expectedSku)) {
-        return { outcome: 'invalid' };
-      }
+    owners.add(id);
+  };
+  for (const entry of staged) noteSkuOwner(entry.expectedSku, entry.v.id);
+  for (const sv of (meta.variants || [])) {
+    if (typeof sv?.sku === 'string' && sv.sku.trim()) noteSkuOwner(sv.sku.trim().slice(0, 128), sv.id);
+  }
+
+  // Evaluate live variant URLs against option identity and cross-option SKU ownership,
+  // and count canonical URL keys & paths across BOTH live and stored option sets.
+  const liveUrlCounts = new Map();
+  const livePathCounts = new Map();
+  for (const entry of staged) {
+    entry.evalLive = evaluateOptionUrl(entry.liveVariantUrl, entry.v.id, entry.expectedSku, skuOwners);
+    if (entry.liveVariantUrl) {
+      if (!entry.evalLive.valid) return { outcome: 'invalid' };
+      const key = canonicalDestinationKey(entry.liveVariantUrl);
+      const pathKey = originPath(entry.liveVariantUrl);
+      if (!key || !pathKey) return { outcome: 'invalid' };
+      liveUrlCounts.set(key, (liveUrlCounts.get(key) || 0) + 1);
+      livePathCounts.set(pathKey, (livePathCounts.get(pathKey) || 0) + 1);
     }
   }
 
-  // Second pass: resolve exact option URLs without letting a repeated generic parent URL
-  // overwrite distinct, still-valid matching stored option URLs.
+  const storedUrlCounts = new Map();
+  const storedPathCounts = new Map();
+  for (const sv of (meta.variants || [])) {
+    if (!sv?.url || !destinationMatchesScope(sv.url, market, currency)) continue;
+    const key = canonicalDestinationKey(sv.url);
+    const pathKey = originPath(sv.url);
+    if (!key || !pathKey) continue;
+    storedUrlCounts.set(key, (storedUrlCounts.get(key) || 0) + 1);
+    storedPathCounts.set(pathKey, (storedPathCounts.get(pathKey) || 0) + 1);
+  }
+
+  // Validate parent product_url against the rendered destination:
+  // - Multi-variant: prefer a validated neutral live parent; when Lookup omits product_url,
+  //   require a validated neutral stored parent. Never strip params or invent a URL; suppress
+  //   when no safe neutral parent exists.
+  // - Sole-variant: parent URLs must not contradict the sole variant's selector.
+  const parentUrls = [liveProductUrl, meta.raw_destination_url].filter(Boolean);
+  let resolvedParentUrl = null;
+  if (isMultiVariant) {
+    if (liveProductUrl) {
+      if (hasOptionSelector(liveProductUrl)) return { outcome: 'invalid' };
+      resolvedParentUrl = liveProductUrl;
+    } else {
+      if (!meta.raw_destination_url || hasOptionSelector(meta.raw_destination_url)) {
+        return { outcome: 'invalid' };
+      }
+      resolvedParentUrl = meta.raw_destination_url;
+    }
+  } else {
+    const [sole] = staged;
+    for (const candidateParent of parentUrls) {
+      if (!evaluateOptionUrl(candidateParent, sole.v.id, sole.expectedSku, skuOwners).valid) {
+        return { outcome: 'invalid' };
+      }
+    }
+    resolvedParentUrl = liveProductUrl || meta.raw_destination_url || null;
+  }
+
+  // Second pass: resolve proven option URLs without letting repeated/generic live or stored
+  // URLs overwrite distinct option destinations.
   const validated = [];
-  for (const { v, stored, expectedSku, major, liveVariantUrl } of staged) {
-    const storedVariantUrl = stored?.url
-      && destinationMatchesScope(stored.url, market, currency)
-      && selectorMatchesVariant(stored.url, v.id, expectedSku)
+  for (const { v, stored, expectedSku, major, liveVariantUrl, evalLive } of staged) {
+    const storedCandidate = stored?.url && destinationMatchesScope(stored.url, market, currency)
       ? stored.url
       : null;
+    const evalStored = evaluateOptionUrl(storedCandidate, v.id, expectedSku, skuOwners);
+    const validStoredUrl = storedCandidate && evalStored.valid ? storedCandidate : null;
 
-    const exactLive = liveVariantUrl && isExactOptionUrl(liveVariantUrl, parentRef, isMultiVariant, liveUrlCounts)
+    const exactLive = isProvenOptionUrl(liveVariantUrl, evalLive, parentUrls, liveUrlCounts, livePathCounts)
       ? liveVariantUrl
       : null;
-    const exactStored = storedVariantUrl && isExactOptionUrl(storedVariantUrl, parentRef, isMultiVariant, null)
-      ? storedVariantUrl
+    const exactStored = isProvenOptionUrl(validStoredUrl, evalStored, parentUrls, storedUrlCounts, storedPathCounts)
+      ? validStoredUrl
       : null;
-    // Multi-variant: exact live option -> exact stored option -> omit (never present a generic parent as an option).
-    // Sole-variant: exact live option -> exact stored option -> neutral live/stored/parent URL.
+
+    // Multi-variant: proven matching live option -> proven matching stored option -> omit.
+    // Sole-variant: proven live -> valid live -> proven stored -> live parent -> valid stored -> stored parent.
     const resolvedOptionUrl = isMultiVariant
       ? (exactLive || exactStored || null)
-      : (exactLive || exactStored || liveVariantUrl || storedVariantUrl || liveProductUrl || meta.raw_destination_url || null);
+      : (exactLive || liveVariantUrl || exactStored || liveProductUrl || validStoredUrl || meta.raw_destination_url || null);
 
     validated.push({
       variant_id: v.id,
@@ -405,7 +494,31 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
     });
   }
 
-  return { outcome: 'verified', liveProductUrl, variants: validated };
+  // Third pass (multi-variant): check for any collision across final resolved option URLs
+  // (e.g., mixed live/stored links resolving to the same canonical destination or selectorless path).
+  if (isMultiVariant) {
+    const finalKeyCounts = new Map();
+    const finalSelectorlessPathCounts = new Map();
+    for (const item of validated) {
+      if (!item.product_url) continue;
+      const key = canonicalDestinationKey(item.product_url);
+      if (key) finalKeyCounts.set(key, (finalKeyCounts.get(key) || 0) + 1);
+      if (!hasOptionSelector(item.product_url)) {
+        const pathKey = originPath(item.product_url);
+        if (pathKey) finalSelectorlessPathCounts.set(pathKey, (finalSelectorlessPathCounts.get(pathKey) || 0) + 1);
+      }
+    }
+    for (const item of validated) {
+      if (!item.product_url) continue;
+      const key = canonicalDestinationKey(item.product_url);
+      const pathKey = !hasOptionSelector(item.product_url) ? originPath(item.product_url) : null;
+      if (!key || (finalKeyCounts.get(key) || 0) > 1 || (pathKey && (finalSelectorlessPathCounts.get(pathKey) || 0) > 1)) {
+        delete item.product_url;
+      }
+    }
+  }
+
+  return { outcome: 'verified', liveProductUrl, resolvedParentUrl, variants: validated };
 }
 
 /**
@@ -520,7 +633,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
     }
 
     broker?.noteLiveCheck?.('shopline', true);
-    const { variants, liveProductUrl } = checked;
+    const { variants, resolvedParentUrl } = checked;
 
     if (meta.variant_ids.length === 1 && variants.length === 1) {
       // Sole-variant product: safe to surface the single verified price, stock, and live/stored URL.
@@ -532,7 +645,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
       row.result.availability = sole.availability;
       row.result.buy_status = sole.availability === 'in_stock' ? 'buyable' : 'link_only';
       row.result.reasons = sole.availability === 'in_stock' ? [] : ['out_of_stock'];
-      liveUrls.set(row, sole.product_url || liveProductUrl || meta.raw_destination_url);
+      liveUrls.set(row, sole.product_url || resolvedParentUrl || meta.raw_destination_url);
     } else {
       // Multi-variant product: NEVER choose the first variant on the buyer's behalf.
       row.result.price = null;
@@ -555,7 +668,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
         row.result.price_as_of = null;
       }
       row.result.reasons = [allChecked && !inStock.length ? 'shown_options_out_of_stock' : 'option_not_chosen'];
-      if (liveProductUrl) liveUrls.set(row, liveProductUrl);
+      if (resolvedParentUrl) liveUrls.set(row, resolvedParentUrl);
     }
   }
 

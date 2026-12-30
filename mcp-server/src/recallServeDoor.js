@@ -145,7 +145,7 @@ function linkOf(item, market) {
 }
 
 const { SHOPLINE_SCOPED, SHOPLINE_META } = shoplineSourceMod;
-const { renderAttributedShoplineUrl } = shoplineAttribution;
+const { canonicalDestinationKey, hasOptionSelector, renderAttributedShoplineUrl } = shoplineAttribution;
 const { verifyShoplineCandidates } = shoplineLookupMod;
 
 // A fixed source registry shared by both partner doors. Only these two internal projections
@@ -217,6 +217,11 @@ function renderShoplineRowAttribution(row, liveUrl) {
   if (!meta?.scoped) return true;
   const domain = row.result.merchant_domain;
   const rawUrl = liveUrl || meta.raw_destination_url || row.result.product_url;
+  const isMultiVariant = (meta.variant_ids?.length || 0) > 1
+    || (Array.isArray(row.result.variants) && row.result.variants.length > 1);
+  // Defense-in-depth: a multi-variant row must never render a top-level parent URL that silently
+  // selects an option on the buyer's behalf. Never invent a URL or strip merchant parameters.
+  if (isMultiVariant && hasOptionSelector(rawUrl)) return false;
   const attributed = renderAttributedShoplineUrl(domain, rawUrl, meta.agent_slug);
   if (!attributed) return false;
   row.result.product_url = attributed;
@@ -229,6 +234,19 @@ function renderShoplineRowAttribution(row, liveUrl) {
         mapped.push({ ...v, product_url: vUrl });
       } else {
         mapped.push({ ...v });
+      }
+    }
+    if (isMultiVariant) {
+      const counts = new Map();
+      for (const v of mapped) {
+        if (!v.product_url) continue;
+        const key = canonicalDestinationKey(v.product_url);
+        if (key) counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      for (const v of mapped) {
+        if (!v.product_url) continue;
+        const key = canonicalDestinationKey(v.product_url);
+        if (!key || (counts.get(key) || 0) > 1) delete v.product_url;
       }
     }
     row.result.variants = mapped;

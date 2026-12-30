@@ -1093,3 +1093,234 @@ test("Re-review issue 3: repeated generic parent URLs preserve stored SKU links,
     assert.deepEqual(await storedSource.search({ query: "tee", market: "US" }, { agentId: AGENT_CHANCE }), [], badScopeUrl);
   }
 });
+
+test("Recheck 3: neutral rendered parent, positive option proof, cross-option SKU rejection, dual-parent comparison, and positive controls", async () => {
+  const keyPair = makeKeyPair("chanceai-key-1");
+  const envLookup = makeEnv({ keyPair, lookupEnabled: "on" });
+  const parentUrl = "https://acme.example.com/products/tee0?market=US";
+  const ids = ["v1", "v2"];
+  const runSearch = async ({ rows, dispatch }) => {
+    const surface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+      env: envLookup,
+      extraSources: [createShoplineSource(async () => ({ rows }), envLookup)],
+      shoplineLookup: createShoplineLookup({ env: envLookup, now: () => NOW_MS, dispatch }),
+      invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      now: () => NOW_MS,
+    });
+    return (await surface.callTool("search_catalog", { query: "tee", market: "US" })).results;
+  };
+
+  // 1. Stored parent selects sku=v1 and Lookup omits product_url -> suppress (never silently select v1 or strip params).
+  const selectorStoredRow = dbRow({
+    productUrl: `${parentUrl}&sku=v1`,
+    variantIds: ids,
+    variants: ids.map((id) => ({ id, sku: id, url: `${parentUrl}&sku=${id}` })),
+  });
+  const omittedParentResults = await runSearch({
+    rows: [selectorStoredRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        variants: ids.map((id) => ({
+          id,
+          sku: id,
+          price: { amount: 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(omittedParentResults.length, 0, "ambiguous multi-variant row without a neutral parent must be suppressed");
+
+  // 1b. Positive control: same stored row, but Lookup provides a validated neutral parent -> kept with neutral parent & distinct option links.
+  const neutralLiveParentResults = await runSearch({
+    rows: [selectorStoredRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: `${parentUrl}&utm_source=legacy_feed`,
+        variants: ids.map((id) => ({
+          id,
+          sku: id,
+          price: { amount: 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(neutralLiveParentResults.length, 1);
+  const neutralParentParsed = new URL(neutralLiveParentResults[0].product_url);
+  assert.equal(neutralParentParsed.searchParams.has("sku"), false);
+  assert.equal(neutralParentParsed.searchParams.get("market"), "US");
+  assert.deepEqual(neutralParentParsed.searchParams.getAll("utm_source"), ["chanceai"]);
+  assert.deepEqual(
+    neutralLiveParentResults[0].variants.map((v) => new URL(v.product_url).searchParams.get("sku")),
+    ids,
+  );
+  assert.ok(neutralLiveParentResults[0].variants.every(
+    (v) => new URL(v.product_url).searchParams.getAll("utm_source").join(",") === "chanceai",
+  ));
+
+  // 2. Shared SKU echoed by Lookup when only v1 owns sku=456 -> inconsistent Lookup rejected (v2 never clicks through to sku=456).
+  const oneKnownSkuRow = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: ids.map((id) => ({
+      id,
+      ...(id === "v1" ? { sku: "456" } : {}),
+      url: `${parentUrl}&variant=${id}`,
+    })),
+  });
+  const sharedSkuResults = await runSearch({
+    rows: [oneKnownSkuRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: parentUrl,
+        variants: ids.map((id, i) => ({
+          id,
+          url: `${parentUrl}&sku=456`,
+          price: { amount: i ? 2599 : 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(sharedSkuResults.length, 0, "Lookup attaching v1's SKU to v2 must be rejected");
+
+  // 2b. Unproven SKU echoed across both variants when neither variant has a known SKU (differing only in tracking)
+  //     must fall back to proven stored variant links rather than colliding on sku=999.
+  const noKnownSkuRow = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: ids.map((id) => ({ id, url: `${parentUrl}&variant=${id}` })),
+  });
+  const unprovenSkuResults = await runSearch({
+    rows: [noKnownSkuRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: parentUrl,
+        variants: ids.map((id, i) => ({
+          id,
+          url: `${parentUrl}&sku=999&utm_source=dup${i}`,
+          price: { amount: i ? 2599 : 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(unprovenSkuResults.length, 1);
+  assert.deepEqual(
+    unprovenSkuResults[0].variants.map((v) => new URL(v.product_url).searchParams.get("variant")),
+    ids,
+  );
+  assert.ok(unprovenSkuResults[0].variants.every((v) => !new URL(v.product_url).searchParams.has("sku")));
+
+  // 2c. Positive control: distinct proven live option links (unique SKU for v1, variant selector for v2) are preserved.
+  const distinctLiveResults = await runSearch({
+    rows: [oneKnownSkuRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: parentUrl,
+        variants: [
+          { id: "v1", url: `${parentUrl}&sku=456&utm_source=old1`, price: { amount: 1299, currency: "USD" }, availability: { available: true } },
+          { id: "v2", url: `${parentUrl}&variant=v2&utm_source=old2`, price: { amount: 2599, currency: "USD" }, availability: { available: true } },
+        ],
+      }],
+    }),
+  });
+  assert.equal(distinctLiveResults.length, 1);
+  assert.equal(new URL(distinctLiveResults[0].variants[0].product_url).searchParams.get("sku"), "456");
+  assert.equal(new URL(distinctLiveResults[0].variants[1].product_url).searchParams.get("variant"), "v2");
+  assert.ok(distinctLiveResults[0].variants.every(
+    (v) => new URL(v.product_url).searchParams.getAll("utm_source").join(",") === "chanceai",
+  ));
+
+  // 3. Live neutral parent changes path while both stored option URLs repeat the old neutral parent -> omit option URLs.
+  const repeatedOldParentStoredRow = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: ids.map((id) => ({ id, sku: id, url: parentUrl })),
+  });
+  const changedParentResults = await runSearch({
+    rows: [repeatedOldParentStoredRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: "https://acme.example.com/products/new-tee?market=US",
+        variants: ids.map((id) => ({
+          id,
+          sku: id,
+          price: { amount: 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(changedParentResults.length, 1);
+  assert.equal(changedParentResults[0].product_url, "https://acme.example.com/products/new-tee?market=US&utm_source=chanceai");
+  assert.ok(changedParentResults[0].variants.every((v) => v.product_url === undefined));
+
+  // 3b. Positive control: distinct variant-specific paths (distinct from both live and stored parent paths) are preserved.
+  const distinctPathStoredRow = dbRow({
+    productUrl: parentUrl,
+    variantIds: ids,
+    variants: [
+      { id: "v1", sku: "v1", url: "https://acme.example.com/products/tee0-red?market=US" },
+      { id: "v2", sku: "v2", url: "https://acme.example.com/products/tee0-blue?market=US" },
+    ],
+  });
+  const distinctPathResults = await runSearch({
+    rows: [distinctPathStoredRow],
+    dispatch: async () => ({
+      items: [{
+        status: "ok",
+        merchant_id: "m-shared-1",
+        product_id: "Product/123",
+        market: "US",
+        currency: "USD",
+        product_url: "https://acme.example.com/products/new-tee?market=US",
+        variants: ids.map((id) => ({
+          id,
+          sku: id,
+          price: { amount: 1299, currency: "USD" },
+          availability: { available: true },
+        })),
+      }],
+    }),
+  });
+  assert.equal(distinctPathResults.length, 1);
+  assert.deepEqual(
+    distinctPathResults[0].variants.map((v) => v.product_url),
+    [
+      "https://acme.example.com/products/tee0-red?market=US&utm_source=chanceai",
+      "https://acme.example.com/products/tee0-blue?market=US&utm_source=chanceai",
+    ],
+  );
+});

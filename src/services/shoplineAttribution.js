@@ -126,6 +126,39 @@ function hasOptionSelector(rawUrl) {
 }
 
 /**
+ * Compute a canonical comparison key for a validated SHOPLINE URL independent of tracking
+ * parameters, query parameter order, host casing, and fragments. Used to detect duplicate or
+ * colliding option destinations across live and stored candidates.
+ */
+function canonicalDestinationKey(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return null; }
+  const hashIdx = rawUrl.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const qIdx = beforeHash.indexOf('?');
+  const rawQuery = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+  const entries = [];
+  if (rawQuery) {
+    for (const part of rawQuery.split('&')) {
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+      const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+      const decodedKey = safeDecode(rawKey);
+      const decodedVal = safeDecode(rawVal);
+      if (decodedKey === null || decodedVal === null) return null;
+      const lowerKey = decodedKey.toLowerCase();
+      if (STRIPPED_TRACKING_PARAM_RE.test(lowerKey)) continue;
+      entries.push([lowerKey, decodedVal.trim()]);
+    }
+  }
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const queryStr = entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+  return `${parsed.origin.toLowerCase()}${parsed.pathname}${queryStr ? '?' + queryStr : ''}`;
+}
+
+/**
  * Validate a SHOPLINE merchant destination URL (stored or live) against the merchant's domain.
  * Preserves raw path, allowlisted commerce parameters with their original percent-encoding, and
  * safe `#fragment`. Strips prior `utm_*` and tracking parameters. Rejects open redirects,
@@ -240,6 +273,7 @@ module.exports = {
   extractCommerceSelectors,
   destinationMatchesScope,
   hasOptionSelector,
+  canonicalDestinationKey,
   validateShoplineDestination,
   renderAttributedShoplineUrl,
   preserveShoplineAttributionInRedirect,
