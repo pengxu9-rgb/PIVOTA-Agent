@@ -234,8 +234,11 @@ function unmarkedRecipient(text) {
   // joined the digits to the name or left a space before the unit.
   const spans = text.split(/\p{Script=Han}+/u);
   for (let i = 1; i < spans.length - 1; i++) {
-    const pair = spans[i].match(/\p{Script=Latin}[\p{Script=Latin}\p{M}'’-]*/gu);
-    if (pair && detachedPair(pair)) return true;
+    // Trim boundary digits only. Internal digits belong to the token
+    // (a single model code such as P-55C must not become two names).
+    const words = spans[i].replace(/^[^\p{L}]+|[^\p{L}\p{M}]+$/gu, '')
+      .split(/[^\p{L}\p{M}\p{N}'’-]+/u);
+    if (detachedPair(words)) return true;
   }
   // Preserve punctuation as evidence before flattening query fields.
   const clauses = text.trim().split(/[,、;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
