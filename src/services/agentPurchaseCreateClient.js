@@ -90,6 +90,9 @@ const CREATE_REFUSALS = Object.freeze({
   // The buyer already has a purchase of this item that was paid or may have been (pivota-backend
   // routes/agent_commerce_purchases.py `_refuse_if_in_progress`), raised inside the create's transaction before its insert.
   purchase_in_progress: 409,
+  // Migration 333 self-service go-live: this authenticated production agent is not yet approved for live purchases
+  // (or is paused). Raised after the key lookup (a retry still replays) and before any store read or write.
+  agent_go_live_required: 409,
 });
 
 // The refusals that name a purchase of the caller's own: the one its key opened, or the one already in progress.
@@ -541,7 +544,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const reason = canonicalBackendReasonCode(status, parsed);
     if (status === 401) return { kind: 'rejected' };
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
-    if (status >= 400 && status < 500 && status !== 404 && reason) {
+    if (status >= 400 && status < 500 && status !== 404 && reason
+      && (reason !== 'agent_go_live_required' || status === CREATE_REFUSALS.agent_go_live_required)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'product_selection' });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // The market refusal's data (src/services/marketNotSupported.js), only at its status and only when it reads.
@@ -598,7 +602,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const reason = canonicalBackendReasonCode(status, parsed);
     if (status === 401) return { kind: 'rejected' };
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
-    if (status >= 400 && status < 500 && status !== 404 && reason) {
+    if (status >= 400 && status < 500 && status !== 404 && reason
+      && (reason !== 'agent_go_live_required' || status === CREATE_REFUSALS.agent_go_live_required)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'basket' });
       return { kind: KIND.refused, code: reason, http_status: status };
     }

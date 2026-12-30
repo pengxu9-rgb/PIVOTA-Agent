@@ -2184,3 +2184,55 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
   }
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
 });
+
+test('agent_go_live_required on prepare_purchase and start_purchase directs partners to the developer Go-Live page', async t => {
+  const { state, error } = await fixture(t);
+  const envelope = {
+    status: 'error',
+    error: {
+      code: 'CONFLICT',
+      message: 'agent_go_live_required',
+      details: { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' },
+    },
+    detail: { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' },
+  };
+  for (const body of [{ error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' }, envelope]) {
+    state.prepare = [409, body];
+    const prepErr = await error('prepare_purchase', prepare);
+    assert.equal(prepErr.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(prepErr.retriable, false);
+    assert.deepEqual(prepErr.detail, { reason: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' });
+    assert.match(prepErr.message, /developer\.pivota\.cc\/go-live/);
+    assert.match(prepErr.recovery, /developer\.pivota\.cc\/go-live/);
+
+    state.create = [409, body];
+    const startErr = await error('start_purchase', start);
+    assert.equal(startErr.code, 'OPERATION_NOT_ALLOWED');
+    assert.equal(startErr.retriable, false);
+    assert.deepEqual(startErr.detail, {
+      reason: 'purchase_refused',
+      refusal_code: 'agent_go_live_required',
+      go_live_url: 'https://developer.pivota.cc/go-live',
+    });
+    assert.match(startErr.message, /opened nothing.*developer\.pivota\.cc\/go-live/);
+    assert.match(startErr.recovery, /get_order.*developer\.pivota\.cc\/go-live/);
+  }
+});
+
+test('go-live create response requires status 409, matching envelope and safe fixed URL', async t => {
+  const { state, error } = await fixture(t);
+  const reason = 'agent_go_live_required';
+  const poison = 'https://attacker.invalid/go-live';
+  for (const status of [400, 403, 422, 500, 503]) {
+    state.create = [status, { error: reason, go_live_url: poison }];
+    const out = await error('start_purchase', start);
+    assert.equal(out.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+    assert.ok(!JSON.stringify(out).includes(poison));
+  }
+  state.create = [409, { error: reason, detail: { error: 'different_reason' } }];
+  assert.equal((await error('start_purchase', start)).code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  state.create = [409, { error: reason, go_live_url: poison }];
+  const out = await error('start_purchase', start);
+  assert.equal(out.detail.go_live_url, 'https://developer.pivota.cc/go-live');
+  assert.ok(!JSON.stringify(out).includes(poison));
+});

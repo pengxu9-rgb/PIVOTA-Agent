@@ -1047,3 +1047,22 @@ test('every recorded daily-limit wire file is read by a test here', () => {
   const files = fs.readdirSync(path.join(__dirname, 'fixtures', DAILY_LIMIT_WIRE)).filter((f) => f.endsWith('.json')).sort();
   assert.deepEqual(files, ['create_429_agent_daily_limit_reached.json']);
 });
+
+test('agent_go_live_required on start_purchase is a definite refusal naming the developer Go-Live page', async () => {
+  const backend = fakeBackend();
+  const body = houseError('agent_go_live_required', 409);
+  body.detail.go_live_url = 'https://developer.pivota.cc/go-live';
+  body.error.details.go_live_url = 'https://developer.pivota.cc/go-live';
+  backend.state.post = { status: 409, body };
+  const ctx = await build({ backend });
+  const { err } = await withEnv(ON, () => call(ctx, args()));
+  assert.equal(err.code, 'OPERATION_NOT_ALLOWED');
+  assert.equal(err.retriable, false);
+  assert.deepEqual(err.detail, {
+    reason: 'purchase_refused',
+    refusal_code: 'agent_go_live_required',
+    go_live_url: 'https://developer.pivota.cc/go-live',
+  });
+  assert.match(err.message, /developer\.pivota\.cc\/go-live/);
+  assert.match(err.recovery, /get_order.*developer\.pivota\.cc\/go-live/);
+});
