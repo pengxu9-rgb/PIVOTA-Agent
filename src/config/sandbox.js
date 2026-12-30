@@ -461,12 +461,15 @@ const LIVE_READ_FLAGS = Object.freeze([
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK' },
   { name: 'SHOPIFY_HOSTED_TRIAL_SCOPE_JSON' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK' },
+  { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_QUERY_GUIDE' },
+  { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ANSWER_RANK' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_AGENT_IDS' },
   { name: 'SHOPIFY_GLOBAL_CATALOG_HOSTED_SG_MALAY_AGENT_ID' },
   // The same results when our own search ran out of time.
   { name: 'SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH' },
+  { name: 'NAME_SEARCH_SHOPIFY_RECOVERY_AGENT_IDS' },
   // Lean search for listed agents and the optional handoff of the existing live search budget.
   { name: 'RECALL_SERVE_AGENT_IDS' },
   { name: 'MCP_FEDERATED_DISCOVERY_AGENT_IDS' },

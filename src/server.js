@@ -35562,6 +35562,7 @@ async function getCommerceRemoteMcpAdapter() {
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       });
       const withNameSearch = partnerNameSearchSurface(federated, {
+        nameRecovery: { ...globalCatalogServeOptions('mcp'), queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget },
         invokeContext: getInvokeAuthContext,
         isSynthetic: isSyntheticCall,
         log: logger,
@@ -36036,7 +36037,17 @@ function commerceMcpHeartbeatOptions(ctx) {
   return mcpHeartbeatOptionsFromEnv(['COMMERCE_MCP', 'PUBLIC_READ_MCP'], ctx);
 }
 
+function privateRetailResponse(req, res) {
+  // Mark before auth, heartbeat and any early response. The adapter separately
+  // enforces the same decision before search wrappers and shared cache reads.
+  const params = req.body?.params;
+  if (privateRetailPolicy(params?.name, params?.arguments)) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+}
+
 async function handlePublicReadMcp(req, res) {
+  privateRetailResponse(req, res);
   const toolCallRecorder = logMcpToolCallOnFinish(req, res, 'public_mcp');
   if (!isPublicReadMcpEnabled()) {
     return res.status(404).json({ error: 'not_found' });
@@ -36159,6 +36170,7 @@ async function getHostCommerceTransport() {
 
 function registerHostCommerceRoute() {
   app.all(hostCommerce.path, async (req, res) => {
+    if (req.body?.params?.name === 'search_products') res.set('Cache-Control', 'private, no-store');
     if (!hostCommerce.enabled() || !isAgentCheckoutStrictEnabled() || !commerceMcpOAuth.mcpOAuthEnabled() || isPublicReadMcpHostRequest(req)) {
       return res.sendStatus(404);
     }
@@ -36184,6 +36196,7 @@ function registerHostCommerceRoute() {
   });
 }
 
+const { privateRetailResponse: privateRetailPolicy } = require('./services/retailInputPrivacy');
 const sandboxPortalCors = require('./config/sandboxPortalCors');
 const urlPilotTransport = require('./services/urlPilotTransport');
 const { observePilotResponse } = require('./observability/urlPilotLifecycle');
@@ -36256,6 +36269,7 @@ function registerCommerceRemoteMcpRoute() {
  * nothing here can accidentally re-open a door its own route decided to keep shut.
  */
 async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapter, resolveBlockedOperation, failureLabel, door, oauthResourcePath, getSdkTransport }) {
+    privateRetailResponse(req, res);
     // One id for this call on every hop (the outcome line, the loopback, the backend assertion).
     req.mcpGatewayRequestId = randomUUID();
     // FIRST: the recall test's header comes off the request (every copy), honoured or not, so nothing below sees it.

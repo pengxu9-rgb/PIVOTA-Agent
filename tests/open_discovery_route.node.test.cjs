@@ -189,6 +189,21 @@ test('no implicit identity, source or market override, no RPC batch or write-sha
   assert.equal(fixture.calls.length, 0);
 });
 
+test('public and signed search refuse mixed or private data before shared admission', async () => {
+  const { app, fixture } = setup();
+  const jwt = await token();
+  for (const route of [PUBLIC, RESOURCE]) {
+    for (const fields of [{ query: 'soap Alex Smith' }, { query: 'case UA1234' }, { query: 'mask PNR: A34HX2' },
+      { query: 'soap buyer@example.com' }, { passenger_count: 2 }, { itinerary: { pickup: 'JFK_T4' } }]) {
+      const r = await at(app, route, call('search_catalog', { query: 'shampoo', ...fields }), route === PUBLIC ? null : jwt);
+      assert.equal(r.headers['cache-control'], 'private, no-store');
+      assert.equal(r.body.error?.code, -32602);
+    }
+  }
+  assert.equal(fixture.calls.length + fixture.requests.length, 0);
+  assert.doesNotMatch(JSON.stringify(fixture.logs), /Alex|UA1234|A34HX2|buyer@|JFK/);
+});
+
 test('overload and timeout do not manufacture misses or leak details', async () => {
   const { app, fixture } = setup();
   fixture.refusal = { ok: false, reason: 'caller_rate', status: 429, retryAfterSec: 60 };

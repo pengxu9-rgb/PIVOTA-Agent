@@ -4,6 +4,7 @@ const { recordAuroraRecoAnswerPath } = require('../auroraBff/visionMetrics');
 const { recommendationIdentityConflict } = require('../shared/recoProductIdentity');
 const { readIngredientExclusions, assessIngredientExclusions } = require('./recommendIngredientExclusions');
 const { recommendIngredientExclusionEnabled } = require('./recommendIngredientExclusionFlag');
+const { privateRetailArgs, projectRetailConstraints } = require('../services/retailInputPrivacy');
 const { ASSUMED_MARKET } = require('../services/requestMarket');
 const { currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 // Recommendation price tiers (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off: nothing changes).
@@ -832,7 +833,13 @@ function makeRecommendProducts(deps = {}) {
   if (typeof generate !== 'function') throw new Error('makeRecommendProducts requires generate');
 
   return async function recommendProducts(params = {}, ctx = {}) {
-    const p = (params && params.payload) || params || {};
+    const raw = (params && params.payload) || params || {};
+    if (privateRetailArgs('recommend_products', raw)) {
+      return { subject: { kind: 'need', text: null }, signals: [], metadata: { reason: 'private_input' } };
+    }
+    // Rebuild the decision-service input even when called outside MCP.
+    const p = { need: raw.need, language: raw.language, limit: raw.limit,
+      constraints: projectRetailConstraints(raw.constraints) };
     const need = str(p.need).slice(0, MAX_NEED_CHARS);
     // `text`, NOT `id`: resultSanitizer exempts id-shaped keys from PAN redaction on the premise that
     // their values are Pivota's own identifiers. This is buyer-authored prose, so it must sit under a

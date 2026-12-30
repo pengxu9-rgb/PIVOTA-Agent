@@ -32,6 +32,12 @@ const FLAG_STATES = [
 
 // Never a budget, in either flag state.
 const STRENGTHS = [
+  '24寸行李箱',
+  '28英寸行李箱',
+  '２０寸登机行李箱',
+  '行李箱 28 吋',
+  '24英吋行李箱',
+  '24-28寸行李箱',
   '1.0% retinol serum',
   '2.0% salicylic acid',
   '10.0% niacinamide',
@@ -153,6 +159,11 @@ const FLAG_ON_STRENGTHS = [
 
 // Real budgets sitting next to a strength or size.
 const BUDGETS_NEXT_TO_STRENGTH = [
+  ['24寸行李箱 300元以内', max('CNY', 300)],
+  ['24-28寸行李箱 $150', max('USD', 150)],
+  ['行李箱 24寸 under $200', max('USD', 200)],
+  ['行李箱 24英寸 200-300元', { currency: 'CNY', min: 200, max: 300 }],
+  ['行李箱 ¥24寸', max('CNY', 24)],
   ['under $30 1% retinol serum', max('USD', 30)],
   ['1% retinol serum under $20', max('USD', 20)],
   ['1.0% retinol serum under $20', max('USD', 20)],

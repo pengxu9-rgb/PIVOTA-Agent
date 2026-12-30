@@ -6,6 +6,7 @@
 // The catalog and its token endpoint are a fake globalThis.fetch; nothing reaches Shopify, a store or a backend.
 
 const test = require('node:test');
+const { EventEmitter, once } = require('node:events');
 const assert = require('node:assert/strict');
 const { createPriceLogDoors, QUERY, AGENT_META, maskIds, rpc } = require('./_support/priceLogDoors.cjs');
 const { requestTo } = require('./_support/loopbackServer.cjs');
@@ -28,6 +29,7 @@ const doors = createPriceLogDoors({
 });
 
 const catalogCalls = [];
+const catalogEvents = new EventEmitter();
 let realFetch;
 
 const variant = (n, host) => ({
@@ -53,6 +55,7 @@ test.before(async () => {
     if (u === TOKEN_ENDPOINT) return new Response(JSON.stringify({ access_token: token }), { status: 200 });
     if (u === CATALOG_ENDPOINT) {
       catalogCalls.push(JSON.parse(init.body));
+      catalogEvents.emit('request');
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: {
         ucp: { status: 'success' }, products: CATALOG_PRODUCTS,
       } } }), { status: 200 });
@@ -77,13 +80,20 @@ function backendAnswers(status, body) {
   nock('http://backend.price-log.test').persist().post(/.*/).reply(status, body).get(/.*/).reply(status, body);
 }
 
-async function send(request, { beside, ranked, listed = LISTED } = {}) {
+async function send(request, { beside, ranked, listed = LISTED, expectBackgroundCall = false } = {}) {
   const env = { SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS: listed, INVOKE_AUTH_BYPASS_IN_TEST: '0',
     ...(beside ? { SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH: '1' } : {}), ...(ranked ? { RECALL_SERVE_AGENT_IDS: LISTED } : {}) };
   Object.assign(process.env, env);
   catalogCalls.length = 0;
   try {
     const out = await doors.send(request, { flag: false });
+    // With the switch off, the error can arrive before the first lazy
+    // catalog import and token exchange finish. Wait for the mock request
+    // itself before checking its count. Never wait on a refusal or an
+    // assertion that the response already contained catalog items.
+    if (expectBackgroundCall && !catalogCalls.length) {
+      await once(catalogEvents, 'request', { signal: AbortSignal.timeout(2000) });
+    }
     for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
     const { result } = JSON.parse(out.text);
     return { ...out, result, value: JSON.parse(result.content[0].text), catalog: catalogCalls.length,
@@ -100,7 +110,7 @@ test('the backend read was cut off: off, both doors send the error; on, the prod
   backendAnswers(200, CUT_OFF);
   for (const [door, request] of [['mcp', mcp()], ['ucp', ucp()]]) {
     for (const ranked of [false, true]) {
-      const off = await send(request, { ranked });
+      const off = await send(request, { ranked, expectBackgroundCall: true });
       assert.equal(off.result.isError, true, door);
       assert.deepEqual(off.value, { error: { code: 'CATALOG_SEARCH_TIMEOUT', message: 'The catalog search timed out. Please try again shortly.', retriable: true } });
       assert.equal(off.catalog, 1, 'Shopify was asked, and its answer thrown away');

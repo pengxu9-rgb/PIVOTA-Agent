@@ -188,4 +188,70 @@ test('Discovery ranking is private to one signed shopper and preserves the query
     process.env.MCP_CATALOG_TESTERS_JSON = grant();
   }
   assert.deepEqual(moved, [], 'The original ranking approval should not transfer to another grant');
+
+  // The schema and answer experiments must stay independent and bound to
+  // the signed tester. A tools/list lookup cannot trigger a provider call.
+  const guide = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_QUERY_GUIDE';
+  const answer = 'SHOPIFY_GLOBAL_CATALOG_HOSTED_ANSWER_RANK';
+  const wording = async headers => {
+    const before = requests.length;
+    const response = await post(headers, { method: 'tools/list' });
+    const tool = response.body.result.tools.find(t => t.name === 'search_catalog');
+    assert.equal(requests.length, before);
+    assert.doesNotMatch(JSON.stringify(tool), privateData);
+    assert.ok(!JSON.stringify(tool).includes(scopeDigest));
+    return tool.inputSchema.properties.query.description || '';
+  };
+  for (const flag of [guide, answer]) {
+    assert.ok(require('../src/config/sandbox').LIVE_READ_FLAGS.some(e => e.name === flag));
+  }
+  const languages = ['KOREAN', 'CHINESE', 'JAPANESE'].map(l => 'SHOPIFY_GLOBAL_CATALOG_HOSTED_' + l);
+  for (const flag of languages) process.env[flag] = '1';
+  const originalWording = await wording(mine);
+  const trial = /For known US delivery, set market=US\..*mixed-script/;
+  assert.doesNotMatch(originalWording, trial);
+  process.env[guide] = '1';
+  const revised = await wording(mine);
+  assert.match(revised, trial);
+  assert.ok(revised.length <= 1024);
+  assert.doesNotMatch(await wording(other), trial);
+  assert.doesNotMatch(await wording(direct), trial);
+  for (const flag of [...languages, rank, 'SHOPIFY_HOSTED_TRIAL_SCOPE_JSON']) {
+    const prev = process.env[flag];
+    delete process.env[flag];
+    assert.doesNotMatch(await wording(mine), trial);
+    process.env[flag] = prev;
+  }
+  process.env.MCP_CATALOG_TESTERS_JSON = grant(now + 4200);
+  assert.doesNotMatch(await wording(mine), trial);
+  process.env.MCP_CATALOG_TESTERS_JSON = grant();
+  delete process.env[guide];
+  assert.equal(await wording(mine), originalWording);
+
+  const input = '무향 핸드크림';
+  const compareRows = /Review these rows/;
+  catalog = ['Lavender hand cream', 'Fragrance-free hand cream'].map((title, i) =>
+    ({ ...row(i + 1, title, 'Default Title'), variant_count: 1 }));
+  const noHint = await search(mine, input);
+  assert.doesNotMatch(noHint.shopify_catalog_note || '', compareRows);
+  process.env[answer] = '1';
+  assert.equal(await wording(mine), originalWording);
+  const compared = await search(mine, input);
+  assert.match(compared.shopify_catalog_note, compareRows);
+  assert.deepEqual(listings(compared), listings(noHint));
+  assert.deepEqual(compared.products, noHint.products);
+  for (const headers of [other, direct]) {
+    const out = await search(headers, input, { count: 0 });
+    assert.doesNotMatch(out.shopify_catalog_note || '', compareRows);
+  }
+  const withdrawn = await search(mine, input, { withdraw() { delete process.env[answer]; } });
+  assert.equal(withdrawn.shopify_catalog_note, noHint.shopify_catalog_note);
+  const lateTrial = await search(mine, input, { withdraw() { process.env[answer] = '1'; } });
+  assert.equal(lateTrial.shopify_catalog_note, noHint.shopify_catalog_note);
+  const replaced = await search(mine, input, { withdraw() {
+    process.env.MCP_CATALOG_TESTERS_JSON = grant(now + 4200);
+    process.env.SHOPIFY_HOSTED_TRIAL_SCOPE_JSON = scopeFor(grant(now + 4200));
+  } });
+  assert.doesNotMatch(replaced.shopify_catalog_note || '', compareRows);
+
 });

@@ -24,6 +24,7 @@ const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = requir
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
+const { observeNameReads } = require('./nameSearchReadProof');
 const { servedMarkets } = require('./servedMarkets');
 const { extractExcludedStrictIngredientIds, excludeProductsNamingIngredients } = require('../findProductsMulti/strictIngredientQuery');
 const { PRICE_READ_AT, oldPriceMode, withholdOldPrices } = require('./searchOldPrice');
@@ -1678,6 +1679,18 @@ function emptyResult({ reason, emptyReason, market, marketAssumed, page, started
   };
 }
 
+// Private, one-request evidence. Never derive permission to contact another
+// source from a public error envelope, including a replay of a real one.
+const readFailures = new WeakMap();
+
+function takeNameReadFailure(ticket, input, answer) {
+  const proof = readFailures.get(ticket);
+  readFailures.delete(ticket);
+  if (!proof || proof.input !== input || proof.answer !== answer ||
+      proof.snapshot !== JSON.stringify([input, answer])) return null;
+  return proof.parsed;
+}
+
 function isTimeoutErr(err) {
   const code = String(err?.code || '').toUpperCase();
   return code === 'DB_BUDGET_QUERY_TIMEOUT' || code === 'DB_BUDGET_ACQUIRE_TIMEOUT' || code === '57014';
@@ -1690,7 +1703,11 @@ function isTimeoutErr(err) {
  */
 async function searchCatalogByName(input = {}, deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
-  const queryFn = typeof deps.queryWithBudget === 'function' ? deps.queryWithBudget : defaultQueryWithBudget;
+  const execute = typeof deps.queryWithBudget === 'function' ? deps.queryWithBudget : defaultQueryWithBudget;
+  const ticket = deps.nameReadTicket;
+  const observed = ticket ? observeNameReads(execute) : null;
+  const queryFn = observed ? observed.query : execute;
+  let plainTitleMisses = 0;
   const env = deps.env || process.env;
   const livePriceOn = isLivePriceEnabled(env);
   const priceFreshnessMode = oldPriceMode(env);
@@ -1873,6 +1890,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
     const match = computeNameMatch(row, parsed);
     if (!match) {
+      // Count only candidates that reached the title check. A row
+      // removed earlier by offer or variant guards is a binding veto.
+      if (observed) plainTitleMisses += 1;
       excludedCount += 1;
       continue;
     }
@@ -1961,7 +1981,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
   if (deduped.length === 0) {
     const isDegraded = Boolean(degradedReason);
-    return emptyResult({
+    const answer = emptyResult({
       reason: isDegraded ? degradedReason : 'no_match',
       emptyReason: isDegraded ? 'upstream_degraded' : 'no_match',
       market: resolvedMarket,
@@ -1972,6 +1992,21 @@ async function searchCatalogByName(input = {}, deps = {}) {
       degraded: isDegraded,
       extraMeta: metaCounts,
     });
+    if (observed && isDegraded &&
+        !marketAssumed && page === 1 && !merchantId && priceMin == null && priceMax == null && !inStockOnly &&
+        !scrubbed.redactions && scrubbed.text === rawQuery && !parsed.excludedPhrases.length &&
+        !parsed.excludedIngredientIds.length && plainTitleMisses === rawRows.length &&
+        observed.permitsRecovery(rawRows.length, resolvedMarket, servingCurrency, env, now()) &&
+        rawRows.every(row => {
+          // A withheld accessory with the right head is not a plain title miss.
+          const title = foldNameText(row.title);
+          return title && !matchesProductHead(title, parsed) && !availabilityTierOf(row) &&
+            (typeof row.availability === 'string' && /^(?:in[_ -]?stock|available|true)$/i.test(row.availability.trim())
+              || (row.availability == null && Number(row.inventory_quantity) > 0));
+        })) {
+      readFailures.set(ticket, { input, answer, parsed, snapshot: JSON.stringify([input, answer]) });
+    }
+    return answer;
   }
 
   const offset = (page - 1) * pageSize;
@@ -2243,6 +2278,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
 module.exports = {
   searchCatalogByName,
+  takeNameReadFailure,
   parseNameSearchQuery,
   computeNameMatch,
   isConnectedStoreRow,
