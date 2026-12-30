@@ -1502,10 +1502,20 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   // the generated SQL is byte-identical to the pre-recall-doc output (no stray
   // blank line where the arm would sit).
   const recallDocArm = recallDocWhere ? `\n        ${recallDocWhere}` : '';
+  // Keep the seller match inside the product predicate. A cross-table OR
+  // postpones text filtering until after the payload availability checks.
+  // A wildcard-only pattern can also match a missing merchant's empty name.
+  // Preserve category browse's existing join and candidate-prefilter gates.
+  const sellerTextArm = !categoryBind && /[^%]/.test(lowered)
+    ? `p.merchant_id IN (
+          SELECT seller.merchant_id FROM catalog_merchants seller
+          WHERE LOWER(COALESCE(seller.merchant_name, '')) LIKE $2
+        )`
+    : "LOWER(COALESCE(m.merchant_name, '')) LIKE $2";
   const plainTextWhereClause = `
         LOWER(COALESCE(p.title, '')) LIKE $2
         OR LOWER(COALESCE(p.brand, '')) LIKE $2
-        OR LOWER(COALESCE(m.merchant_name, '')) LIKE $2
+        OR ${sellerTextArm}
         ${skuTextWhere}
         OR LOWER(COALESCE(p.source_product_id, '')) LIKE $2
         ${verticalWhere}

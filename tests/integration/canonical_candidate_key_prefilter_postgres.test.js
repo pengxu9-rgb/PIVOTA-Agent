@@ -198,6 +198,16 @@ suite('candidate-key prefilter returns exactly the unwrapped rows (PostgreSQL)',
     }
   }
 
+  test('plain text finds an active seller by name alone and excludes inactive sellers', async () => {
+    Object.assign(process.env, CONFIGS[3].env, { SEARCH_NAME_EVIDENCE_ADMISSION: 'off' });
+    for (const flag of ['off', 'on']) {
+      process.env.CANONICAL_CATALOG_CANDIDATE_KEY_PREFILTER = flag;
+      const keys = async (text) => (await run(args(text, null))).map((r) => r.product_key);
+      expect(await keys('eMpOrIuM')).toEqual(['merchant_only']);
+      expect(await keys('Closed Shop')).toEqual([]);
+    }
+  });
+
   test('the fixture exercises the edges it claims to (prod config, no contract)', async () => {
     Object.assign(process.env, CONFIGS[0].env, { SEARCH_NAME_EVIDENCE_ADMISSION: 'off', CANONICAL_CATALOG_CANDIDATE_KEY_PREFILTER: 'on' });
     const keys = async (q, prefix) => (await run(args(q, prefix))).map((r) => r.product_key);

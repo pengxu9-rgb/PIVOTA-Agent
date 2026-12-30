@@ -29,7 +29,31 @@ function makeMockQuery(rows = []) {
   return fn;
 }
 
+function expectSellerFilter(sql) {
+  expect(sql).toMatch(/p\.merchant_id IN \(\s+SELECT seller\.merchant_id FROM catalog_merchants seller\s+WHERE LOWER\(COALESCE\(seller\.merchant_name, ''\)\) LIKE \$2\s+\)/);
+  expect(sql).not.toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+}
+
 describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
+  test.each(['%', '%%'])('keeps empty-name matches for a percent-only pattern %s', async (text) => {
+    const query = makeMockQuery([]);
+    await fetchCanonicalChainRows({ query: text, deps: { query } });
+    const { sql, params } = query.calls[0];
+    expect(sql).toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expect(sql).not.toContain('FROM catalog_merchants seller');
+    expect(params[1]).toBe(`%${text}%`);
+  });
+
+  test.each(['RoSe', 'Ro%e', '_', "O'Brien"])('binds seller search %s and keeps the rank join', async (text) => {
+    const query = makeMockQuery([]);
+    await fetchCanonicalChainRows({ query: text, deps: { query } });
+    const { sql, params } = query.calls[0];
+    expectSellerFilter(sql);
+    expect(params[1]).toBe(`%${text.toLowerCase()}%`);
+    expect(sql).toContain('LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id');
+    expect(sql).toMatch(/LOWER\(COALESCE\(m\.merchant_name, ''\)\)\s+=\s+\$1\s+THEN\s+90/);
+  });
+
   test('explicit stock scope requires affirmative offer evidence', async () => {
     const query = makeMockQuery([]);
     await fetchCanonicalChainRows({
@@ -473,9 +497,9 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
       deps: { query },
     });
     const { sql } = query.calls[0];
-    // byte-identical buyable form: cross-table + source_product_id arms retained,
+    // The buyable form retains seller and source_product_id matches,
     // token clause is the plain arithmetic threshold (no any-token superset guard)
-    expect(sql).toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expectSellerFilter(sql);
     expect(sql).toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
     expect(sql).toMatch(/OR \(\([^]*?\) >= 2\)/);
     expect(sql).not.toMatch(/AND \(\([^]*?\) >= 2\)\)/); // no sargable AND-recheck wrapper
@@ -492,6 +516,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
     const { sql, params } = query.calls[0];
     // the two non-sargable OR-arms are gone from the text WHERE
     expect(sql).not.toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expect(sql).not.toContain('FROM catalog_merchants seller');
     expect(sql).not.toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
     // token clause is now (any-token superset) AND (exact overlap >= minTokens)
     expect(sql).toMatch(/AND \(\([^]*?\) >= 2\)\)/);
@@ -529,6 +554,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
       expect(sql).toMatch(/ips\.serving_eligible = TRUE/);
       // non-sargable OR-arms gone from the text WHERE
       expect(sql).not.toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+      expect(sql).not.toContain('FROM catalog_merchants seller');
       expect(sql).not.toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
       // the sku/vertical OR-EXISTS recall arms (sw/sv) are excluded too — one
       // OR-EXISTS disjunct pushes the whole disjunction off the bitmap path
@@ -570,7 +596,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
     });
     const { sql } = query.calls[0];
     // full plain clause intact, including the sku/vertical recall arms
-    expect(sql).toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expectSellerFilter(sql);
     expect(sql).toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
     expect(sql).toMatch(/FROM catalog_skus sw/);
     expect(sql).toMatch(/FROM catalog_skus sv/);
@@ -593,6 +619,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
     });
     const { sql } = query.calls[0];
     expect(sql).not.toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expect(sql).not.toContain('FROM catalog_merchants seller');
     expect(sql).toMatch(/AND \(\([^]*?\) >= 2\)\)/);
     expect(sql).toMatch(/ips\.index_eligible = TRUE/);
   });
@@ -605,7 +632,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
       deps: { query },
     });
     const { sql } = query.calls[0];
-    expect(sql).toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expectSellerFilter(sql);
     expect(sql).toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
     expect(sql).toMatch(/ips\.serving_eligible = TRUE/);
   });
@@ -619,7 +646,7 @@ describe('canonicalCatalogSearch.fetchCanonicalChainRows', () => {
     });
     const { sql } = query.calls[0];
     // without tokenMatch the sargable rewrite must NOT engage — full clause intact
-    expect(sql).toMatch(/OR LOWER\(COALESCE\(m\.merchant_name, ''\)\) LIKE \$2/);
+    expectSellerFilter(sql);
     expect(sql).toMatch(/OR LOWER\(COALESCE\(p\.source_product_id, ''\)\) LIKE \$2/);
     expect(sql).toMatch(/ips\.index_eligible = TRUE/);
   });
@@ -2272,7 +2299,7 @@ describe('canonicalCatalogSearch union text arm is the narrow, sargable-shaped o
     const where = whereOf(sql);
     expect(where).toMatch(/OR EXISTS/);
     expect(where).toMatch(/catalog_skus/);
-    expect(where).toMatch(/m\.merchant_name/);
+    expectSellerFilter(where);
     expect(where).toMatch(/p\.source_product_id/);
   });
 
