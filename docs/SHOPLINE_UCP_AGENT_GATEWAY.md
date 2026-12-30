@@ -90,7 +90,8 @@ RECALL_SHOPLINE_LOOKUP_ENDPOINT=""
 
 ### 3. Scoped Live Lookup (`src/services/shoplineLiveLookup.js`, `mcp-server/src/recallLive.js`, `mcp-server/src/recallSellerProof.js`)
 - Generic storefront checks in `recallLive.js` explicitly skip Agent-scoped SHOPLINE items (`SHOPLINE_META.scoped === true`) so generic storefront scraping can never bypass scoped SHOPLINE Lookup.
-- Reuses `loadSigningPrivateKey`, `signUcpRequest` (RFC 9421 ES256), and `createPublicNetworkFetch` (HTTPS only, public DNS only, `redirect: 'error'`, response byte cap) from `src/services/ucpBuyerAgentClient.js`. Note: live Lookup currently reads the process signing private key; for dedicated per-Agent private keys, isolate in a dedicated runtime or extend signer lookup per registration before activation.
+- Uses `loadSigningPrivateKey`, `signUcpRequest` (RFC 9421 ES256) and `createMerchantDoorFetch` from `src/services/ucpBuyerAgentClient.js`. With the merchant relay off, Lookup uses pinned public HTTPS. When enabled, the relay carries the signed POST and its remaining time budget. A missing or invalid relay configuration blocks the request without a direct retry. Neither route follows redirects.
+- Lookup reads the process signing private key. For dedicated per-Agent private keys, isolate the runtime or extend signer lookup per registration before activation.
 - Verifies the loaded private key matches the Agent's registered public JWK before signing, and sends the exact Agent Profile in `UCP-Agent`.
 - **Mock Contract Assumptions (Unconfirmed with SHOPLINE)**:
   - Method: `POST`

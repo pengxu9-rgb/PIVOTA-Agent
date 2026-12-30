@@ -9,8 +9,8 @@
 // contract is confirmed, only injectable offline fixtures (`dispatch`) execute in tests.
 //
 // Security invariants:
-// - Uses the exact same Agent Profile and RFC 9421 ES256 signer + pinned public-network HTTPS
-//   transport from `src/services/ucpBuyerAgentClient.js`.
+// - Uses the same Agent Profile, RFC 9421 ES256 signer and relay-aware merchant transport
+//   as the UCP buyer client.
 // - Verifies the loaded private signing key matches the Agent's published public JWK before signing.
 // - Never calls a feed endpoint on search and never falls back to feed prices or stock.
 // - Denials or withdrawals suppress the candidate completely.
@@ -25,7 +25,7 @@ const { buildAgentFeedProfile } = require('./ucpFeedProfile');
 const {
   loadSigningPrivateKey,
   signUcpRequest,
-  createPublicNetworkFetch,
+  createMerchantDoorFetch,
   forbiddenHostName,
   forbiddenLiteralHost,
 } = require('./ucpBuyerAgentClient');
@@ -101,7 +101,7 @@ function allowedLookupHosts(env) {
 
 /**
  * Create an injectable SHOPLINE Lookup client.
- * Uses the existing RFC 9421 ES256 signer and pinned public HTTPS fetch from ucpBuyerAgentClient.js.
+ * Signed catalog reads follow the merchant relay switch, with pinned HTTPS when the relay is off.
  * Live network dispatch remains disabled unless RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED=on.
  */
 function createShoplineLookup({
@@ -111,7 +111,7 @@ function createShoplineLookup({
   dispatch = null,
   now = Date.now,
 } = {}) {
-  const pinnedFetch = fetchImpl || createPublicNetworkFetch(lookup);
+  const merchantFetch = fetchImpl || createMerchantDoorFetch(lookup);
 
   function enabled() {
     return env?.RECALL_SHOPLINE_LOOKUP_ENABLED === 'on';
@@ -212,12 +212,13 @@ function createShoplineLookup({
         throw err;
       }
       const response = await Promise.race([
-        pinnedFetch(endpoint, {
+        merchantFetch(endpoint, {
           method: MOCK_CONTRACT_ASSUMPTIONS.method,
           headers,
           body: bodyString,
           redirect: 'error',
           signal: controller.signal,
+          timeoutMs: ms,
         }),
         timeoutPromise,
       ]);
