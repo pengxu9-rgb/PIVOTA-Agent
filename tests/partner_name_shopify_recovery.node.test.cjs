@@ -515,6 +515,17 @@ test('fullwidth measurement digits recover only the same size, without changing 
   veto(await run({ input, reserve: ({ args }) => { args.query = '２４寸行李箱'; } }));
 });
 
+test('changing a size separator must never expose a recipient to primary or recovery', async () => {
+  for (const sep of [',', '、', ' / ', '／', '·', '：', '. ', ' ', '\n', '-', '']) {
+    for (const name of ['tavi relmont', 'Tavi Relmont']) {
+      const query = ['行李箱', name, '24寸'].join(sep);
+      const result = await run({ input: { query } });
+      veto(result);
+      assert.equal(result.calls.db + result.calls.quota + result.calls.policy, 0);
+    }
+  }
+});
+
 test('measurement width cannot authorize other transformations, private or scoped recovery', async () => {
   for (const query of ['２０寸行李箱 李明', '２０寸行李箱, tavi relmont, 24寸', '２０寸行李箱, collector: zed example', '２０寸行李箱 user@example.org',
     '２０寸行李箱 ４１５５５５０１４３', '２０寸行李箱 PNR: QWERTY']) {

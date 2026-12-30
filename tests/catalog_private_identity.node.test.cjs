@@ -28,6 +28,9 @@ const labels = [
   'cardOwner', 'billing\u200b_person', 'ｐａｓｓｅｎｇｅｒ　ｔｗｏ',
 ];
 const privateInputs = [
+  ...[',', '、', ' / ', '／', '·', '：', '. ', ' ', '\n', '-', ''].flatMap(sep =>
+    ['tavi relmont', 'Tavi Relmont'].map(name => ['行李箱', name, '24寸'].join(sep))),
+  '行李箱 tavi relmont ２４ 寸', '旅行箱·tavi relmont·24英寸', '行李箱/ta\u200bvi relmont/24寸',
   '２０寸行李箱, tavi relmont, 24寸', '２０寸行李箱，Tavi Relmont，24寸',
   '行李箱、tavi relmont、２４寸', '24寸, 行李箱, tavi relmont', 'tavi relmont, 行李箱, 24寸',
   'socks, tavi relmont, size 2', 'USB-C travel adapter for tavi relmont',
@@ -134,6 +137,7 @@ test('keep suitcase measurements through normal width folding and category compo
 });
 
 const titles = [
+  '行李箱 / 黑色 / 24寸', '行李箱·黑色·24寸', '行李箱 黑色 24寸', '行李箱 ABS 24寸',
   'adapter for New Zealand', 'adapter for Saudi Arabia', 'adapter for South Africa',
   'USB-C travel adapter for South Korea', '行李箱,黑色,24寸',
   'adapter for South Korea', 'travel adapter for south korea', 'power plug for United Kingdom',

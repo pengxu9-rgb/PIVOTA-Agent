@@ -229,6 +229,14 @@ function unmarkedRecipient(text) {
     }
     if (i > 0 && HOLDER_ROLE.test(parts[i - 1] + ' ' + parts[i]) && detachedPair(parts.slice(i + 1, i + 3))) return true;
   }
+  // A name can sit between a Han product and its size. Inspect the
+  // intervening words independently of punctuation and whether the client
+  // joined the digits to the name or left a space before the unit.
+  const spans = text.split(/\p{Script=Han}+/u);
+  for (let i = 1; i < spans.length - 1; i++) {
+    const pair = spans[i].match(/\p{Script=Latin}[\p{Script=Latin}\p{M}'’-]*/gu);
+    if (pair && detachedPair(pair)) return true;
+  }
   // Preserve punctuation as evidence before flattening query fields.
   const clauses = text.trim().split(/[,、;|()]+|:\s+|\s[-–—]\s/u).map(s => s.trim()).filter(Boolean);
   // A detached role can introduce a value without an assignment marker.
