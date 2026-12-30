@@ -193,3 +193,35 @@ for (const hosted of [false, true]) {
     assert.equal(searches, 1);
   });
 }
+
+test('structured avoid lists preserve the original shape without exempting free text', () => {
+  const { projectRetailConstraints } = require('../src/services/retailInputPrivacy');
+  for (const avoid of ['fragrance, snail mucin', 'snail mucin, fragrance', 'fragrance、snail mucin',
+    'hyaluronic acid; retinol', 'fragrance，snail mucin', 'fragrance, alcohol', '',
+    ['fragrance', 'snail mucin'], ['fragrance', 'alcohol']]) {
+    assert.deepEqual(projectRetailConstraints({ avoid }), { avoid });
+    assert.equal(privateRetailArgs('recommend_products', { need: 'serum', constraints: { avoid } }), false);
+  }
+  for (const text of ['fragrance, snail mucin', 'fragrance, zed example']) {
+    assert.equal(privateRetailArgs('search_catalog', { query: text }), true);
+    assert.equal(privateRetailArgs('recommend_products', { need: text }), true);
+    assert.equal(projectRetailConstraints({ preferences: text }), null);
+  }
+});
+
+test('avoid never hides a detached contact in a string or an array', () => {
+  const { projectRetailConstraints } = require('../src/services/retailInputPrivacy');
+  for (const avoid of ['fragrance, zed example', 'zed example, fragrance',
+    'fragrance, snail mucin, zed example', 'fragrance, zed example, snail mucin',
+    'fragrance, snail mucin, collector: norven', 'fragrance, snail mucin, 승객명: zed example',
+    'fragrance、zed example', 'fragrance; zed example', 'fragrance，zed example',
+    'fragrance, tavi, relmont', ['fragrance', 'zed example'], ['fragrance', 'snail mucin', 'zed example'],
+    'fragrance, snail mucin, zed middle example', ['fragrance', 'ta\u200bvi relmont'],
+    ['zed example'], ['fragrance, snail mucin, zed example'], 'fragrance, snail@mucin',
+    'fragrance, snail mucin, QX123', 'fragrance, snail mucin, PNR: QWERTY',
+    'fragrance, snail mucin, 415 555 0123', 'fragrance,'.repeat(8) + 'retinol',
+    'fragrance,' + ' '.repeat(500) + 'snail mucin']) {
+    assert.equal(projectRetailConstraints({ avoid }), null);
+    assert.equal(privateRetailArgs('recommend_products', { need: 'serum', constraints: { avoid } }), true);
+  }
+});
