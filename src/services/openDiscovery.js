@@ -47,6 +47,7 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
       const ip = clientIp(req);
       const rpc = req.body;
       if (rpc?.method === 'tools/call') ctx.tool = rpc.params?.name;
+      if (ctx.tool === 'search_catalog') res.set('Cache-Control', 'private, no-store');
       if (!front.allow(ipKey(ip)) || !total.allow('all')) {
         ctx.result = 'local_pressure';
         res.set('Retry-After', '2');
@@ -66,6 +67,13 @@ function createOpenDiscovery({ clientIp, publicEnabled, logger, limits = createO
         return sendError(res, 401, 'unauthorized');
       }
       ctx.clientId = principal.clientId;
+      // Preserve authentication and local abuse limits, reject unsafe
+      // input before shared admission, and don't reflect an arbitrary ID.
+      if (ctx.tool === 'search_catalog' &&
+          !plan(inventory(signed).find(t => t.name === ctx.tool), rpc.params.arguments)) {
+        ctx.result = 'invalid';
+        return res.json({ jsonrpc: '2.0', id: null, error: { code: -32602, message: 'Invalid discovery arguments' } });
+      }
       slot = await limits.admit({ ip, ...principal, tool: ctx.tool });
       if (!slot.ok) {
         ctx.result = slot.reason;

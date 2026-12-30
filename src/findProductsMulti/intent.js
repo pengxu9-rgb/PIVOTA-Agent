@@ -1026,7 +1026,8 @@ const STRENGTH_NUMBER_RE = /\d+(?:\.\d+)?/g;
 // per[\s-]?cent covers "percent", "per cent" and "per-cent".
 const PERCENT_UNIT_SRC = '[%％]|(?:per[\\s-]?cent|pct)(?![a-z])';
 const PERCENT_AFTER_RE = new RegExp(`^\\s*(?:${PERCENT_UNIT_SRC})`, 'i');
-const SIZE_UNIT_SRC = '(?:ml|mg|g|oz|fl\\.?\\s*oz)(?![a-z])';
+// Keep inch measurements out of both budget modes, including traditional 吋.
+const SIZE_UNIT_SRC = '(?:ml|mg|g|oz|fl\\.?\\s*oz)(?![a-z])|英?[寸吋]';
 const MULTIPLIER_X_SRC = 'x(?![a-z]|\\s*\\d)';
 // "50 spf" -- but not the 30 in "under 30 spf 50", where the SPF belongs to the 50. The mask leaves
 // that 30 as it found it: flag on, the parser's own unit guard (NOT_A_PRICE_UNIT_AFTER_RE) refuses a

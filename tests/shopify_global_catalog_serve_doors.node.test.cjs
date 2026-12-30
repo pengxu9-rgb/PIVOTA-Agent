@@ -252,7 +252,7 @@ test('listed: /ucp/mcp keeps a strict-UCP products[] exactly as it was; the item
   assert.equal(out.serveLines[0].appended, 2);
 });
 
-test('both partner doors withhold sensitive queries from served and shadow searches and keep the primary answer', async (t) => {
+test('both partner doors withhold sensitive queries before primary, served and shadow searches', async (t) => {
   const { resetDefaultGlobalCatalogLane } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
   const flags = { SEARCH_BUDGET_REQUIRE_MARKER: '1', SHOPIFY_GLOBAL_CATALOG_CATEGORY_WORDS: '1',
     SHOPIFY_GLOBAL_CATALOG_LANE: 'shadow', SHOPIFY_GLOBAL_CATALOG_LANE_SAMPLE: '1' };
@@ -280,18 +280,26 @@ test('both partner doors withhold sensitive queries from served and shadow searc
     assert.deepEqual(control.catalog.map(c => c.params.arguments.catalog.query).sort(), ['tint 27', 'tint 27 Lipstick']);
     for (const [label, query, category] of [
       ['password', 'tint password: privatefixture'],
+      ['unlabeled customer', 'tint Alex Smith'],
+      ['flight', 'tint JL701'],
+      ['PNR', 'tint G3T6XN'],
+      ['phone', 'tint +1 415 555 0143'],
+      ['email', 'tint alex@privatefixture.test'],
       ['street address', 'tint 27 Pineview Street'],
       ['address split across query and category', 'tint 27 Pineview', 'Street'],
     ]) await t.test(`${door} ${label}`, async () => {
       const request = search(query, category);
       process.env.SHOPIFY_GLOBAL_CATALOG_LANE = 'off';
       const primary = await send(request);
-      assert.ok(toolValue(primary.text).products.length > 0);
+      assert.equal(JSON.parse(primary.text).result.isError, true);
+      assert.equal(primary.headers.length, 0);
       const out = await listed(request);
       assert.equal(out.status, 200);
       assert.equal(out.catalog.length, 0);
-      assert.deepEqual(out.serveLines.map(l => l.reason), ['query_sensitive']);
-      assert.doesNotMatch(JSON.stringify(out.serveLines), /privatefixture|Pineview/);
+      assert.deepEqual(out.serveLines, []);
+      assert.equal(out.headers.length, 0);
+      assert.equal(out.backend.length, 0);
+      assert.doesNotMatch(JSON.stringify([out.lines, out.text]), /privatefixture|Pineview|Alex|JL701|G3T6XN|0143/);
       assert.equal(maskIds(out.text), maskIds(primary.text));
     });
   }

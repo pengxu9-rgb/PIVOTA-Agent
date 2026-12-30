@@ -42,21 +42,16 @@ Both flags accept comma-separated authenticated `agent_[0-9a-f]{8,64}` IDs and a
 | `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` | 4a | For unscoped `search_catalog` calls only, runs the inner `search_catalog` first; only when it returns a clean, complete empty response admitted by `primaryAllowsSupplement(inner, { requireCompleteRead: true })` (preserving safety rules, search-quality/pivot contracts, warnings, clarifications, assumed markets, locked decisions, strict-empty verdicts, withheld rows, errors, nested 4xx/5xx statuses, incomplete recall, and third-party catalog items), calls `searchCatalogByName`. |
 | `NAME_SEARCH_PRIMARY_AGENT_IDS` | 4b | For unscoped `search_catalog` calls only, answers `search_catalog` directly via `searchCatalogByName` without invoking the inner search (takes precedence over Step 4a if listed in both). |
 
-Scoped searches (`store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`, natural-language price caps or URL/`site:` restrictions in `query`, or any unrecognised scope key) always stay on the wrapped surface in both modes. When both flags are empty (default), `partnerNameSearchSurface` is a 100% pass-through returning the inner response object reference unchanged. The wrapper remains unmounted and default-off in this PR.
+Scoped searches (`store_domain`, `brand`, `merchant_id`, `category`, UCP `shops`, mismatched `currency`, natural-language price caps or URL/`site:` restrictions in `query`, or any unrecognised scope key) always stay on the wrapped surface in both modes. When both flags are empty (default), `partnerNameSearchSurface` is a 100% pass-through returning the inner response object reference unchanged.
 
-## Post-Wave 1+2 Wiring Snippet
+## Optional Shopify coverage after a failed name read
 
-In `src/server.js` beside `partnerSearchAnswerSurface` (keeping `partnerSearchAnswerSurface` outermost):
+Native partner MCP can make one independent Shopify search after PostgreSQL reports `42P18` or the local query hits `DB_BUDGET_QUERY_TIMEOUT`. This is off by default. A verified API-key agent must appear in `NAME_SEARCH_SHOPIFY_RECOVERY_AGENT_IDS`, `NAME_SEARCH_PRIMARY_AGENT_IDS` and `SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS`. Both `SHOPIFY_GLOBAL_CATALOG_BESIDE_FAILED_SEARCH` and `SHOPIFY_GLOBAL_CATALOG_SHARED_BUDGET_ENABLED` must equal `1`. The setting grants no new access. It does not affect hosted OAuth, UCP, federation, replacement or recall routing.
 
-```js
-const { partnerNameSearchSurface } = await import('../mcp-server/src/partnerNameSearchSurface.js');
-const withNameSearch = partnerNameSearchSurface(innerSurface, {
-  invokeContext: getInvokeAuthContext,
-  isSynthetic: isSyntheticCall,
-  log: logger,
-});
-```
+The first page must specify a market and a public product query. The only permitted change is folding fullwidth digits in inch measurements such as ２０寸 to 20寸. Both forms must pass privacy and scope checks, and the name reader and supplier must use the same text. Scoped, redacted, exclusion-bearing, withheld or denied requests and ambiguous failures remain on the existing path. Earlier local rows must all be ordinary title nonmatches. A conflicting product head, seller hold, backorder, negative inventory, market mismatch or untrusted price blocks recovery even when nested in a variant or offer. A successful empty page or a partial page containing products never starts another read. Existing budget parsing applies before this route, including its treatment of bare numbers in names.
+
+Quota, provider lookup and seller admission share at most 1.5 additional seconds. Only a full title or brand plus title match with a single available, priced default option can appear in `shopify_catalog_results`. Supplier attribution stays on the option. The answer marks the primary as incomplete. These are informational offers requiring a fresh price and stock check before purchase. If no eligible option survives, the original failure remains.
 
 ## Rollback
 
-Unset `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` and `NAME_SEARCH_PRIMARY_AGENT_IDS` (no restart required because env is read per call).
+To stop only recovery, unset `NAME_SEARCH_SHOPIFY_RECOVERY_AGENT_IDS`. To stop both name search modes, unset `NAME_SEARCH_EMPTY_FALLBACK_AGENT_IDS` and `NAME_SEARCH_PRIMARY_AGENT_IDS` (no restart required because env is read per call).

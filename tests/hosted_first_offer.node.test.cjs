@@ -122,3 +122,18 @@ test('verified positive stock remains eligible without enumerating or changing t
   }
   assert.equal(live_read.status, 'verified');
 });
+
+test('a held primary cannot displace the next eligible offer in title or transaction guidance', () => {
+  const rows = [shop(710002, 1900)];
+  for (const fields of [
+    { seller: { serving_eligible: false } }, { withdrawn_at: observedAt },
+    { price_currency: 'JPY' }, { price: { current: { currency: 'USD', price_trusted: false } } },
+    { live_read: { status: 'verified', seller: { serving_eligible: false } } },
+  ]) {
+    for (const conflict of [fields, { variants: [fields] }, { offers: [fields] }]) {
+      const items = [primary(conflict), primary()];
+      assert.match(rank.crossSourceNote(query, items, []), /products row 2 first/);
+      assert.match(rank.transactionNote(query, items, rows, verified(rows)), /Compare products row 2/);
+    }
+  }
+});

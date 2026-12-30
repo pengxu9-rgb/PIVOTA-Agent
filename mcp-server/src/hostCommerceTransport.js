@@ -64,7 +64,7 @@ export function createHostCommerceTransport({ tools, handlers }) {
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", req.body?.params?.name === "search_products" ? "private, no-store" : "no-store");
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } finally {

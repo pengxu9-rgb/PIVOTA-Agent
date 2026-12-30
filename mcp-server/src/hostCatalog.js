@@ -1,6 +1,7 @@
 // The public references carry lookup keys only. Seller, variant, price and route are
 // resolved again under the current caller before any cart is prepared.
 import { createHash } from "node:crypto";
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 import { majorToIsoMinor } from "../../safety-kernel/src/money.js";
 import { MAX_LINE_QUANTITY } from "../../safety-kernel/src/protocol/buyerIntake.js";
 import liveReads from "../../src/services/ucpLiveOfferRead.js";
@@ -140,8 +141,14 @@ export function createHostCatalog({ surface, shopifyCatalog, env = process.env, 
         : ["in_stock","out_of_stock"].includes(summary.availability) ? summary.availability : "unknown",
       as_of: asOf(row.price_as_of), provenance: "indexed_catalog", checkout_path: !restricted && host && enabledForCart() && seedLane.isExternalSeedSupplyMerchantId(mid) ? "verify_before_checkout" : "discovery_only" };
   }
-  async function search_products({ query, market, limit = 5 }, ctx) {
+  async function search_products(args, ctx) {
     if (!signedIn(ctx)) throw new HostCommerceError("AUTH_REQUIRED", "Connect a Pivota buyer or scoped guest to search products.");
+    const { query, market, limit = 5 } = args ?? {};
+    // Neither indexed reads nor supplier calls may see a private request.
+    if (typeof market !== "string" || !/^[A-Z]{2}$/.test(market) ||
+        Object.keys(args).some(k => !["query", "market", "limit"].includes(k)) ||
+        !Number.isInteger(limit) || limit < 1 || limit > 10 || typeof query !== "string" ||
+        query.length > 200 || retailPrivacy.isPrivateRetailText(query)) throw unavailable();
     if (!marketCurrencyOf(market)) return { market, products: [] };
     const [indexed, global] = await Promise.allSettled([
       surface.callTool("search_catalog", { query, market, page_size: limit }, ctx),

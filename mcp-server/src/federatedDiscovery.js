@@ -43,7 +43,7 @@ function enrollment({ env, invokeContext, isSynthetic, dialect }) {
   return { id, shopify: serveAgentIds(env).has(id), ranked: recallAgentIds(env).has(id) };
 }
 
-function cleanText(raw) {
+export function cleanText(raw) {
   if (typeof raw !== "string" || raw.length > searchQuery.MAX_QUERY_LENGTH) return null;
   const prepared = searchQuery.prepareShopifyQuery(raw);
   if (!prepared) return null;

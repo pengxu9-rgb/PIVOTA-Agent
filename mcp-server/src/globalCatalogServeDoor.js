@@ -90,6 +90,8 @@ import { ACCURACY_GUIDANCE, TRANSLATION_OFFER, accuracyEnabled, accuracyNote,
 import { canDiversifyRead, crossSourceNote, observeRankOptions, transactionNote, transactionPriority } from "./hostedCrossSourceRank.js";
 import { checkHostedOptions, STORE_NOTE } from "./hostedStoreCheck.js";
 import { beginHostedRank } from "./hostedRankScope.js";
+import { withHostedSearchWording } from "./hostedSearchWording.js";
+import { beginAnswerComparison, canLeadPrimary } from "./hostedAnswerRank.js";
 import { discoveryMatches } from "./hostedDiscoveryRank.js";
 import { guardHostedModels } from "./hostedPrimaryModel.js";
 import catalogIntent from "../../src/findProductsMulti/intent.js";
@@ -102,7 +104,7 @@ import { ToolValidationError } from "./toolValidationError.js";
 import { UCP_RESPONSE_VERSION } from "./ucpResponseShaper.js";
 import { deniesCompatibility, relevanceShadow } from "./hostedCatalogRelevance.js";
 
-const { scrubQuery, hasProductWords, hasSensitiveCatalogText, SCRUB_INPUT_MAX, prepareShopifyQuery } = catalogSearchQuery;
+const { hasProductWords, hasSensitiveCatalogText, prepareShopifyQuery } = catalogSearchQuery;
 
 export const SERVE_AGENTS_FLAG = "SHOPIFY_GLOBAL_CATALOG_SERVE_AGENT_IDS";
 // Supplemental native OAuth trials never add a direct API-key entitlement.
@@ -301,6 +303,9 @@ export function searchLimitsOf(args, dialect) {
 // Hosted only. Disambiguate product nouns and measured quantities for the check,
 // never for the outgoing query. Names and streets without a number can still pass.
 function sensitiveHostedText(text) {
+  // Supplier privacy still runs first. Only standalone merchandise
+  // requests resolve the ambiguity in these payment and shipping terms.
+  if (/^(?:credit card holder(?: wallet)?|ship to shore (?:radio|toy)s?)$/iu.test(text)) return false;
   const check = text
     .replace(/^(?:address (?=books?\b)|password (?=notebooks?\b)|token (?=rings?\b))/i, "")
     .replace(/\b(\d+) (?=(?:ml|oz|mg|kg|mm|cm|inch(?:es)?|packs?|pieces?|pcs|gb|tb)\b)/gi, "$1-");
@@ -308,23 +313,23 @@ function sensitiveHostedText(text) {
 }
 
 function hostedQuery(raw) {
-  if (raw.length > SCRUB_INPUT_MAX) return null;
+  // Hosted calls must pass the supplier policy too, including before a
+  // length cut. A redaction that is acceptable on a direct call vetoes here.
+  const prepared = prepareShopifyQuery(raw);
+  if (!prepared || prepared.redactions) return null;
   const full = raw.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim();
-  if (full.length > SCRUB_INPUT_MAX || /\p{C}/u.test(full) || sensitiveHostedText(full)) return null;
-  const prepared = scrubQuery(full);
-  // Check both sides of the length cut. A label identifying a secret can follow the value.
-  return prepared.redactions || sensitiveHostedText(prepared.text) ? null : prepared;
+  return sensitiveHostedText(full) || sensitiveHostedText(prepared.text) ? null : prepared;
 }
 
 /**
  * The same call without its category, and its query with the category's words that it does not have yet:
  * { args, query, prepared }. Null when it names no category, several, or one that is no few words (a code, a link).
  */
-export function categoryAsWords(args, dialect) {
+export function categoryAsWords(args, dialect, prepare) {
   const [from, name] = dialect === "ucp" ? [args?.catalog?.filters, "categories"] : [args, "category"];
   if (!isObj(from) || !(name in from)) return null;
   const { [name]: sent, ...others } = from;
-  const category = catalogSearchQuery.prepareCategoryQuery(searchRequestOf(args, dialect).query, sent);
+  const category = catalogSearchQuery.prepareCategoryQuery(searchRequestOf(args, dialect).query, sent, prepare);
   if (!category) return null;
   let rest = others;
   if (dialect === "ucp") {
@@ -823,6 +828,13 @@ export function createGlobalCatalogServe({
   // Keep the stricter privacy screen whenever rank is configured. The
   // separate per-call scope is required for any actual ranking behavior.
   const beginRank = () => beginHostedRank(envOf, now);
+  // Separate experiments. Neither flag grants search access, extends the
+  // original approval, or enables a merchant read or second supplier request.
+  const wordingEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_QUERY_GUIDE === "1" &&
+    Object.values(languages()).every(Boolean);
+  const answerEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_ANSWER_RANK === "1" && Object.values(languages()).every(Boolean) &&
+    envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_DISCOVERY_RANK === "1" &&
+    envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ !== "1" && !transactionEnabled();
   const rankEnabled = () => envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_RANK === "1";
   const primaryEnabled = () => rankEnabled() && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_PRIMARY_TITLE === "1" &&
     envOf().SEARCH_PRIMARY_TITLE_EVIDENCE !== "1" && envOf().SHOPIFY_GLOBAL_CATALOG_HOSTED_STORE_READ !== "1" &&
@@ -916,7 +928,8 @@ export function createGlobalCatalogServe({
     const door = dialect === "ucp" ? "ucp" : "mcp";
     const skip = (reason, fields) => { line({ agentId: id, dialect: door }, { reason, ...fields }); return null; };
     const scoped = () => skip("scoped_search", { narrowed_by: narrowedBy(toolArgs, door) });
-    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door) : null;
+    const prepare = listed.hostedAgentId ? hostedQuery : prepareShopifyQuery;
+    const category = envOf()[CATEGORY_WORDS_FLAG] === "1" ? categoryAsWords(toolArgs, door, prepare) : null;
     const args = category ? category.args : toolArgs;
     const request = searchRequestOf(args, door);
     if (!request.firstPage) return skip("not_first_page");
@@ -926,8 +939,8 @@ export function createGlobalCatalogServe({
         request.query.trim().length > queryLengthLimit.resolveSearchQueryMaxChars()) return skip("query_too_long");
     // Keep the hosted tester's stricter policy, including its redaction veto.
     const raw = category ? category.query : request.query;
-    const own = listed.hostedAgentId ? scrubQuery(request.query) : prepareShopifyQuery(request.query);
-    const prepared = listed.hostedAgentId ? hostedQuery(raw) : category ? category.prepared : own;
+    const own = prepare(request.query);
+    const prepared = category ? category.prepared : own;
     if (!own || !prepared) return skip("query_sensitive");
     // The narrower path must pass both hosted redaction and the provider privacy screen.
     if (sgAlternatives && (!prepareShopifyQuery(raw) || raw.normalize("NFKC").length > catalogSearchQuery.MAX_QUERY_LENGTH)) {
@@ -986,7 +999,7 @@ export function createGlobalCatalogServe({
     let timer;
     const remaining = () => (p.waitMs || deadlineMs) - (now() - p.startedAtMs);
     const authorized = () => {
-      try { return sharedBudgetOn(envOf()) && mayServe(p); } catch { return false; }
+      try { return sharedBudgetOn(envOf()) && mayServe(p) && (!p.nameRecovery || p.nameRecovery.allowed()); } catch { return false; }
     };
     const run = (async () => {
       let allowed = false;
@@ -1011,6 +1024,7 @@ export function createGlobalCatalogServe({
         call = Promise.resolve(search({
           query: p.malay?.query ?? p.query, market: p.market, currency: p.currency, includeBrand: true, includePicture: true, limit: p.max, signal: controller.signal,
           ...(p.sgAlternatives ? { sgAlternatives: true } : {}),
+          ...(p.nameRecovery ? { strictDiscovery: true, nameRecovery: p.nameRecovery } : {}),
           ...priceFilterOf(p.limits?.price),
         }));
       } catch (error) {
@@ -1065,6 +1079,7 @@ export function createGlobalCatalogServe({
     if (p.sgAlternatives && !mayServe(p)) return Promise.resolve({ reason: "query_withheld", latencyMs: 0 });
     const breaker = p.sgAlternatives ? alternatives : standard;
     if (sharedBudgetOn(envOf())) return startShared(p, breaker);
+    if (p.nameRecovery) return Promise.resolve({ reason: "quota_unavailable", latencyMs: 0 });
     if (now() < Math.max(standard.openUntilMs, breaker.openUntilMs)) return Promise.resolve({ reason: "breaker_open", latencyMs: 0 });
     if (inFlight >= maxInFlight) return Promise.resolve({ reason: "in_flight_cap", latencyMs: 0 });
     if (typeof search !== "function") return Promise.resolve({ reason: "no_client", latencyMs: 0 });
@@ -1187,9 +1202,11 @@ export function createGlobalCatalogServe({
         canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId }));
       const clean = !p.narrowedBy && p.choiceQuery === p.query &&
         value?.success === true && value.status === "success";
-      const ordinary = clean && !value.data && !value.affiliate_catalog_results?.length &&
+      const plainPage = !p.narrowedBy && value?.success === true && value.status === "success" &&
+        !value.data && !value.affiliate_catalog_results?.length &&
         !value.metadata?.search_decision?.catalog_match && !value.metadata?.discovery &&
         !value.messages?.length && !value.follow_up_questions?.length;
+      const ordinary = clean && plainPage;
       const ranked = () => options?.rank?.() === true;
       const compare = ordinary && ranked() && guided();
       const transaction = compare && options.transaction && transactionEnabled() && options.storeRead && storeEnabled();
@@ -1199,7 +1216,21 @@ export function createGlobalCatalogServe({
       const discovery = allowDiscovery() && !value.metadata?.partial && !value.metadata?.incomplete
         ? discoveryMatches(p.query) : null;
       let wording = "";
-      const items = itemsOf(r, p, compare, discovery);
+      // Both comparisons reuse the supplier evidence on the exact observed
+      // product and options. The evidence stays off the wire.
+      const allowAnswer = () => options?.answerRank && plainPage && ranked() && guided() && answerEnabled() &&
+        !options.storeRead && !options.transaction && !options.deferDedupe && !p.limits && !replacesOwn(p) &&
+        cleanSearch(value) &&
+        !r.products?.[incompleteCatalog] && !value.partial && !value.incomplete &&
+        !value.metadata?.partial && !value.metadata?.incomplete;
+      const guarding = () => options?.answerRank && answerEnabled();
+      const observer = allowAnswer() ? {
+        observe(row, product, variants) {
+          options.answerRank.observe(row, product, variants);
+          if (options.answerRank.canLead(row, true, p.query)) discovery?.observe(row, product, variants);
+        },
+      } : discovery;
+      const items = itemsOf(r, p, compare || Boolean(observer), observer);
       const beside = { ...options, max: p.max, bothLists: envOf()[BOTH_LISTS_FLAG] === "1", translated: !!p.malay };
       let merged = null;
       if (takesCatalogItems(value) && !beside.deferDedupe && replacesOwn(p)) {
@@ -1212,6 +1243,7 @@ export function createGlobalCatalogServe({
       let unranked = null;
       let primaryChanged = false;
       let discoveryChanged = false;
+      let beforeAnswer = null;
       // A cached tools/list may lack host guidance. Offer a buyer-led translation
       // on a clean US page only. Never start a second search or edit a cache hit.
       if (merged.listed && guided()) {
@@ -1221,7 +1253,7 @@ export function createGlobalCatalogServe({
         if (merged.appended) {
           // Reorder only after dedupe, before numbered warnings are built.
           // Exact comparisons and any live read take precedence.
-          if (discovery && allowDiscovery()) try {
+          if (discovery && allowDiscovery() && (!guarding() || (allowAnswer() && !merged.duplicates))) try {
             const rows = merged.value[CATALOG_RESULTS_FIELD];
             const primary = merged.value.products;
             if (!crossSourceNote(p.query, primary, rows)) {
@@ -1277,7 +1309,7 @@ export function createGlobalCatalogServe({
           !r.products?.[incompleteCatalog] && !replacesOwn(p) && cleanSearch(value) &&
           ranked() && primaryEnabled() && canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) {
         const ordered = options.primaryTitle.reorder(merged.value);
-        if (ordered !== merged.value) {
+        if (ordered !== merged.value && canLeadPrimary(ordered.products?.[0], p.query)) {
           unranked ??= merged.value;
           primaryChanged = true;
           merged.value = ordered;
@@ -1288,15 +1320,27 @@ export function createGlobalCatalogServe({
       const appended = merged.appended ? merged.value[CATALOG_RESULTS_FIELD] : [];
       // Positions belong to these final lists. Price observations and primary
       // omissions are complete, and the optional discovery order is final.
-      if (compare && merged.listed && ranked() && guided()) {
+      if ((compare || allowAnswer()) && merged.listed && ranked() && guided()) {
         try {
-          const hint = transaction
+          const hint = !compare ? null : transaction
             ? (storeEnabled() && transactionEnabled() && transactionNote(p.query, merged.value.products, appended, verified))
             : crossSourceNote(p.query, merged.value.products, appended) || wording;
-          if (hint) {
+          // Never replace a verified comparison. Preserve an earlier title
+          // hint unless a supplier hold or uncertainty could invalidate it.
+          const add = note => note ? { ...merged.value,
+            [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], note].filter(Boolean).join(" ") } : merged.value;
+          const review = !transaction && appended.length && !merged.duplicates && allowAnswer()
+            ? options.answerRank.note(p.query, merged.value.products, appended, { existingHint: Boolean(hint) }) : null;
+          // A partial page or a held option must not fall through to an
+          // older exact-title instruction when comparison cannot run.
+          const veto = !transaction && guarding() && (!allowAnswer() || merged.duplicates ||
+            appended.some(row => !options.answerRank.canLead(row, true, p.query)) ||
+            merged.value.products.some(row => !options.answerRank.canLead(row, false, p.query)));
+          if (review || (hint && !veto)) {
             unranked ??= merged.value;
-            merged.value = { ...merged.value,
-              [CATALOG_NOTE_FIELD]: [merged.value[CATALOG_NOTE_FIELD], hint].filter(Boolean).join(" ") };
+            // A late opt-out may remove the review but cannot restore a vetoed instruction.
+            if (review) beforeAnswer = veto ? merged.value : add(hint);
+            merged.value = add(review || hint);
           }
         } catch { /* optional guidance must not cost the search */ }
       }
@@ -1319,6 +1363,7 @@ export function createGlobalCatalogServe({
         if (!mayServe(p) || !canGuide(options.accuracyIdentity, { accuracy: true, expectedId: p.agentId })) return value;
         if (!ranked() || (primaryChanged && !primaryEnabled()) || (discoveryChanged && !allowDiscovery()) ||
             (transaction && (!transactionEnabled() || !storeEnabled()))) return unranked;
+        if (beforeAnswer && !allowAnswer()) return beforeAnswer;
       }
       return p.malay && !mayServe(p) ? value : merged.value;
     } catch {
@@ -1329,7 +1374,7 @@ export function createGlobalCatalogServe({
   function stateForTest() { return { inFlight, ...standard }; }
 
   return { plan, start, finish, besideError, canGuide, canOfferSG, storeEnabled, koreanEnabled, languages,
-    transactionEnabled, beginRank, primaryEnabled, stateForTest };
+    transactionEnabled, beginRank, primaryEnabled, wordingEnabled, answerEnabled, stateForTest };
 }
 
 let defaultServe = null;
@@ -1388,6 +1433,13 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
           const korean = " For Korean with known US delivery, set market=US. Search once in English. Put the full model last for parts.";
           const include = selected.korean && description.length + korean.length + SEARCH_GUIDANCE.length <= 1024;
           const guided = { ...t, description: include ? description + korean : description };
+          const step = serveOf();
+          const approved = step.wordingEnabled?.() && step.beginRank?.();
+          if (approved && approved()) {
+            const revised = withHostedSearchWording(guided);
+            if (revised !== guided && step.wordingEnabled() && approved() &&
+                step.canGuide(identity, { accuracy: true })) return revised;
+          }
           return describeHostedQuery(guided, selected);
         });
       }
@@ -1432,9 +1484,18 @@ export function globalCatalogServeSurface(surface, { dialect = "mcp", serve, sea
         Object.assign(options, step.languages?.());
         options.transaction = step.transactionEnabled?.();
         options.rank = step.beginRank?.();
-        if (options.rank && step.primaryEnabled?.() && !p.limits && !p.narrowedBy && p.choiceQuery === p.query &&
-            toolArgs.query === p.query && (toolArgs.page === undefined || toolArgs.page === 1)) {
-          options.primaryTitle = beginPrimaryTitle?.(p.query);
+        // Snapshot eligibility before either provider starts. A late opt-in
+        // cannot attach a comparison to an existing request.
+        if (options.rank && !p.limits && !p.narrowedBy && (toolArgs.page === undefined || toolArgs.page === 1)) {
+          // A full-width comma can change the supplier spelling. It must
+          // not hide a hold, or authorize a title, model or option match.
+          if (step.answerEnabled?.() && !options.storeRead && !options.transaction &&
+              typeof toolArgs.query === "string" && toolArgs.query.replace(/\p{P}/gu, c => c.normalize("NFKC")) === p.query) {
+            options.answerRank = beginAnswerComparison();
+          }
+          if (p.choiceQuery === p.query && toolArgs.query === p.query && step.primaryEnabled?.()) {
+            options.primaryTitle = beginPrimaryTitle?.(p.query);
+          }
         }
       }
       const pending = step.start(p);

@@ -1,5 +1,7 @@
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 import { countIncompleteCatalog, incompleteCatalog, observeProduct } from "./catalogOptionProof.js";
 import { HostCommerceError } from "./hostCommerceError.js";
+import identity from "../../src/services/catalogOfferIdentity.js";
 import { CATALOG_ENDPOINT, CATALOG_USER_AGENT, LOOKUP_BATCH, createShopifyCatalogTokenProvider, isTrackedIdFor } from "./shopifyCatalogAttribution.js";
 
 // A Retry-After past this is not honoured for longer: one answer must not shut every buyer's reads for hours.
@@ -87,7 +89,7 @@ export function createHostShopifyCatalogClient({
   const tokens = createShopifyCatalogTokenProvider({ env, fetchImpl, now });
   let retryAt = 0;
 
-  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives }, catalog) {
+  async function read(name, { market, currency, sellerHost, signal, includeBrand, includePicture, strictDiscovery, price, sgAlternatives, nameRecovery }, catalog) {
     if (!/^[A-Z]{2}$/.test(market) || !/^[A-Z]{3}$/.test(currency) || (sellerHost !== undefined && !host(sellerHost))) badArgument();
     if (!https(profileUrl)) throw unavailable();
     if (now() < retryAt) throw new HostCommerceError("SHOPIFY_CATALOG_RATE_LIMITED", "Shopify asked us to retry later.");
@@ -106,12 +108,19 @@ export function createHostShopifyCatalogClient({
     if (name !== "search_catalog") filters.available = false;
     if (sellerHost) filters.shops = [sellerHost];
     // { min?, max? } in minor units of `currency`. The caller still checks each option: the catalog converts currencies.
-    if (price) filters.price = price;
+    if (price) {
+      const { min, max } = price;
+      if ((min === undefined && max === undefined) ||
+          [min, max].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) badArgument();
+      filters.price = { min, max };
+    }
     const args = {
       meta: { "ucp-agent": { profile: profileUrl } },
       catalog: { ...catalog, filters, context: { address_country: market, currency } },
     };
     try {
+      // Acquiring the bearer may outlive this request or its enrollment.
+      if (nameRecovery && (signal?.aborted || !nameRecovery.allowed())) throw unavailable();
       const res = await fetchImpl(CATALOG_ENDPOINT, {
         method: "POST", redirect: "error", headers,
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
@@ -139,6 +148,7 @@ export function createHostShopifyCatalogClient({
       if (data.ucp?.status === "error" && messages.length && messages.every(m => m?.code === "not_found")) return [];
       if (data.ucp?.status !== "success") throw unavailable();
       if (messages.some(m => m?.type === "error" && m.code !== "not_found")) throw unavailable();
+      if (nameRecovery && (!strict || !nameRecovery.validReply(body))) throw unavailable();
       const products = name === "get_product" ? (data.product ? [data.product] : []) : data.products;
       if (!Array.isArray(products) || (strict && products.length > catalog.pagination.limit)) throw unavailable();
       const check = (strict || (name === "search_catalog" && includeBrand)) ? (await import("./federatedCatalogMatch.js")).validDiscoveryVariant : null;
@@ -164,11 +174,21 @@ export function createHostShopifyCatalogClient({
           if (strict) continue;
           incomplete.add(p.id);
         }
+        // Check before projection can erase a mismatch. Do not apply
+        // discovery rules to product detail or checkout reads.
+        if (check && (identity.conflictingVariantFacts(p) || identity.conflictingRequestFacts(catalog.query, p, { checkTitle: false }) ||
+            (p.variants.length === 1 && identity.conflictingRequestFacts(catalog.query, p.variants[0], { checkTitle: false })))) {
+          mark(p.id, "variant_validation");
+          continue;
+        }
         // Compatibility results may still list options, but a lossy
         // normalization must never turn one into an exact selection.
         if (!strict && check && p.variants.some(v => !check(v, currency))) mark(p.id, "variant_validation");
-        const variants = p.variants.map(v => strict && !check(v, currency)
-          ? null : safeVariant(v, sellerHost, currency, catalog.ids || [])).filter(Boolean);
+        const variants = p.variants.map(v => {
+          if (strict && !check(v, currency)) return null;
+          if (check && v?.id && identity.conflictingVariantFacts(v, v.id)) return null;
+          return safeVariant(v, sellerHost, currency, catalog.ids || []);
+        }).filter(Boolean);
         if (p.variants.length !== variants.length) mark(p.id, "dropped_variants", p.variants.length - variants.length);
         const page = p.variants_page_info;
         const hasNext = page?.has_next_page === true || page?.next_cursor;
@@ -194,6 +214,7 @@ export function createHostShopifyCatalogClient({
           // A previous page is only a signal when coverage was actually checked.
           if (!hasNext && (page?.has_previous_page === true || page?.previous_cursor)) count("variant_pagination");
         }
+        nameRecovery?.observe(p, normalized);
         result.push(normalized);
       }
       if (strict && products.length && !result.length) throw unavailable();
@@ -214,6 +235,7 @@ export function createHostShopifyCatalogClient({
   return {
     search({ query, limit = 5, ...context }) {
       if (typeof query !== "string" || !query.trim() || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 50) badArgument();
+      if (retailPrivacy.isPrivateRetailText(query)) badArgument();
       return read("search_catalog", context, { query: query.trim(), pagination: { limit } });
     },
     async getProduct({ id, ...context }) {
