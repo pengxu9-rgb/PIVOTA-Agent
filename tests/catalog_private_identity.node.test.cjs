@@ -137,6 +137,7 @@ test('keep suitcase measurements through normal width folding and category compo
 });
 
 const titles = [
+  '松风 P-55C 陶瓷替换滤芯 不含水壶', '行李箱 AB-120C 24寸',
   '行李箱 / 黑色 / 24寸', '行李箱·黑色·24寸', '行李箱 黑色 24寸', '行李箱 ABS 24寸',
   'adapter for New Zealand', 'adapter for Saudi Arabia', 'adapter for South Africa',
   'USB-C travel adapter for South Korea', '行李箱,黑色,24寸',
