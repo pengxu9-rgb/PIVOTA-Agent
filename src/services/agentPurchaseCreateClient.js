@@ -544,7 +544,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const reason = canonicalBackendReasonCode(status, parsed);
     if (status === 401) return { kind: 'rejected' };
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
-    if (status >= 400 && status < 500 && status !== 404 && reason) {
+    if (status >= 400 && status < 500 && status !== 404 && reason
+      && (reason !== 'agent_go_live_required' || status === CREATE_REFUSALS.agent_go_live_required)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'product_selection' });
       const refused = { kind: KIND.refused, code: reason, http_status: status };
       // The market refusal's data (src/services/marketNotSupported.js), only at its status and only when it reads.
@@ -601,7 +602,8 @@ function createAgentPurchaseCreateClient(deps = {}) {
     const reason = canonicalBackendReasonCode(status, parsed);
     if (status === 401) return { kind: 'rejected' };
     if (status === 404 && reason === 'not_available') return { kind: 'not_available', code: reason, http_status: status };
-    if (status >= 400 && status < 500 && status !== 404 && reason) {
+    if (status >= 400 && status < 500 && status !== 404 && reason
+      && (reason !== 'agent_go_live_required' || status === CREATE_REFUSALS.agent_go_live_required)) {
       log('info', { outcome: KIND.refused, code: reason, http_status: status, op: 'basket' });
       return { kind: KIND.refused, code: reason, http_status: status };
     }

@@ -222,3 +222,10 @@ test('the schema refuses what the tool does not accept', async t => {
   }
   assert.equal(state.calls.length, 0);
 });
+
+test('do not direct a basket to onboarding on HTTP 429', async t => {
+  const { state, error } = await fixture(t);
+  state.answer = [429, { error: 'agent_go_live_required' }];
+  const out = await error(args);
+  assert.ok(!out?.detail?.go_live_url);
+});

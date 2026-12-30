@@ -2145,6 +2145,46 @@ test('SHOPLINE domain proof is bound to a custom host, distinct strategy and US 
   assert.deepEqual(state.calls.map(c => c.route), ['prepare']);
 });
 
+test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit preview', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  for (const [host, field, id, platform, native_evidence] of [
+    ['demo.myshopline.com', 'sku', '18074622181712579854172275', 'shopline', 'shopline'],
+    ['shop.example', 'sku', '18074622181712579854172275', 'shoplinedomain', 'shopline_domain'],
+    ['shop.example', 'variant', '22222222-0000-0000-0000-000000000002', 'formpost', 'shoplazza_ajax'],
+    ['www.shop.example', 'variant', '22222222-0000-0000-0000-000000000002', 'formpost', 'shoplazza_store_ajax'],
+  ]) {
+    const plain = 'https://' + host + '/products/tray';
+    const product_url = plain + '?' + field + '=' + id;
+    const product_key = 'storefront_live:v1:' + platform + '.' + 'a'.repeat(64) + ':' + id;
+    const exact = { ...selection, merchant_domain: host, variant_id: id, product_key };
+    const proof = { ...compatibility, native_evidence, ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+    const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
+    state.prepare = [200, answer];
+    for (const args of [{ product_url }, { ...prepare, merchant_domain: host, product_url, variant_id: id }]) {
+      const result = await call('prepare_purchase', args);
+      assert.equal(result.product_url, plain);
+      assert.equal(result.selection.variant_id, id);
+      assert.deepEqual(result.checkout_compatibility, proof);
+      assert.deepEqual(state.calls.at(-1).body, { merchant_domain: host, product_url: plain, variant_id: id,
+        item_source: 'cart_link', quantity: 1, market_country: 'US' });
+    }
+    for (const invalid of [undefined, { ...proof, payment: 'verified' }, { ...proof, native_evidence: 'form' }]) {
+      state.prepare = [200, { ...answer, checkout_compatibility: invalid }];
+      await error('prepare_purchase', { product_url });
+    }
+    const before = state.calls.length;
+    for (const extra of [{ variant_id: '123' }, { merchant_domain: 'other.example' }, { quantity: 2 },
+      { market_country: 'CA' }, { product_url: product_url + '&size=L' }, { product_url: product_url + '#blue' },
+      { product_url: product_url + '&' + field + '=' + id }, { product_url: product_url.replace('/products/', '/en/products/') },
+      { product_url: product_url.replace('?', '?%73') }, { product_url: product_url.replace('tray', 'cart-add') }]) {
+      await error('prepare_purchase', { product_url, ...extra });
+    }
+    await error('start_purchase', { ...start, merchant_domain: host, product_url, variant_id: id });
+    assert.equal(state.calls.length, before);
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
+});
+
 test('agent_go_live_required on prepare_purchase and start_purchase directs partners to the developer Go-Live page', async t => {
   const { state, error } = await fixture(t);
   const envelope = {
@@ -2177,4 +2217,22 @@ test('agent_go_live_required on prepare_purchase and start_purchase directs part
     assert.match(startErr.message, /opened nothing.*developer\.pivota\.cc\/go-live/);
     assert.match(startErr.recovery, /get_order.*developer\.pivota\.cc\/go-live/);
   }
+});
+
+test('go-live create response requires status 409, matching envelope and safe fixed URL', async t => {
+  const { state, error } = await fixture(t);
+  const reason = 'agent_go_live_required';
+  const poison = 'https://attacker.invalid/go-live';
+  for (const status of [400, 403, 422, 500, 503]) {
+    state.create = [status, { error: reason, go_live_url: poison }];
+    const out = await error('start_purchase', start);
+    assert.equal(out.code, 'CHECKOUT_OUTCOME_UNKNOWN');
+    assert.ok(!JSON.stringify(out).includes(poison));
+  }
+  state.create = [409, { error: reason, detail: { error: 'different_reason' } }];
+  assert.equal((await error('start_purchase', start)).code, 'CHECKOUT_OUTCOME_UNKNOWN');
+  state.create = [409, { error: reason, go_live_url: poison }];
+  const out = await error('start_purchase', start);
+  assert.equal(out.detail.go_live_url, 'https://developer.pivota.cc/go-live');
+  assert.ok(!JSON.stringify(out).includes(poison));
 });

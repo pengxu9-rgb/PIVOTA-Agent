@@ -239,3 +239,10 @@ test('the option from the chat: the tool says how, in the listing only while the
   assert.match(listed.inputSchema.properties.variant_id.description, /named in the chat/);
   assert.equal(listed.inputSchema.properties.variant_id.pattern, picker.PRODUCT_SELECTION_TOOL.inputSchema.properties.variant_id.pattern);
 });
+
+test('do not direct a selection to onboarding on HTTP 429', async t => {
+  const f = await fixture(t);
+  f.state.answer = [429, { error: 'agent_go_live_required' }];
+  const out = await f.error('create_product_selection', args);
+  assert.ok(!out?.detail?.go_live_url);
+});
