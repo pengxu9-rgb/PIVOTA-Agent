@@ -498,6 +498,36 @@ function offerIsVariant(offer, vid) {
   return items.length > 0 && items.every((it) => it && sameVariant(it.variant_id, vid));
 }
 
+// A GTIN resolved to a single SKU is a hard constraint even when caller-supplied variant IDs are off.
+// An exact cart alone cannot override contradictory price, stock, checkout or verification evidence.
+function gtinSkuOffer(offer, sku) {
+  if (!offerIsVariant(offer, sku)) return null;
+  const source = offer.source || {};
+  const items = offer.internal_checkout_items;
+  if (items != null && (!Array.isArray(items) || items.some((item) => !item || !sameVariant(item.variant_id, sku)))) return null;
+  const ids = [
+    source.variant_id, offer.variant_id, offer.shopify_variant_id, offer.requires_live_verification?.lookup_variant_id,
+    offer.live_read?.variant_id, offer.live_verification?.variant_id,
+  ];
+  // A fallback may only be backed by unanimous internal checkout items, no cart or competing ID.
+  if (source.variant_match != null && source.variant_match !== 'exact') {
+    if (source.variant_match !== 'fallback' || !items?.length || offerCartVariant(offer) || ids.some((id) => id != null)) return null;
+  }
+  if (ids.some((id) => id != null && !sameVariant(id, sku))) return null;
+  if (offer.live_read?.status === 'verified' && !offer.live_read.variant_id) return null;
+  const { inspectUrlVariant } = require('../services/liveLane/getOffersAnchor');
+  const spec = offer.execution_spec || {};
+  for (const url of [offer.url, offer.product_url, offer.affiliate_url, source.canonical_url, spec.pdp_url, spec.cart_url]) {
+    if (typeof url === 'string' && url.length > 4096) return null;
+    const pin = inspectUrlVariant(url);
+    if (pin.invalid || (pin.variantId && !sameVariant(pin.variantId, sku))) return null;
+  }
+  // Never read, cache or project the sibling options and their prices along with the selected SKU.
+  if (!Array.isArray(offer.variants)) return offer;
+  const variants = offer.variants.filter((v) => v && sameVariant(v.variant_id, sku));
+  return { ...offer, variants, variant_count: variants.length };
+}
+
 function makeGetOffers(deps = {}) {
   // `readOffersLive` (optional): the merchant's own live read of the offers this answer returns, for a
   // DECLARED market (services/ucpLiveOfferRead). Absent, or answering nothing, the answer is unchanged.
@@ -551,7 +581,7 @@ function makeGetOffers(deps = {}) {
    * SHADOW never waits: the second call (a dry run, so the backend records no issued clicks) is fired and
    * logged when it settles, and the first pass is returned at once.
    */
-  async function mintLiveCarts(offers, { fetchArgs, market, currency, mode, secret }) {
+  async function mintLiveCarts(offers, { fetchArgs, market, currency, mode, secret, gtinSku }) {
     // No secret: the signer signs nothing, so nothing is asserted and no second call is made.
     if (mode !== liveVerification.MODES.SHADOW && mode !== liveVerification.MODES.ON) return offers;
     const shadow = mode === liveVerification.MODES.SHADOW;
@@ -578,7 +608,9 @@ function makeGetOffers(deps = {}) {
       for (const x of asserted) {
         const accepted = liveVerification.acceptedSecondPassOffer(second.offers, x.claims);
         if (!accepted) continue;
-        replacements.push({ index: x.index, offer: liveVerification.adoptLiveCartOffer(offers[x.index], accepted, { market }) });
+        const adopted = liveVerification.adoptLiveCartOffer(offers[x.index], accepted, { market });
+        const offer = gtinSku ? gtinSkuOffer(adopted, gtinSku) : adopted;
+        if (offer) replacements.push({ index: x.index, offer });
       }
       log('get_offers_live_cart', {
         mode,
@@ -905,7 +937,10 @@ function makeGetOffers(deps = {}) {
     // picks its own first eligible variant -- either would hand the agent another shade's cart (review of
     // #2438). Matched on the offer's own variant (execution_spec / source) or its checkout items.
     const namedVariant = variantIdEnabled && nonEmpty(p.variant_id) ? String(p.variant_id).trim() : '';
-    const fetched = namedVariant ? fetchedAll.filter((o) => offerIsVariant(o, namedVariant)) : fetchedAll;
+    const gtinSku = subjectResolution?.by === 'gtin' && resolvedPartner?.variantId;
+    const fetched = gtinSku
+      ? fetchedAll.map((o) => gtinSkuOffer(o, gtinSku)).filter(Boolean)
+      : namedVariant ? fetchedAll.filter((o) => offerIsVariant(o, namedVariant)) : fetchedAll;
     const withheldOtherVariant = fetchedAll.length - fetched.length;
     // No market declared: today's referral-only answer, every offer the backend returned.
     const { kept, withheld } = market
@@ -932,6 +967,11 @@ function makeGetOffers(deps = {}) {
         liveReadThrew = true;
       }
     }
+    // Check the merchant's answer before seller links, signing and projection.
+    if (gtinSku && market && typeof readOffersLive === 'function') {
+      offers = offers.map((o) => gtinSkuOffer(o, gtinSku)).filter(Boolean);
+    }
+    const lostSkuOnRead = gtinSku && cut.length > 0 && offers.length === 0;
     // A FLAGGED offer (its stored facts are stale; pivota-backend #2629) is served only when the merchant's
     // live read just verified it; otherwise it is withheld exactly as offers.resolve used to drop it.
     const beforeUnverified = offers.length;
@@ -948,7 +988,7 @@ function makeGetOffers(deps = {}) {
     // THE CART FOR A STALE OFFER THE LIVE READ JUST VERIFIED (GET_OFFERS_LIVE_CART). Fail-open: any failure
     // serves the answer above. (No declared market: no live read ran, so nothing can be asserted.)
     offers = await mintLiveCarts(offers, {
-      fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
+      fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(), gtinSku,
     });
     const subjectStatus = subjectResolution ? subjectResolution.status : null;
     // LIVE_LANE_SERVE=on or LIVE_LANE_SERVE_AGENT_IDS: bounded synchronous serve before returning.
@@ -992,7 +1032,8 @@ function makeGetOffers(deps = {}) {
             && offers.length > 0
             && offers.every((o) => o && o.in_stock === false),
           );
-          if (partnerUrlVar.invalid || soldOutUngroundedNamedVariant) {
+          // A catalog recommendation does not prove the exact SKU resolved from the barcode.
+          if (gtinSku || partnerUrlVar.invalid || soldOutUngroundedNamedVariant) {
             liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'skipped' };
           } else {
             const partnerProductUrl = subjectStatus === 'unresolved' ? rawPartnerUrl : null;
@@ -1057,7 +1098,7 @@ function makeGetOffers(deps = {}) {
     // nothing the currency filter had nothing to judge.
     let emptyReason = null;
     if (offerCount === 0) {
-      if (namedVariant && fetched.length === 0 && withheldOtherVariant > 0) emptyReason = 'variant_not_offered';
+      if (lostSkuOnRead || ((namedVariant || gtinSku) && fetched.length === 0 && withheldOtherVariant > 0)) emptyReason = 'variant_not_offered';
       // The LAST filter that emptied the answer names it: the live-verification one runs after currency.
       else if (withheldUnverified > 0) emptyReason = 'offer_needs_live_verification';
       else if (market && withheld > 0) emptyReason = 'no_offer_in_market_currency';

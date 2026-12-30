@@ -297,6 +297,131 @@ test('on: a resolved gtin carries the backend subject_resolution and names the p
   assert.equal(answer[pi.PARTNER_ANCHOR], undefined);
 });
 
+function gtinResponse(offers, sku_id = '34') {
+  return mapOffersResolveResponse({
+    status: 'success', input: { product_id: SIG_A, sku_id }, offers,
+    subject_resolution: { by: 'gtin', status: 'resolved' },
+  });
+}
+
+function exactOffer(variant_id = '34', extra = {}) {
+  return sampleOffer({ source: { variant_id, variant_match: 'exact' }, ...extra });
+}
+
+for (const market of ['US', undefined]) {
+  for (const variantIdEnabled of [false, true]) {
+    test(`GTIN SKU constrains ranking before the cut (market=${market}, explicit IDs=${variantIdEnabled})`, async () => {
+      const own = exactOffer('34', { variants: [{ variant_id: '777', price: 1 }, { variant_id: '34', price: 12 }], variant_count: 2 });
+      const r = recorder(gtinResponse([
+        exactOffer('777', { price: 1 }),
+        sampleOffer({ source: { variant_id: '34', variant_match: 'fallback' } }),
+        own,
+      ]));
+      const payload = { gtin: EAN13, market, limit: 1, ...(!variantIdEnabled ? { variant_id: '777' } : {}) };
+      const a = await makeGetOffers({ ...on, variantIdEnabled, fetchOffers: r.fetchOffers })({ payload });
+      assert.equal(r.calls[0].gtin, EAN13);
+      assert.equal(a.metadata.offer_count, 1);
+      assert.equal(a.best_offer.value.price, 12);
+      assert.deepEqual(a.signals[0].value.variants.map((v) => v.variant_id), ['34']);
+      assert.equal(a.signals[0].value.variant_count, 1);
+      assert.equal(own.variants.length, 2, 'do not mutate the backend response');
+    });
+  }
+}
+
+for (const [name, offer] of [
+  ['sibling', exactOffer('777')],
+  ['missing variant', sampleOffer()],
+  ['fallback even with matching cart', sampleOffer({ source: { variant_match: 'fallback', variant_id: '34' }, execution_spec: { variant_id: '34' } })],
+  ['sibling source with matching cart', exactOffer('777', { execution_spec: { variant_id: '34' } })],
+  ['sibling cart with matching source', exactOffer('34', { execution_spec: { cart_url: 'https://shop.invalid/cart/777:1' } })],
+  ['sibling checkout item', exactOffer('34', { internal_checkout_items: [{ variant_id: '34' }, { variant_id: '777' }] })],
+  ['mixed fallback items', sampleOffer({ source: { variant_match: 'fallback' }, internal_checkout_items: [{ variant_id: '34' }, { variant_id: '777' }] })],
+  ['fallback with items and matching cart', sampleOffer({ source: { variant_match: 'fallback' }, internal_checkout_items: [{ variant_id: '34' }], execution_spec: { variant_id: '34' } })],
+  ['fallback with items and copied SKU', sampleOffer({ source: { variant_match: 'fallback', variant_id: '34' }, internal_checkout_items: [{ variant_id: '34' }] })],
+  ['conflicting handoff PDP', exactOffer('34', { execution_spec: { pdp_url: URL + '?variant=777' } })],
+  ['ambiguous handoff PDP', exactOffer('34', { execution_spec: { pdp_url: URL + '?variant=34&variant=777' } })],
+  ['conflicting product page', exactOffer('34', { url: URL + '?variant=777' })],
+  ['conflicting lookup', exactOffer('34', { requires_live_verification: { lookup_variant_id: '777' } })],
+  ['unbound lookup', sampleOffer({ requires_live_verification: { lookup_variant_id: '43734829564039' } })],
+]) {
+  test(`GTIN SKU refuses ${name} before live reads or signing`, async () => {
+    const r = recorder(gtinResponse([offer]));
+    let reads = 0;
+    const a = await makeGetOffers({
+      ...on, fetchOffers: r.fetchOffers, readOffersLive: async () => { reads++; },
+    })({ payload: { gtin: EAN13, market: 'US' } });
+    assert.equal(reads, 0);
+    assert.equal(r.calls.length, 1);
+    assert.equal(a.best_offer, null);
+    assert.deepEqual(a.signals, []);
+    assert.equal(a.metadata.reason, 'variant_not_offered');
+  });
+}
+
+test('GTIN SKU cannot use an unbound merchant lookup to mint a cart for a different SKU', async () => {
+  const r = recorder(gtinResponse([sampleOffer({
+    requires_live_verification: { lookup_variant_id: '43734829564039' },
+    source: { type: 'external_seed', seed_id: 'eps_1', canonical_url: URL },
+  })], 'v_30ml'));
+  const a = await makeGetOffers({ ...on, fetchOffers: r.fetchOffers })({ payload: { gtin: EAN13, market: 'US' } });
+  assert.equal(a.metadata.reason, 'variant_not_offered');
+  assert.equal(a.signals.length, 0);
+});
+
+test('GTIN SKU keeps exact carts and checkout items and excludes unrelated catalog additions', async () => {
+  const r = recorder(gtinResponse([
+    sampleOffer({ execution_spec: { cart_url: 'https://shop.invalid/cart/34:1' } }),
+    sampleOffer({ source: { variant_match: 'fallback', variant_id: null }, internal_checkout_items: [{ variant_id: '34' }] }),
+  ]));
+  let calls = 0;
+  const liveLane = {
+    mode: () => 'on', doorCall: () => ({ synthetic: false, startedAtMs: 1 }), observe: () => {},
+    serve: async () => { calls++; return { offers: [exactOffer('777', { price: 1 })] }; },
+  };
+  const a = await makeGetOffers({ ...on, fetchOffers: r.fetchOffers, liveLane })({ payload: { gtin: EAN13, market: 'US' } });
+  assert.equal(calls, 0);
+  assert.equal(a.signals.length, 2);
+  assert.equal(a.metadata.live_lane.status, 'skipped');
+});
+
+test('GTIN SKU rejects an unrelated merchant read before signing or projecting it', async () => {
+  const id = '43734829564039';
+  const r = recorder(gtinResponse([exactOffer(id, {
+    source: { seed_id: 'eps_1', variant_id: id, variant_match: 'exact' },
+    requires_live_verification: { lookup_variant_id: id },
+  })], id));
+  const a = await makeGetOffers({
+    ...on, fetchOffers: r.fetchOffers,
+    readOffersLive: async ([o]) => ({ offers: [{ ...o, price: 1, live_read: { status: 'verified', variant_id: '99999999999999' } }] }),
+    liveCartMode: () => 'on', liveVerificationSecret: () => 'x'.repeat(40),
+  })({ payload: { gtin: EAN13, market: 'US' } });
+  assert.equal(r.calls.length, 1);
+  assert.equal(a.metadata.reason, 'variant_not_offered');
+  assert.deepEqual(a.signals, []);
+});
+
+test('GTIN SKU refuses a conflicting replacement cart before cache writes and keeps the exact first pass', async () => {
+  const id = '43734829564039';
+  const source = { type: 'external_seed', canonical_url: URL, seed_id: 'eps_1', variant_id: id, variant_match: 'exact' };
+  const r = recorder((args) => args.live_verifications
+    ? { offers: [sampleOffer({ source, in_stock: true, live_verification: { status: 'verified', variant_id: id },
+        execution_spec: { variant_id: id, cart_url: 'https://shop.invalid/cart/99999999999999:1?country=US' } })] }
+    : gtinResponse([sampleOffer({ source, requires_live_verification: { lookup_variant_id: id } })], id));
+  let writes = 0;
+  const a = await makeGetOffers({
+    ...on, fetchOffers: r.fetchOffers, priceCache: { recordVerifiedPrice: () => { writes++; } },
+    readOffersLive: async ([o]) => ({ offers: [{ ...o, live_read: {
+      status: 'verified', handle: 'serum', variant_id: id, currency: 'USD', amount: 12, available: true, host: 'shop.invalid',
+    } }] }),
+    liveCartMode: () => 'on', liveVerificationSecret: () => 'x'.repeat(40),
+  })({ payload: { gtin: EAN13, market: 'US' } });
+  assert.equal(r.calls.length, 2);
+  assert.equal(writes, 0);
+  assert.equal(a.signals.length, 1);
+  assert.equal(JSON.stringify(a).includes('99999999999999'), false);
+});
+
 test('on: ambiguous / unresolved: no offers, subject_resolution in metadata, partner_anchor internal only', async () => {
   for (const status of ['ambiguous', 'unresolved']) {
     const anchor = { gtin: EAN13, product_url: URL, product: { title: 'Serum' } };
@@ -443,13 +568,13 @@ test('on: the live-cart second pass asks for the RESOLVED product (and variant) 
   const flagged = {
     ...sampleOffer({ offer_id: 'of_seed', price: 25 }),
     requires_live_verification: { reasons: ['stale_snapshot'], price_stale: true, lookup_variant_id: '43734829564039' },
-    source: { type: 'external_seed', seed_id: 'eps_1', canonical_url: 'https://shop.invalid/products/serum' },
+    source: { type: 'external_seed', seed_id: 'eps_1', variant_match: 'exact', variant_id: '43734829564039', canonical_url: 'https://shop.invalid/products/serum' },
   };
   const calls = [];
   const fetchOffers = async (args) => {
     calls.push(args);
     return mapOffersResolveResponse({
-      status: 'success', input: { product_id: SIG_A, sku_id: 'v_30ml' }, offers: [flagged],
+      status: 'success', input: { product_id: SIG_A, sku_id: 'gid://shopify/ProductVariant/43734829564039' }, offers: [flagged],
       subject_resolution: { by: 'gtin', status: 'resolved' },
     });
   };
@@ -464,7 +589,7 @@ test('on: the live-cart second pass asks for the RESOLVED product (and variant) 
   assert.equal(calls[0].gtin, EAN13);
   const second = calls[1];
   assert.equal(second.product_id, SIG_A);
-  assert.equal(second.variant_id, 'v_30ml');
+  assert.equal(second.variant_id, 'gid://shopify/ProductVariant/43734829564039');
   for (const key of ['gtin', 'product_url', 'partner_product']) assert.equal(key in second, false, key);
   assert.ok(Array.isArray(second.live_verifications) && second.live_verifications.length === 1);
 });
