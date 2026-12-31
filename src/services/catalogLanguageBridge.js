@@ -52,6 +52,13 @@ function optionText(content) {
   return normalizeDimensions(content).replace(attr, key => ' ' + options.get(key) + ' ').replace(/\s+/gu,' ').trim();
 }
 
+// Only standalone, whole labels with a reversible spelling. Do not
+// replace individual syllables, map brands, or infer a missing measure.
+function attributeSpellings(label) {
+  const entry = attributes.find(([name]) => name === label);
+  return entry ? entry[1].split('|').filter(word => word.length > 1) : [];
+}
+
 function proof(text) {
   const normalized = optionText(text).toLowerCase();
   return {
@@ -123,4 +130,4 @@ function createLocalCatalogTranslator(translateSegment) {
   };
 }
 
-module.exports = { englishProjection, normalizeDimensions, createLocalCatalogTranslator, optionText, retains };
+module.exports = { englishProjection, normalizeDimensions, createLocalCatalogTranslator, optionText, retains, attributeSpellings };

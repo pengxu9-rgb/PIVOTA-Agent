@@ -25,7 +25,7 @@ const {
 } = require('./catalogNameSearch');
 const { isTestMerchantId, TEST_STORE_DOMAIN_PREFIXES } = require('./testMerchantPolicy');
 const { isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
-const { SEED_PROJECTED_OFFER_SOURCE_SYSTEMS } = require('./seedSearchOfferScope');
+const { SEED_PROJECTED_OFFER_SOURCE_SYSTEMS, seedCurrencySql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
 
 const SUITE_NAMES = Object.freeze(['unseen_100', 'exact_beauty_64', 'exact_non_beauty_45']);
@@ -389,7 +389,12 @@ function extractSeedPredicates(sql, params) {
   const headPred = compileLikeExpr(whereMatch[1], params);
   const markets = (bindValue(params, whereMatch[2]) || []).map(trimUpper);
 
-  const currencyMatch = sql.match(/ANY\(\$\d+::text\[\]\)\s+AND\s+\(CASE[\s\S]*?END\)\s*=\s*\$(\d+)/i);
+  // Currency can be checked outside the subquery that filters markets and links.
+  const measure = sql.match(/strpos\(normalize\(eps\.title, NFKC\), \$(\d+)::text\) > 0/i);
+  const currencyExpression = seedCurrencySql('eps');
+  const currencyAt = sql.lastIndexOf(currencyExpression);
+  const currencyMatch = currencyAt < 0 ? null
+    : sql.slice(currencyAt + currencyExpression.length).match(/^\s*=\s*\$(\d+)\b/);
   const minMatch = sql.match(/numeric\s+END\)\s*>=\s*\$(\d+)/i);
   const maxMatch = sql.match(/numeric\s+END\)\s*<=\s*\$(\d+)/i);
   const limitMatch = sql.match(/\bLIMIT\s+\$(\d+)/i);
@@ -399,6 +404,7 @@ function extractSeedPredicates(sql, params) {
 
   return {
     headPred,
+    requiredMeasure: measure ? String(bindValue(params, measure[1])) : null,
     markets,
     currency: trimUpper(bindValue(params, currencyMatch[1])),
     priceMin: minMatch ? Number(bindValue(params, minMatch[1])) : null,
@@ -572,6 +578,7 @@ function createInMemoryQueryWithBudget(corpus = {}) {
       if (trimLower(s.status || 'active') !== 'active') continue;
       const searchText = buildSeedSearchText(s);
       if (!f.headPred(searchText)) continue;
+      if (f.requiredMeasure && !String(s.title || '').normalize('NFKC').includes(f.requiredMeasure)) continue;
       if (!f.markets.includes(trimUpper(s.market))) continue;
       const currency = computeSeedCurrency(s);
       if (!currency || currency !== f.currency) continue;

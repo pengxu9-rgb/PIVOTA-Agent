@@ -564,4 +564,4 @@ function listingConflict(query, product, variant) {
   });
 }
 
-module.exports = { MAX_ORDER_STEPS, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
+module.exports = { MAX_ORDER_STEPS, optionsOf, assess, listedOptions, listedChoice, namedOption, coverage, confirmable, hasOptionRequest, listingAgrees, listingConflict };
