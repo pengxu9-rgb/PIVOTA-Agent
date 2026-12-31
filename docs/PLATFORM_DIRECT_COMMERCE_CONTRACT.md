@@ -43,11 +43,18 @@ Every search-to-purchase path MUST keep these four stages decoupled:
 
 ## 4. Anti-Drift Rules for Coding Agents
 
-1. **Confirm business-model assumptions first:** Never invent merchant-onboarding approval layers, synthetic ownership gates, or new offline validator pipelines unless explicitly requested.
-2. **Work in a `PIVOTA-Agent` git worktree off `origin/main`:** Do not accumulate unmerged patches in external scratch folders.
-3. **Verify platform-direct readiness before and after changes:**
+1. **Mandatory 5-Line Pre-Flight Check (before writing >50 lines of search, catalog, UCP, verification, or checkout code):** State explicitly:
+   - Target supply track (`shopify_global_catalog`, legacy `external_seed`, or `ucp_feed_{shopline,shoplazza,dhgate}`)
+   - Real production door / entry point (`src/server.js` or `mcp-server/src/...`)
+   - Pipeline stage being modified (Retrieval / Binding / Verification / Preview)
+   - Confirmation of zero merchant-onboarding assumptions
+   - Exact verification command (always include `npm run guard:platform-direct`)
+2. **Confirm business-model assumptions first:** Never invent merchant-onboarding approval layers, synthetic ownership gates, or new offline validator pipelines solely to satisfy a synthetic benchmark.
+3. **Work in a `PIVOTA-Agent` git worktree off `origin/main`:** Do not accumulate unmerged patches in external scratch folders.
+4. **Stop micro-patching after 2 rounds:** If you are adding word-by-word regex carve-outs or new validator files for <1% edge cases, pause and fix the underlying architectural boundary instead.
+5. **Verify platform-direct readiness & architecture guardrails before and after changes:**
    ```sh
-   node scripts/eval_platform_direct_readiness.cjs --mode offline
+   npm run guard:platform-direct
    ```
    For live/staging non-charging verification against Shopify Global Catalog API and legacy crawled products:
    ```sh

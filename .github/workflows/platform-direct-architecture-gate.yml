@@ -1,0 +1,74 @@
+name: Platform-Direct Architecture Gate
+
+on:
+  pull_request:
+    paths:
+      - "src/services/catalogNameSearch.js"
+      - "src/services/catalogOfferBinding.js"
+      - "src/services/catalogSearchQuery.js"
+      - "src/services/retailInputPrivacy.js"
+      - "src/services/recallStoredSource.js"
+      - "src/services/recallShopline.js"
+      - "src/services/recallUcpPlatformFeeds.js"
+      - "src/services/ucpLiveOfferRead.js"
+      - "src/services/liveMerchantSearchPrice.js"
+      - "src/server.js"
+      - "mcp-server/src/partnerNameSearchSurface.js"
+      - "mcp-server/src/globalCatalogServeDoor.js"
+      - "mcp-server/src/purchaseLink.js"
+      - "scripts/eval_platform_direct_readiness.cjs"
+      - "tests/platform_direct_architecture_gate.node.test.cjs"
+      - "tests/catalog_holistic_offer_readiness.node.test.cjs"
+      - "mcp-server/test/recallUcpPlatformFeeds.test.js"
+      - "mcp-server/test/recallShopline.test.js"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - ".cursor/rules/platform-direct-commerce.mdc"
+      - ".github/pull_request_template.md"
+      - "docs/PLATFORM_DIRECT_COMMERCE_CONTRACT.md"
+      - ".github/workflows/platform-direct-architecture-gate.yml"
+      - "package.json"
+  workflow_dispatch: {}
+
+concurrency:
+  group: platform-direct-architecture-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  platform_direct_gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install
+        run: npm ci
+
+      - name: Test preflight
+        run: npm run test:preflight
+
+      - name: Platform-direct architecture & readiness gate
+        run: npm run guard:platform-direct
+
+      - name: Search, privacy & purchase-link regressions
+        run: |
+          node --test \
+            tests/catalog_name_search.node.test.cjs \
+            tests/catalog_name_search_live_price.node.test.cjs \
+            tests/catalog_semantic_candidates.node.test.cjs \
+            tests/catalog_language_bridge.node.test.cjs \
+            tests/catalog_sku_evidence_reader.node.test.cjs \
+            tests/local_catalog_model.node.test.cjs \
+            tests/catalog_contact_privacy.node.test.cjs \
+            tests/catalog_private_identity.node.test.cjs \
+            tests/retail_input_privacy.node.test.cjs \
+            tests/ucp_live_offer_read.node.test.cjs \
+            tests/live_merchant_search_price.node.test.cjs \
+            tests/purchase_link.node.test.cjs

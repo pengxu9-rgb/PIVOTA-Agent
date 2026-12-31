@@ -8,7 +8,8 @@ Before changing search, catalog, UCP feeds, live verification, or AgenPaz checko
 - Pivota works with store platforms directly (**Shopify Global Catalog API**, **legacy crawled `external_product_seeds`/`external_seed`**, and **UCP feeds for SHOPLINE, Shoplazza, and DHgate**), NOT individual merchant onboarding.
 - Never reject `external_seed` or platform-feed offers for lacking an onboarded `internal_merchant` record; use `binding_mode: 'platform_direct'` (`catalogOfferBinding.js`) → `prepare_purchase` (`item_source: 'cart_link'`).
 - Never gate candidate retrieval on commerce filters (`price_min`, `price_max`, `in_stock_only`) or live/freshness verification flags.
-- Run `node scripts/eval_platform_direct_readiness.cjs --mode offline` to verify platform-direct readiness.
+- Before editing >50 lines of search/catalog/UCP/checkout code, state the 5-line Pre-Flight Check (supply track, real door, stage boundary, zero merchant-onboarding assumptions, verification command). Stop micro-patching regex carve-outs after 2 rounds and fix the structural boundary instead.
+- Run `npm run guard:platform-direct` to verify platform-direct readiness and architectural guardrails.
 
 ## A fresh worktree has no dependencies — run `npm ci` before any test
 
