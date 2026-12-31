@@ -142,6 +142,8 @@ suite('representative offer availability on real PostgreSQL', () => {
         ['Expiry Date: 17 November 2001', 0], ['Exp: Dec-2001', 0], ['Expires 08/30/2001', 0],
         ['EXP: 2099-11-12. Expiration Date: 17-Apr-2001', 0], ['Expiry: Jan 2099', 1],
         ['Introduced 2001-01-01, expires 12 months after opening', 1],
+        ['[Expire date untill ] EXP 2025.03.14', 0], ['[Expire date untill ] EXP 2099.03.14', 1],
+        ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
       ]) {
         await db.query('UPDATE catalog_products SET description = $1', [copy]);
         expect(await feed()).toHaveLength(count);
@@ -151,6 +153,23 @@ suite('representative offer availability on real PostgreSQL', () => {
         await db.query('UPDATE catalog_offers SET offer_payload = $1::jsonb', [JSON.stringify({ priceValidUntil: deadline })]);
         expect(await feed()).toHaveLength(count);
       }
+      // Quote expiry (price_valid_until) hides the product from shopping feeds (priced_only: true / default)
+      // while explicit informational discovery (priced_only: false) retains safe unpriced identity.
+      await db.query(`UPDATE catalog_offers SET offer_payload = '{"price_valid_until":"2000-01-01"}'`);
+      const infoQuoteExpired = await getProductEntityIndexFeed(
+        { market: 'US', priced_only: false },
+        { query: (sql, args) => db.query(sql, args) },
+      );
+      expect(infoQuoteExpired.products).toHaveLength(1);
+      expect(infoQuoteExpired.products[0].price_amount).toBeNull();
+      expect(infoQuoteExpired.products[0].price_currency).toBeNull();
+      // Physical lot expiry (expiry_date or listing copy) stays excluded even on priced_only: false.
+      await db.query(`UPDATE catalog_offers SET offer_payload = '{"expiry_date":"2000-01-01"}'`);
+      const infoLotExpired = await getProductEntityIndexFeed(
+        { market: 'US', priced_only: false },
+        { query: (sql, args) => db.query(sql, args) },
+      );
+      expect(infoLotExpired.products).toHaveLength(0);
       await db.query("UPDATE catalog_offers SET offer_payload = jsonb_build_object('expiry_date', (now() AT TIME ZONE 'UTC')::date)");
       expect(await feed()).toHaveLength(1);
     } finally {
@@ -424,6 +443,102 @@ suite('the served listing is the product\'s best offer across its listings', () 
     await db.query("INSERT INTO catalog_skus(sku_key, product_key, source_variant_id) VALUES ('extra','b','789123')");
     await db.query("UPDATE catalog_skus SET source_variant_id = 'unknown' WHERE product_key IN ('d','e')");
     expect((await feed()).map(r => r.content_key)).toEqual(['ck_a', 'ck_b', 'ck_c', 'ck_d', 'ck_e']);
+  });
+
+  test('regression: CATKIN 1 shade vs 10 shades on same page stay separate with intact sig IDs and stable pagination', async () => {
+    const catkinUrl = 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm';
+    await seed([
+      { key: 'catkin_one', contentKey: 'ck_catkin_one', title: 'CATKIN Tinted Glossy Lip Balm', url: catkinUrl, offers: [{ price: 15.99 }] },
+      { key: 'catkin_ten', contentKey: 'ck_catkin_ten', title: 'CATKIN Tinted Glossy Lip Balm', url: catkinUrl, offers: [{ price: 15.99 }] },
+    ]);
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_151b4e66473dd8e806db74c373ad8e0a', brand = 'Catkin' WHERE product_key = 'catkin_one'");
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_58f5fa61a1daf3544b1352ad', brand = 'Catkin' WHERE product_key = 'catkin_ten'");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '400005' WHERE product_key = 'catkin_one'");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '400001' WHERE product_key = 'catkin_ten'");
+    for (let i = 2; i <= 10; i += 1) {
+      await db.query(
+        'INSERT INTO catalog_skus(sku_key, product_key, source_variant_id) VALUES ($1, $2, $3)',
+        [`sku_catkin_ten_${i}`, 'catkin_ten', `40000${i}`],
+      );
+    }
+    const rows = await feed();
+    expect(rows.map((r) => r.product_entity_id).sort()).toEqual([
+      'sig_151b4e66473dd8e806db74c373ad8e0a',
+      'sig_58f5fa61a1daf3544b1352ad',
+    ]);
+    const page1 = await getProductEntityIndexFeed({ market: 'US', limit: 1 }, { query: (sql, args) => db.query(sql, args) });
+    const page2 = await getProductEntityIndexFeed({ market: 'US', limit: 1, cursor: page1.cursor_info.next_cursor }, { query: (sql, args) => db.query(sql, args) });
+    expect([page1.products[0].product_entity_id, page2.products[0].product_entity_id].sort()).toEqual([
+      'sig_151b4e66473dd8e806db74c373ad8e0a',
+      'sig_58f5fa61a1daf3544b1352ad',
+    ]);
+  });
+
+  test('regression: TIRTIR 100 mL vs 15 mL keep distinct cards and public identities', async () => {
+    await seed([
+      { key: 'tirtir_100', contentKey: 'ck_tirtir_100', title: 'Collagen Lifting Eye Cream 100ml', url: 'https://tirtir.global/products/collagen-lifting-eye-cream', offers: [{ price: 28 }] },
+      { key: 'tirtir_15', contentKey: 'ck_tirtir_15', title: 'TIRTIR Collagen Lifting Eye Cream (15ml)', url: 'https://eyurs.com/products/tirtir-collagen-lifting-eye-cream-15ml', offers: [{ price: 19 }] },
+    ]);
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_94a72ce6f9981007a38ff78a15999197', brand = 'TIRTIR' WHERE product_key = 'tirtir_100'");
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_c47fc1df1cc1dbb8ea37443749c32df8', brand = 'TIRTIR' WHERE product_key = 'tirtir_15'");
+    const rows = await feed();
+    expect(rows.map((r) => r.product_entity_id).sort()).toEqual([
+      'sig_94a72ce6f9981007a38ff78a15999197',
+      'sig_c47fc1df1cc1dbb8ea37443749c32df8',
+    ]);
+  });
+
+  test('regression: removed/suppressed variant does not pollute native_variant_ids while sibling remains available', async () => {
+    const url = 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm';
+    await seed([
+      { key: 'active_one', contentKey: 'ck_a', title: 'Lip Balm', url, offers: [{ price: 15 }] },
+      { key: 'had_removed_sibling', contentKey: 'ck_b', title: 'Lip Balm', url: 'http://catkin.com/products/catkin-tinted-glossy-lip-balm/', offers: [{ price: 15 }] },
+    ]);
+    await db.query("UPDATE catalog_skus SET source_variant_id = '500001' WHERE product_key IN ('active_one', 'had_removed_sibling')");
+    // Removed sibling has a non-numeric ID and suppressed_at set; it must NOT poison active native_variant_ids.
+    await db.query("INSERT INTO catalog_skus(sku_key, product_key, source_variant_id, suppressed_at) VALUES ('sku_removed', 'had_removed_sibling', 'removed_legacy', now())");
+    await db.query("INSERT INTO catalog_offers(offer_id, sku_key, product_key, merchant_effective_price, currency, availability, market) VALUES ('offer_removed', 'sku_removed', 'had_removed_sibling', 5, 'USD', 'in_stock', 'US')");
+    const rows = await feed();
+    // Both cards now have identical active variant set ['500001'] and normalized URL -> collapsed cleanly to 1 card, serving the $15 active sibling (never the $5 suppressed variant).
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].price_amount)).toBe(15);
+    expect(rows[0].native_variant_ids).toEqual(['500001']);
+  });
+
+  test('regression: Singapore expiry statement from losing seller never leaks title or description onto winning US seller', async () => {
+    await seed([
+      {
+        key: 'cocomo_sg',
+        contentKey: 'ck_cosrx_propolis',
+        title: '[EXPIRATION IMMINENT] [COSRX] Full Fit Propolis Synergy Toner 150ml',
+        url: 'https://cocomo.sg/products/cosrx-full-fit-propolis-synergy-toner',
+        age: 0, // newest -> row_rank = 1
+        offers: [{ price: 12, availability: 'in_stock', market: 'US' }],
+      },
+      {
+        key: 'cosrx_us',
+        contentKey: 'ck_cosrx_propolis',
+        title: 'COSRX Full Fit Propolis Synergy Toner',
+        url: 'https://www.cosrx.com/products/full-fit-propolis-synergy-toner',
+        age: 5,
+        offers: [{ price: 22, availability: 'in_stock', market: 'US' }],
+      },
+    ]);
+    await db.query(`UPDATE catalog_products SET description =
+      CASE WHEN product_key = 'cocomo_sg'
+        THEN 'Ready stock in Singapore. Listed expiry: 19 June 2020. Please confirm batch with COCOMO.'
+        ELSE 'Official US stock of Full Fit Propolis Synergy Toner 150ml.'
+      END`);
+    const rows = await feed();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].merchant_id).toBe('merch_cosrx_us');
+    expect(rows[0].product_name).toBe('COSRX Full Fit Propolis Synergy Toner');
+    expect(rows[0].product_description).toBe('Official US stock of Full Fit Propolis Synergy Toner 150ml.');
+    expect(rows[0].product_name).not.toContain('EXPIRATION');
+    expect(rows[0].product_description).not.toContain('Singapore');
+    expect(Number(rows[0].price_amount)).toBe(22);
+    // Public identity stays intact on the representative.
+    expect(rows[0].product_entity_id).toBe('sig_cocomo_sg');
   });
 
   const OHLOLLY = { key: 'ohlolly', title: 'Oat Gel Cream', offers: [

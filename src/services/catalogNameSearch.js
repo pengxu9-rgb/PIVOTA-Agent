@@ -1375,13 +1375,39 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
   const effectiveSourceVariantId = skuConflictsWithPinnedUrl
     ? null
     : (rawSkuVariant || anyPinnedUrlVariant || null);
+  // Size/pack qualifier guard: prevent family-grain content_key collapse from merging distinct sizes
+  // (e.g. TIRTIR 100 mL vs 15 mL) or refills/multi-packs when rows lack explicit variant IDs.
+  const titleStr = String(row.title || '').toLowerCase();
+  const sizeMatches = [...titleStr.matchAll(/\b(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|ml|l|kg|g|oz)\b/gi)]
+    .map((m) => `${Number(m[1])}${m[2].toLowerCase().replace(/[^a-z]/g, '')}`);
+  const packTokens = [];
+  if (/\brefills?\b/i.test(titleStr)) packTokens.push('refill');
+  const packM = /\b(?:(\d+)\s*[- ]?pack|pack\s+of\s+(\d+)|(\d+)\s*\+\s*(\d+))\b/i.exec(titleStr);
+  if (packM) packTokens.push(`pack:${packM[1] || packM[2] || `${packM[3]}+${packM[4]}`}`);
+  else if (/\bduo\b/i.test(titleStr)) packTokens.push('pack:2');
+  else if (/\btrio\b/i.test(titleStr)) packTokens.push('pack:3');
+  const familyQualifier = [...new Set([...sizeMatches, ...packTokens])].sort().join('|');
+  const payloadVariantIds = [
+    ...(hasPayloadVariants ? payload.variants : []),
+    ...(hasPayloadSeedVariants ? payloadSeed.variants : []),
+  ]
+    .map((v) => String((v && (v.variant_id || v.id || v.sku_id)) || '').trim())
+    .filter(Boolean);
+  const variantScopeKey = effectiveSourceVariantId
+    ? `v:${effectiveSourceVariantId}`
+    : payloadVariantIds.length > 0
+      ? `vs:${[...new Set(payloadVariantIds)].sort().join(',')}`
+      : '';
   const normalized = {
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,
     product_key: row.product_key || null,
     // Internal only. Do not change the public product ID or mix seller fields.
     resolvedFamily: !effectiveSourceVariantId && !hasPayloadVariants && !hasPayloadSeedVariants
-      && !skuConflictsWithPinnedUrl ? row.content_key : null,
+      && !skuConflictsWithPinnedUrl && row.content_key
+      ? (familyQualifier ? `${row.content_key}::${familyQualifier}` : row.content_key)
+      : null,
+    ...(variantScopeKey ? { resolvedVariantScope: variantScopeKey } : {}),
     source_product_id: row.source_product_id || null,
     ...(effectiveSourceVariantId ? { source_variant_id: effectiveSourceVariantId } : {}),
     merchant_id: row.merchant_id || null,
@@ -1941,7 +1967,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return String(a.row.product_id || a.row.title || '').localeCompare(String(b.row.product_id || b.row.title || ''));
   });
 
-  // Same-page deduplication ("the same page only once").
+  // Same-page deduplication ("the same page only once"), preserving distinct
+  // pinned variants or differing multi-variant option scopes on the same page
+  // (e.g. a 1-shade listing vs a 10-shade listing on the same storefront URL).
   const seenKeys = new Set();
   const seenPages = new Set();
   const seenFamilies = new Set();
@@ -1949,7 +1977,10 @@ async function searchCatalogByName(input = {}, deps = {}) {
   let dedupedCount = 0;
   for (const entry of survivingEntries) {
     const idKey = entry.row.product_key || entry.row.source_product_id || null;
-    const pageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
+    const rawPageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
+    const pageKey = rawPageKey && entry.row.resolvedVariantScope
+      ? `${rawPageKey}#${entry.row.resolvedVariantScope}`
+      : rawPageKey;
     const family = entry.row.resolvedFamily;
     if ((family && seenFamilies.has(family)) || (idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
       dedupedCount += 1;

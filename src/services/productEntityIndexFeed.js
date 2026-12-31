@@ -6,7 +6,7 @@ const {
   EXTERNAL_SEED_MERCHANT_ID,
 } = require('./externalSeedProducts');
 const { activeCatalogProductSourceWhere } = require('./activeCatalogSourceSql');
-const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
+const { currentOfferSql, currentPhysicalLotSql, currentListingSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 
 // ADR-018 connection layer, JS twin of pivota-backend
@@ -564,6 +564,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   // JS gate stays as defence-in-depth: they fail independently, and the JS one
   // also covers a lane that is not this SQL.
   const pricedOnly = payload.priced_only === true || payload.pricedOnly === true;
+  const explicitUnpriced = payload.priced_only === false || payload.pricedOnly === false;
   const pricedOnlyWhere = pricedOnly
     ? "AND best_offer.price_amount IS NOT NULL AND best_offer.price_currency IS NOT NULL"
     : '';
@@ -618,13 +619,15 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         SELECT
           s.product_key,
           -- Same page and price can represent a single shade or a whole range.
-          -- Keep cards separate unless both have complete, comparable Shopify IDs.
+          -- Keep cards separate unless both have complete, comparable Shopify IDs
+          -- across ACTIVE (non-suppressed) variants.
           CASE WHEN bool_and(s.source_variant_id IS NOT NULL AND s.source_variant_id ~ '^[0-9]{6,}$')
                THEN array_agg(DISTINCT s.source_variant_id ORDER BY s.source_variant_id)
           END AS native_variant_ids,
           COUNT(DISTINCT o.offer_id)::int AS offer_count
         FROM catalog_skus s
         LEFT JOIN catalog_offers o ON o.sku_key = s.sku_key
+        WHERE s.suppressed_at IS NULL
         GROUP BY s.product_key
       ),
       canonical_rows AS (
@@ -739,6 +742,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.merchant_id,
           ranked.merchant_name,
           ranked.source_product_id,
+          ranked.product_name,
+          ranked.brand,
+          ranked.image_url,
           ranked.canonical_url,
           ranked.native_variant_ids,
           ranked.catalog_track,
@@ -751,7 +757,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           listing_offer.availability_tier,
           listing_offer.offer_id
         FROM ranked
-        ${us ? 'INNER' : 'LEFT'} JOIN LATERAL (
+        ${us && !explicitUnpriced ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
             COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
             o.currency AS price_currency,
@@ -776,9 +782,20 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             o.offer_id ASC
           LIMIT 1
         ) listing_offer ON TRUE
-        ${us ? '' : `WHERE listing_offer.offer_id IS NOT NULL OR NOT EXISTS (
-          SELECT 1 FROM catalog_offers existing WHERE existing.product_key = ranked.product_key
-        )`}
+        ${us && !explicitUnpriced
+          ? ''
+          : us && explicitUnpriced
+            ? `WHERE ${currentListingSql('ranked.product_name',
+                "coalesce(nullif(trim(ranked.product_description), ''), ranked.product_payload->>'description', ranked.product_payload#>>'{snapshot,description}')")}
+              AND NOT EXISTS (
+                SELECT 1 FROM catalog_offers lot_o
+                WHERE lot_o.product_key = ranked.product_key
+                  AND lot_o.suppressed_at IS NULL
+                  AND NOT ${currentPhysicalLotSql('lot_o.offer_payload')}
+              )`
+            : `WHERE listing_offer.offer_id IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM catalog_offers existing WHERE existing.product_key = ranked.product_key
+              )`}
       ),
       best_listing AS (
         SELECT DISTINCT ON (content_key) *
@@ -802,14 +819,17 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.canonical_url AS destination_url,
           COALESCE(ranked.pivota_canonical_url, best_offer.canonical_url) AS canonical_url,
           regexp_replace(lower(coalesce(best_offer.canonical_url, ranked.pivota_canonical_url, '')), '^https?://(?:www\\.)?([^/]+).*$','\\1') AS domain,
-          ranked.product_name,
-          ranked.image_url,
+          COALESCE(nullif(trim(best_offer.product_name), ''), ranked.product_name) AS product_name,
+          COALESCE(nullif(trim(best_offer.image_url), ''), ranked.image_url) AS image_url,
           best_offer.price_amount AS price_amount,
           best_offer.price_currency AS price_currency,
           best_offer.availability AS availability,
-          COALESCE(ranked.brand, '') AS brand,
+          COALESCE(nullif(trim(best_offer.brand), ''), ranked.brand, '') AS brand,
           COALESCE(ranked.category, ranked.product_type, '') AS category,
-          COALESCE(best_offer.product_payload, '{}'::jsonb) AS seed_data,
+          CASE
+            WHEN best_offer.price_amount IS NULL THEN COALESCE(best_offer.product_payload, '{}'::jsonb) - 'price' - 'price_amount' - 'price_currency' - 'currency' - 'offers'
+            ELSE COALESCE(best_offer.product_payload, '{}'::jsonb)
+          END AS seed_data,
           ranked.updated_at AS source_updated_at,
           COALESCE(stats.sort_updated_at, ranked.updated_at, '1970-01-01T00:00:00Z'::timestamptz) AS sort_updated_at,
           ranked.updated_at AS identity_updated_at,
@@ -854,7 +874,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
                      AND nullif(trim(product_name), '') IS NOT NULL
                      AND price_amount > 0 AND price_currency IS NOT NULL
                      AND native_variant_ids IS NOT NULL
-                   THEN destination_url ELSE source_listing_ref END,
+                   THEN regexp_replace(regexp_replace(lower(destination_url), '^https?://(?:www\\.)?', 'https://'), '/+$', '')
+                   ELSE source_listing_ref END,
               native_variant_ids,
               lower(trim(brand)), lower(trim(product_name)), price_amount, price_currency, availability
             ORDER BY (product_entity_id IS NOT DISTINCT FROM elected_canonical_sig_id) DESC,
