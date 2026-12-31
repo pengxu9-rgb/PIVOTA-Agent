@@ -749,7 +749,8 @@ function makeGetOffers(deps = {}) {
         if (timer && typeof timer.unref === 'function') timer.unref();
       });
       const readPromise = Promise.resolve(
-        readOffersLive(liveOffers, { market, currency: marketCurrency, ...(ctx.freshMerchantRead === true ? { freshMerchantRead: true } : {}) }),
+        // Preserve the input identity even if a reader mutates its argument.
+        readOffersLive(liveOffers.map(o => ({ ...o })), { market, currency: marketCurrency, ...(ctx.freshMerchantRead === true ? { freshMerchantRead: true } : {}) }),
       ).then((v) => ({ timedOut: false, value: v }), () => ({ timedOut: false, error: true }));
       const outcome = await Promise.race([readPromise, deadline]);
       if (outcome.timedOut) return fallbackOutcome({ timed_out: true });
@@ -780,6 +781,14 @@ function makeGetOffers(deps = {}) {
         const o = verified.offers[i];
         if (!o || typeof o !== 'object') {
           if (ruleSettled) stats.dropped_unverified_rule_settled += 1;
+          continue;
+        }
+        // The reader can refresh commercial facts, never swap a selected listing.
+        if ((orig.variant_id && !sameVariant(o.variant_id, orig.variant_id))
+          || (orig.shopify_variant_id && !sameVariant(o.shopify_variant_id, orig.shopify_variant_id))
+          || o.merchant_domain !== orig.merchant_domain
+          || o.product_url !== orig.product_url || o.url !== orig.url) {
+          stats.error = true;
           continue;
         }
         const status = o.live_read && typeof o.live_read.status === 'string' ? o.live_read.status : null;
@@ -1124,6 +1133,7 @@ function makeGetOffers(deps = {}) {
               if (!storedAnchor) anchorSource = 'none';
             }
           }
+          const requestedVariant = namedVariant || resolvedPartner?.variantId || null;
           // Main-route identity resolution when offers.resolve returned zero local offers for a known product ID:
           // resolve product identity directly from local catalog intelligence so live cross-platform seller
           // discovery can run without depending on a stale cached commercial offer.
@@ -1131,7 +1141,7 @@ function makeGetOffers(deps = {}) {
             !storedAnchor
             && subjectStatus !== 'unresolved'
             && resolveProductAnchor
-            && !(namedVariant && withheldOtherVariant > 0)
+            && !(requestedVariant && withheldOtherVariant > 0)
             && nonEmpty(resolvedPartnerId || productId)
           ) {
             const remForIdentity = typeof liveLane.remainingBudgetMs === 'function'
@@ -1145,14 +1155,16 @@ function makeGetOffers(deps = {}) {
                 const idRef = await Promise.race([
                   Promise.resolve(resolveProductAnchor({
                     productId: resolvedPartnerId || productId,
-                    ...(namedVariant ? { variantId: namedVariant } : {}),
+                    ...(requestedVariant ? { variantId: requestedVariant } : {}),
                   })).catch(() => null),
                   new Promise((resolve) => {
                     idTimer = setTimeout(() => resolve(null), idTimeoutMs);
                     if (idTimer && typeof idTimer.unref === 'function') idTimer.unref();
                   }),
                 ]);
-                const catalogAnchor = anchorFromCatalogProduct(idRef, { productId: resolvedPartnerId || productId });
+                const catalogAnchor = anchorFromCatalogProduct(idRef, {
+                  productId: resolvedPartnerId || productId, variantId: requestedVariant,
+                });
                 if (catalogAnchor) {
                   storedAnchor = catalogAnchor;
                   anchorSource = 'catalog_identity';
@@ -1182,7 +1194,9 @@ function makeGetOffers(deps = {}) {
             && anchorOffersForStockCheck.length > 0
             && anchorOffersForStockCheck.every((o) => o && o.in_stock === false),
           );
-          if (partnerUrlVar.invalid || soldOutUngroundedNamedVariant) {
+          const missingSelection = requestedVariant && subjectStatus !== 'unresolved'
+            && !sameVariant(storedAnchor?.variant_id, requestedVariant);
+          if (partnerUrlVar.invalid || missingSelection || soldOutUngroundedNamedVariant) {
             liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'skipped' };
           } else {
             const partnerProductUrl = subjectStatus === 'unresolved' ? rawPartnerUrl : null;

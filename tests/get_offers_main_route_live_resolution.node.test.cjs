@@ -915,10 +915,14 @@ test('Founder Policy Option (a): real UCP live reader verifies handle agreement,
 });
 
 test('negative cases: readOffersLive timeout never fabricates verified price and never displaces local offer at cap', async () => {
+  // At 650 ms the judge has exactly 200 ms after its two reserves. A
+  // single wall-clock tick would skip the verifier we intend to exercise.
+  const c = clock();
+  let hungReads = 0;
   const logger = captureLogger();
   const catalog = makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '600001', { priceMinor: 1400 })]);
   const judge = makeFakeJudge();
-  const lane = makeLane({ catalog, judge, env: { LIVE_LANE_SERVE: 'on', LIVE_LANE_SERVE_BUDGET_MS: '650' }, now: Date.now, logger });
+  const lane = makeLane({ catalog, judge, env: { LIVE_LANE_SERVE: 'on', LIVE_LANE_SERVE_BUDGET_MS: '650' }, now: c.now, logger });
 
   const localUnverified = {
     offer_id: 'of_local_1',
@@ -935,17 +939,21 @@ test('negative cases: readOffersLive timeout never fabricates verified price and
 
   // Hanging readOffersLive simulates live merchant timeout within remaining budget.
   const hangingRead = (list) => {
-    if (list.some((o) => o.source === 'shopify_global_catalog')) return new Promise(() => {});
+    if (list.some((o) => o.source === 'shopify_global_catalog')) {
+      hungReads += 1;
+      return new Promise(() => {});
+    }
     return Promise.resolve({ offers: list, stats: { checked: 0 } });
   };
 
   const outFull = await onDoor(() => makeGetOffers({
-    now: Date.now,
+    now: c.now,
     fetchOffers: async () => ({ offers: [localUnverified], product_group_id: 'pg_anua' }),
     readOffersLive: hangingRead,
     liveLane: lane,
-  })({ product_id: 'sig_anua', market: 'US', limit: 1 }), { door: 'mcp', synthetic: false, startedAtMs: Date.now() });
+  })({ product_id: 'sig_anua', market: 'US', limit: 1 }), { door: 'mcp', synthetic: false, startedAtMs: c.now() });
 
+  assert.equal(hungReads, 1);
   assert.equal(outFull.signals.length, 1);
   assert.equal(outFull.signals[0].value.merchant_id, 'm_a', 'timed-out unverified live offer cannot displace local offer');
   assert.equal(outFull.signals[0].value.merchant_price_verified, false);
@@ -955,18 +963,19 @@ test('negative cases: readOffersLive timeout never fabricates verified price and
     catalog: makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '600002', { priceMinor: 1400 })]),
     judge: makeFakeJudge(),
     env: { LIVE_LANE_SERVE: 'on', LIVE_LANE_SERVE_BUDGET_MS: '650' },
-    now: Date.now,
+    now: c.now,
   });
   const outEmpty = await onDoor(() => makeGetOffers({
-    now: Date.now,
+    now: c.now,
     fetchOffers: async () => ({
       offers: [{ ...localUnverified, requires_live_verification: { reason: 'price_stale', lookup_variant_id: '111' } }],
       product_group_id: 'pg_anua',
     }),
     readOffersLive: hangingRead,
     liveLane: lane2,
-  })({ product_id: 'sig_anua', market: 'US', limit: 3 }), { door: 'mcp', synthetic: false, startedAtMs: Date.now() });
+  })({ product_id: 'sig_anua', market: 'US', limit: 3 }), { door: 'mcp', synthetic: false, startedAtMs: c.now() });
 
+  assert.equal(hungReads, 2);
   assert.equal(outEmpty.signals.length, 1);
   assert.equal(outEmpty.signals[0].value.merchant_price_verified, false, 'timeout must not fabricate verified price');
   assert.equal(outEmpty.signals[0].value.stock_verified, false, 'timeout must not fabricate verified stock');
@@ -1208,4 +1217,50 @@ test('server.js main route wires resolveProductAnchor onto makeGetOffers', () =>
   const snippet = src.slice(idx, idx + 5000);
   assert.match(snippet, /resolveProductAnchor:\s*resolveGetOffersProductAnchor/);
   assert.match(src, /resolveGetOffersProductAnchor\s*=\s*async[\s\S]{0,400}resolveCatalogProductRefFromPivotaSignature/);
+});
+
+test('offerless signature must independently prove the requested variant before supplier discovery', async () => {
+  const host = 'anua.invalid';
+  const url = 'https://anua.invalid/products/anua-rice-enzyme-powder';
+  const productId = 'sig_1f4b91e5c555df0bef1e79922f015629';
+  const cases = [
+    ['matching', '910001', {}, true],
+    ['GID', 'gid://shopify/ProductVariant/910001', {}, true],
+    ['sibling', '910002', {}, false],
+    ['verification swapped SKU', '910001', {}, true, { variant_id: 'gid://shopify/ProductVariant/910002' }],
+    ['verification swapped seller', '910001', {}, true, { merchant_domain: 'different.invalid' }],
+    ['missing', '910001', { canonical_url: url }, false],
+    ['unbound request', '910001', { canonical_url: url, product_payload: { variants: [{ id: '910001' }] } }, false],
+    ['ambiguous', '910001', { canonical_url: url + '?variant=910001&variant=910002' }, false],
+    ['different signature', '910001', { pivota_signature_id: 'sig_222' }, false],
+    ['conflicting destination', '910001', { destination_url: url + '?variant=910002' }, false],
+    ['conflicting alias', '910001', { pivota_canonical_url: url + '?variant=910002' }, false],
+    ['conflicting seed', '910001', { product_payload: { seed_data: { variant_id: '910002' } } }, false],
+    ['suppressed', '910001', { suppressed_at: '2026-10-01' }, false],
+    ['ineligible', '910001', { signature_serving_eligible: false }, false],
+  ];
+  for (const [label, requested, extra, allowed, substitution] of cases) {
+    const catalog = makeFakeCatalog([makeCatalogProduct(host, '910001', { gtin: '08809640732512' })]);
+    const judge = makeFakeJudge();
+    const out = await onDoor(() => makeGetOffers({
+      variantIdEnabled: true, now: clock().now,
+      fetchOffers: async () => ({ offers: [], product_group_id: null }),
+      resolveProductAnchor: async () => ({
+        pivota_signature_id: productId, title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g',
+        brand: 'Anua', canonical_url: url + '?variant=910001',
+        product_payload: { gtin: '08809640732512' }, ...extra,
+      }),
+      readOffersLive: async list => {
+        const read = makeLiveVerifier({ [host]: { status: 'verified', currency: 'USD', price: 19, in_stock: true } });
+        const result = await read(list);
+        if (substitution && result.offers.length) Object.assign(result.offers[0], substitution);
+        return result;
+      },
+      liveLane: makeLane({ catalog, judge }),
+    })({ product_id: productId, variant_id: requested, market: 'US' }));
+    assert.equal(catalog.calls.length, Number(allowed), label);
+    assert.equal(judge.calls.length, Number(allowed), label);
+    assert.equal(out.signals.length, Number(allowed && !substitution), label);
+    if (allowed && !substitution) assert.equal(out.signals[0].value.variant_id, 'gid://shopify/ProductVariant/910001');
+  }
 });

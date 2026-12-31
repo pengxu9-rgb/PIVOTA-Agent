@@ -274,16 +274,42 @@ function anchorFromPartnerInput({ partnerText = null, partnerUrl = null, partner
  * (e.g. `catalog_products` by `sig_*`) when `offers.resolve` returned zero local offers.
  * Carries product identity only (never stale commercial price/currency) and fails closed on suppressed records.
  */
-function anchorFromCatalogProduct(ref, { productId = null } = {}) {
+function anchorFromCatalogProduct(ref, { productId = null, variantId = null } = {}) {
   if (!isObj(ref)) return null;
-  if (ref.suppression_reason || ref.suppressed_at) return null;
+  if (ref.suppression_reason || ref.suppressed_at || ref.signature_serving_eligible === false) return null;
+  if (productId && ref.pivota_signature_id && productId !== ref.pivota_signature_id) return null;
   const title = text(ref.title) || text(ref.catalog_title);
   if (!title) return null;
   const payload = isObj(ref.product_payload) ? ref.product_payload : {};
   const seedData = isObj(payload.seed_data) ? payload.seed_data : {};
-  const url = [ref.canonical_url, ref.destination_url, seedData.canonical_url, seedData.destination_url].map(httpsUrl).find(Boolean) || null;
+  // An offerless product lookup resolves the parent only. The request is
+  // never evidence for a selected option, nor is a list of sibling variants.
+  const snapshot = isObj(seedData.snapshot) ? seedData.snapshot : {};
+  const carriers = [ref, payload, seedData, snapshot];
+  const urls = carriers.flatMap(row => [row.canonical_url, row.destination_url, row.pivota_canonical_url, row.product_url]);
+  const url = urls.map(httpsUrl).find(Boolean) || null;
   const host = url ? hostOf(url) : null;
-  const urlVar = url ? inspectUrlVariant(url) : { variantId: null, invalid: false };
+  const selected = new Set();
+  for (const raw of urls) {
+    if (!raw) continue;
+    const pin = inspectUrlVariant(raw);
+    if (pin.invalid) return null;
+    if (pin.variantId) {
+      if (!host || !httpsUrl(raw) || hostOf(raw) !== host) return null;
+      selected.add(pin.variantId);
+    }
+  }
+  for (const row of carriers) {
+    for (const raw of [row.variant_id, row.source_variant_id]) {
+      if (raw == null) continue;
+      const key = comparableVariantKey(raw);
+      if (!key) return null;
+      selected.add(key);
+    }
+  }
+  if (selected.size > 1) return null;
+  const [selectedId = null] = selected;
+  if (variantId && (!host || !selectedId || comparableVariantKey(variantId) !== selectedId)) return null;
   return {
     source: 'pivota_catalog',
     host,
@@ -296,7 +322,7 @@ function anchorFromCatalogProduct(ref, { productId = null } = {}) {
     image_url: httpsUrl(ref.image_url) || httpsUrl(ref.catalog_image_url),
     gtin: id(ref.gtin) || id(payload.gtin) || id(payload.barcode) || id(seedData.gtin) || id(seedData.barcode),
     product_id: id(ref.pivota_signature_id) || id(ref.product_id) || id(productId),
-    variant_id: !urlVar.invalid ? urlVar.variantId : null,
+    variant_id: selectedId,
   };
 }
 
