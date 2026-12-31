@@ -33146,6 +33146,8 @@ function recallServeOptions() {
     getSellerProof: getRecallSellerProof,
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
+      require('./services/recallUcpPlatformFeeds').createShoplazzaSource(dbModuleForLaneDeadlines.queryWithBudget),
+      require('./services/recallUcpPlatformFeeds').createDhgateSource(dbModuleForLaneDeadlines.queryWithBudget),
       require('./services/recallAffiliate').createAffiliateSource(dbModuleForLaneDeadlines.queryWithBudget),
     ],
   };

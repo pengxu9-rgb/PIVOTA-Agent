@@ -2,6 +2,14 @@
 
 Repo-specific notes for Claude Code sessions in PIVOTA-Agent.
 
+## Authoritative Commerce Model: Platform-Direct (NOT Merchant Onboarding)
+
+Before changing search, catalog, UCP feeds, live verification, or AgenPaz checkout, read **`docs/PLATFORM_DIRECT_COMMERCE_CONTRACT.md`**:
+- Pivota works with store platforms directly (**Shopify Global Catalog API**, **legacy crawled `external_product_seeds`/`external_seed`**, and **UCP feeds for SHOPLINE, Shoplazza, and DHgate**), NOT individual merchant onboarding.
+- Never reject `external_seed` or platform-feed offers for lacking an onboarded `internal_merchant` record; use `binding_mode: 'platform_direct'` (`catalogOfferBinding.js`) → `prepare_purchase` (`item_source: 'cart_link'`).
+- Never gate candidate retrieval on commerce filters (`price_min`, `price_max`, `in_stock_only`) or live/freshness verification flags.
+- Run `node scripts/eval_platform_direct_readiness.cjs --mode offline` to verify platform-direct readiness.
+
 ## A fresh worktree has no dependencies — run `npm ci` before any test
 
 `git worktree add` does not bring `node_modules` across (it is gitignored), so a brand-new worktree

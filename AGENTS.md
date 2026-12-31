@@ -1,5 +1,16 @@
 # Project Overview: Pivota Shopping Agent
 
+> **IMPORTANT — Authoritative Architecture Contract (Read First):**
+> Before modifying search, catalog, UCP feeds, live price/stock verification, or AgenPaz checkout, read **[docs/PLATFORM_DIRECT_COMMERCE_CONTRACT.md](docs/PLATFORM_DIRECT_COMMERCE_CONTRACT.md)**.
+>
+> Key invariants (do not violate or contradict):
+> 1. **Platform-direct supply, NOT merchant onboarding:** Real supply comes from **Shopify Global Catalog API**, **legacy crawled products** (`external_product_seeds` / mirrored `external_seed`), and **UCP platform feeds** (`shopline`, `shoplazza`, `dhgate` via `ucp_feed_polls`/`ucp_feed_records`). Never reject these sources for lacking an onboarded `internal_merchant` approval, and never invent merchant-onboarding approval frameworks.
+> 2. **Storefront-link checkout (`cart_link`):** AgenPaz `prepare_purchase` / `start_purchase` works directly on verified `(merchant_domain, product_url, variant_id)` selectors (`?variant=` for Shopify/Shoplazza, `?sku=` for SHOPLINE, canonical storefront paths for DHgate).
+> 3. **Decouple stages:** Never disable candidate generation (multilingual, lexical, semantic, platform feeds) when commerce filters (`price_min`, `price_max`, `in_stock_only`) or live/freshness verification flags are active.
+> 4. **Verify against `node scripts/eval_platform_direct_readiness.cjs --mode offline`** and work in a git worktree off `origin/main` (never detached external scratch folders).
+
+---
+
 You are a coding assistant running inside Cursor/Codex.  
 In this repository your primary job is to help design and implement a user-facing **“Pivota Shopping Agent”**.
 
