@@ -138,6 +138,18 @@ export function createRemoteMcpAdapter(surface, opts = {}) {
             if (params.name === "search_catalog" && market != null && typeof market !== "string") {
               throw invalidSearchMarket(market);
             }
+            // The capability is private to the native name-primary wrapper.
+            // Never pass this request to callTool, a cache, or a supplier.
+            if (params.name === "search_catalog" && typeof authenticate === "function" &&
+                typeof surface[retailPrivacy.LOCAL_MODEL_SEARCH] === "function") {
+              const local = await surface[retailPrivacy.LOCAL_MODEL_SEARCH](args, sessionContext);
+              if (local) {
+                noteToolCall(observe, () => ({ tool_registered: true, ...resultCountOf(local, params.name) }));
+                const reply = ok(id, marked(formatResult(inSandbox ? sandbox.markSandboxToolValue(local) : local, params.name)));
+                reply.headers["cache-control"] = "private, no-store";
+                return reply;
+              }
+            }
             throw new ToolValidationError("Send only product details. Omit personal and itinerary information.");
           }
           if (params.name === "search_catalog" && params.arguments?.catalog !== undefined) {

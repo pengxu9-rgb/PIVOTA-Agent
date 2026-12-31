@@ -16,9 +16,15 @@
 // Sequential bounded DB reads (at most 2 queries, never wide parallel fan-out) respect
 // `DB_POOL_MAX=6` and enforce wall-clock deadlines via `queryWithBudget`.
 
+const { approvedStore, approvedListing } = require('./catalogSkuPipeline');
+const { boundProductEvidence } = require('./catalogProductEvidence');
+const { verifyVariantEvidence } = require('./catalogVariantEvidence');
+const { semanticCandidates, semanticScore, bestSemantic, exactProjection } = require('./catalogSemanticCandidates');
+const { englishProjection, normalizeDimensions } = require('./catalogLanguageBridge');
+const { structuredIntent, missingCompatibility } = require('./catalogQueryIntent');
 const { catalogListingVariant } = require('./catalogListingVariant');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
-const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./catalogSearchQuery');
+const { scrubQuery, hasProductWords, hasSensitiveCatalogText, localCatalogQuery, localReviewedCatalogQuery } = require('./catalogSearchQuery');
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
@@ -28,6 +34,16 @@ const { observeNameReads } = require('./nameSearchReadProof');
 const { servedMarkets } = require('./servedMarkets');
 const { extractExcludedStrictIngredientIds, excludeProductsNamingIngredients } = require('../findProductsMulti/strictIngredientQuery');
 const { PRICE_READ_AT, oldPriceMode, withholdOldPrices } = require('./searchOldPrice');
+const {
+  OFFER_BINDING,
+  buildOfferBinding,
+  conflictsWithOffer,
+  negativeStock,
+  attachOfferBinding,
+  getOfferBinding,
+  reconcileOfferBindingAfterVerification,
+  evaluateOfferForAgenPazPreview,
+} = require('./catalogOfferBinding');
 const { isoOrNull } = require('./listPriceTiers');
 const { namesSandbox } = require('../config/platform');
 
@@ -49,6 +65,7 @@ const MIN_OVERLAY_REMAINING_MS = 50;
 const OVERLAY_BATCH_SIZE = 20;
 const MAX_BACKFILL_ROUNDS = 3;
 const PRICE_CHECKED_AT_RETRY_MS = 10 * 60 * 1000;
+const OVERLAY_CONFLICT = Symbol('offer evidence conflict');
 const OVERLAY_CARD_INDEX = Symbol('pivota.catalogNameSearch.overlayIndex');
 const CONNECTED_FIRST_PARTY = Symbol('pivota.catalogNameSearch.connectedFirstParty');
 
@@ -131,6 +148,25 @@ const TRAILING_PRODUCT_HEAD_NOUNS = Object.freeze([
   'basket', 'bin', 'can', 'pillow', 'blanket', 'towel', 'sheet', 'rug', 'mat', 'candle', 'lamp',
   'watch', 'keyboard', 'speaker', 'earbud', 'headphone', 'charger', 'cable', 'adapter', 'monitor',
   'tent', 'backpack', 'tote', 'umbrella', 'notebook', 'roller', 'dumbbell', 'shaver', 'razor',
+]);
+
+// Known retail product head nouns permitted as a SQL LIKE anchor for local-only
+// English shopping-command queries ("Show me purchase options for ..."). Kept
+// separate from TRAILING_PRODUCT_HEAD_NOUNS so modifier-collision rules stay unchanged.
+const LOCAL_SHOPPING_HEAD_NOUNS = new Set([
+  ...TRAILING_PRODUCT_HEAD_NOUNS,
+  'hose', 'runner', 'tube', 'pole', 'fabric', 'jar', 'clip', 'hook', 'vinegar', 'bag', 'box',
+  'yarn', 'plate', 'lock', 'lead', 'rope', 'pitcher', 'hamper', 'bead', 'water', 'sponge',
+  'strip', 'tape', 'carton', 'suitcase', 'oil', 'colander', 'card', 'hub', 'nozzle', 'cube',
+  'pasta', 'rice', 'tea', 'salt', 'zipper', 'filter', 'canvas', 'rack', 'tray', 'mirror',
+  'strainer', 'ruler', 'punch', 'teapot', 'diffuser', 'weight', 'band', 'cup', 'lid', 'brush',
+  'pen', 'marker', 'paint', 'needle', 'scissor', 'glove', 'apron', 'curtain', 'hanger', 'scale',
+  'timer', 'grater', 'peeler', 'whisk', 'spatula', 'opener', 'thermos', 'cooler', 'lantern',
+  'compass', 'hammock', 'stool', 'chair', 'stand', 'mount', 'drive', 'mouse', 'stylus', 'tripod',
+  'strap', 'pouch', 'wallet', 'sleeve', 'cover', 'protector', 'tag', 'label', 'folder', 'binder',
+  'stapler', 'clock', 'fan', 'heater', 'humidifier', 'purifier', 'vacuum', 'iron', 'steamer',
+  'dryer', 'blender', 'toaster', 'grinder', 'press', 'brewer', 'infuser', 'milk', 'sauce',
+  'spice', 'coffee', 'noodle', 'flour', 'sugar', 'honey', 'syrup', 'bean', 'oat', 'nut', 'seed',
 ]);
 
 // Format words that remain valid after functional heads like "sunscreen" ("Sunscreen Spray SPF 50").
@@ -285,11 +321,13 @@ function extractExcludedPhrases(rawQuery) {
 /**
  * Parse a scrubbed query into required product head terms, ordering modifiers, and exclusions.
  */
-function parseNameSearchQuery(scrubbedText) {
+function parseNameSearchQuery(scrubbedText, forceStructured = false) {
   const raw = String(scrubbedText || '').trim();
   if (!raw) return null;
   const excludedIngredientIds = extractExcludedStrictIngredientIds(raw);
-  const { cleaned, excludedPhrases } = extractExcludedPhrases(raw);
+  const intent = structuredIntent(raw, foldNameText, forceStructured);
+  if (intent?.invalid) return null;
+  const { cleaned, excludedPhrases } = extractExcludedPhrases(intent?.content || raw);
   const rawTokens = foldNameText(cleaned).split(' ').filter(Boolean).slice(0, MAX_QUERY_WORDS);
   if (!rawTokens.length) return null;
 
@@ -307,8 +345,10 @@ function parseNameSearchQuery(scrubbedText) {
     return true;
   };
 
-  const coreTokens = coreRaw.filter(isMeaningful);
-  const tailTokens = tailRaw.filter(isMeaningful);
+  const coreTokens = (intent?.core || coreRaw).filter(isMeaningful);
+  const tailTokens = intent
+    ? rawTokens.filter((t, i, a) => isMeaningful(t, i, a) && !coreTokens.includes(t))
+    : tailRaw.filter(isMeaningful);
   if (!coreTokens.length) return null;
 
   // Peel trailing measurement tokens ("sunscreen spf 50" -> head "sunscreen", modifiers ["spf", "50"]).
@@ -359,7 +399,8 @@ function parseNameSearchQuery(scrubbedText) {
   // Keep non-ingredient excluded phrases for title-level exclusion checks too.
   const allAskedTokens = new Set([...rawTokens.map(singularize), ...headTerms, ...modifierTerms]);
   return {
-    normalizedFull: foldNameText(raw),
+    intent,
+    normalizedFull: foldNameText(intent ? raw.normalize('NFKC') : raw),
     normalizedPositive,
     headTerms,
     headPhrase,
@@ -510,9 +551,10 @@ function computeNameMatch(row, parsed) {
   const isCatalog = row.source_table === 'catalog_products';
   // External seeds are strictly post-verified against `title` ONLY so `search_text` / descriptions never match.
   const matchSource = titleText || (isCatalog ? String(row.name_norm || '') : '');
-  const normTitle = foldNameText(matchSource);
+  const normTitle = parsed.intent ? parsed.intent.normalizeTitle(matchSource) : foldNameText(matchSource);
   if (!normTitle) return null;
 
+  if (parsed.intent && !parsed.intent.matches(titleText, row.brand)) return null;
   const headMatched = matchesProductHead(normTitle, parsed);
   if (!headMatched) return null;
   if (hasConflictingHeadNoun(normTitle, parsed)) return null;
@@ -563,20 +605,38 @@ function computeNameMatch(row, parsed) {
 function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false, includePriceCheckedAt = false }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
-  const headSql = parsed.headTerms.length > 1
-    ? `(${parsed.headTerms.map((t) => `p.name_norm LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
-    : `(${parsed.headAlternatives.map((alt) => {
+  const predicate = (request) => request.headTerms.length > 1
+    ? `(${request.headTerms.map((t) => `p.name_norm LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
+    : `(${request.headAlternatives.map((alt) => {
         const words = alt.split(' ').filter(Boolean);
         if (words.length === 1) return `p.name_norm LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
         return `(${words.map((w) => `p.name_norm LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
       }).join(' OR ')})`;
 
+  const reviewedKeyOnly = parsed._reviewedKeyOnly === true;
+  // Share one candidate cap, eligibility filter and timeout. Do not rewrite
+  // the original head or let a second query retry a failed first read.
+  const nativeHead = reviewedKeyOnly ? '' : predicate(parsed);
+  const headSql = reviewedKeyOnly
+    ? ''
+    : (parsed.english ? `(${nativeHead} OR ${predicate(parsed.english)})` : nativeHead);
+  // A match only on English metadata cannot satisfy the alternate path
+  // for a non-English title. Reject it before the shared window fills.
+  const languageSql = !reviewedKeyOnly && parsed.english
+    ? `AND (${nativeHead} OR p.title COLLATE "C" !~ '[㐀-䶿一-鿿ぁ-ゖァ-ヺ가-힣]')`
+    : '';
+
   const marketsBind = bind(markets);
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);
+  // Avoid filling the window with unrelated sizes. NFKC matches the
+  // title verifier. The exact unit and value are still checked there.
+  const measure = reviewedKeyOnly ? null : parsed.intent?.requiredMeasure;
+  const measureSql = measure ? `AND strpos(normalize(p.title, NFKC), ${bind(measure)}::text) > 0` : '';
 
   const offerFilters = [
     'o.suppressed_at IS NULL',
+    'o.suppression_reason IS NULL',
     'COALESCE(o.merchant_effective_price, o.list_price) > 0',
     `upper(trim(coalesce(o.currency, ''))) = ${currencyBind}`,
     `(nullif(upper(trim(coalesce(o.market, ''))), '') IS NULL OR upper(trim(o.market)) = ANY(${marketsBind}::text[]))`,
@@ -614,13 +674,37 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
   const singleUrlConflictSql = (col) => `(coalesce(${col}, '') ~ '[?&]selling_plan=' OR coalesce(${col}, '') ~ '[?&]variant=([&#]|$)' OR coalesce(${col}, '') ~ '[?&]variant=[^&#]+.*[?&]variant=')`;
   const urlHasConflictSql = `(${singleUrlConflictSql('p.canonical_url')} OR ${singleUrlConflictSql('p.pivota_canonical_url')} OR (coalesce(p.canonical_url, '') ~ '[?&]variant=' AND coalesce(p.pivota_canonical_url, '') ~ '[?&]variant=' AND ${canonPinSql} <> ${pivotaPinSql}))`;
 
-  const sql = `
+  // The neighbor set may not displace a single literal candidate. Both
+  // arms use the same eligibility predicates, offer checks and SQL budget.
+  // Project stronger provenance proof for semantic-only display.
+  const supplemental = parsed.semantic || parsed.productEvidence;
+  const storeHost = parsed.productEvidence && approvedStore(parsed.productEvidence);
+  const storeBind = storeHost && bind(storeHost);
+  const storeProof = storeHost ? `(lower(p.source_domain) = ${storeBind} AND EXISTS (
+    SELECT 1 FROM merchant_stores bound_store
+    WHERE bound_store.merchant_id = p.merchant_id AND bound_store.status = 'active'
+      AND bound_store.platform = 'shopify' AND lower(bound_store.domain) = ${storeBind}
+  )) AS store_bound,` : '';
+  const semanticOffer = supplemental ? `,
+             upper(trim(o.market)) AS evidence_market,
+             (s.sku_key NOT LIKE '%::canonical' AND s.product_key = p.product_key
+              AND s.merchant_id = p.merchant_id AND o.merchant_id = p.merchant_id
+              AND s.platform = p.platform AND s.source_product_id = p.source_product_id
+              AND s.currency = o.currency AND o.merchant_effective_price > 0
+              AND o.inventory_quantity > 0 AND o.availability = 'in_stock'
+              AND o.suppression_reason IS NULL AND s.suppression_reason IS NULL
+              AND ${normSkuVariantSql} = ${pinnedUrlVariantSql}
+              AND ${normSkuVariantSql} <> p.product_key
+              AND ${normSkuVariantSql} NOT LIKE '%-default'
+              AND ${normSkuVariantSql} <> 'default') AS semantic_sku` : '';
+  const select = (where, vectorOnly) => `
     SELECT
       COALESCE(m.merchant_id, p.merchant_id) AS merchant_id,
       m.merchant_name,
       p.product_key,
       p.platform,
       p.source_product_id,
+      p.source_domain,
       p.title,
       p.brand,
       p.product_type,
@@ -634,12 +718,20 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.source_system,
       p.name_norm,
       p.product_payload,
+      offer.offer_id,
+      offer.sku_key,
+      offer.offer_market,
       offer.source_variant_id,
       offer.currency,
       COALESCE(offer.merchant_effective_price, offer.list_price) AS price,
       offer.availability,
       offer.inventory_quantity,
       offer.availability_tier,${offerOuterExtraSql}
+      ${storeProof}
+      ${supplemental ? `offer.evidence_market, (offer.semantic_sku AND p.suppression_reason IS NULL
+        AND m.status = 'active' AND m.indexable IS TRUE AND p.sync_status = 'live'
+        AND p.platform <> 'external_seed' AND p.catalog_track = 'internal_merchant') AS semantic_bound,
+        ${vectorOnly ? 'TRUE' : 'FALSE'} AS vector_only,` : ''}
       'catalog_products'::text AS source_table
     FROM catalog_products p
     INNER JOIN index_pipeline_state ips
@@ -647,13 +739,21 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
      AND ips.serving_eligible = TRUE
     LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id
     CROSS JOIN LATERAL (
-      SELECT s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
-             o.inventory_quantity,${offerInnerExtraSql} ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier
+      SELECT o.offer_id, coalesce(s.sku_key, o.sku_key) AS sku_key,
+             upper(trim(coalesce(o.market, ''))) AS offer_market,
+             s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
+             o.inventory_quantity,${offerInnerExtraSql} ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier${semanticOffer}
       FROM catalog_offers o
       LEFT JOIN catalog_skus s
         ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
-        AND (s.sku_key IS NULL OR s.suppressed_at IS NULL)
+        AND (s.sku_key IS NULL OR (s.suppressed_at IS NULL AND s.suppression_reason IS NULL))
+        AND (p.platform IS DISTINCT FROM 'shopify' OR (
+          p.sync_status = 'live' AND o.merchant_id = p.merchant_id
+          AND s.sku_key IS NOT NULL AND s.product_key = p.product_key
+          AND s.merchant_id = p.merchant_id AND s.platform = p.platform
+          AND s.source_product_id = p.source_product_id
+        ))
         AND NOT ${urlHasConflictSql}
         AND (NOT (${urlHasVariantSql}) OR (${normSkuVariantSql} <> '' AND ${normSkuVariantSql} = ${pinnedUrlVariantSql}))
         AND ${offerWhereSql}
@@ -665,28 +765,62 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
                o.offer_id ASC
       LIMIT 1
     ) offer
-    WHERE ${headSql}
+    WHERE ${where}
+      ${measureSql}
       AND p.suppressed_at IS NULL
+      AND p.suppression_reason IS NULL
+      ${vectorOnly ? '' : languageSql}
       AND coalesce(p.sync_status, 'live') = 'live'
       AND ${activeCatalogProductSourceWhere('p', 'm')}
       ${externalSeedUnavailableWhere}
       ${merchantClause}
       ${marketWhere}
-    LIMIT ${limitBind}
   `;
+  if (reviewedKeyOnly) {
+    // Soft-flagged local CJK query verified in-memory against the reviewed SKU index:
+    // ONLY the opaque catalog product_key reaches SQL; zero raw user text enters SQL.
+    const keyBind = bind([parsed.productEvidence.product_key]);
+    return { sql: `${select(`p.product_key = ANY(${keyBind}::text[])`, true)} LIMIT ${limitBind}`, params };
+  }
+  const lexical = select(headSql, false) + ` LIMIT ${limitBind}`;
+  if (!supplemental) return { sql: lexical, params };
+  // Only opaque catalog keys reach SQL. Reserve the first free position
+  // for a seller-linked candidate without evicting any literal result.
+  const keys = new Set();
+  if (parsed.productEvidence) keys.add(parsed.productEvidence.product_key);
+  if (parsed.semantic) for (const key of parsed.semantic.scores.keys()) keys.add(key);
+  const keyBind = bind([...keys]);
+  const neighbors = select(`p.product_key = ANY(${keyBind}::text[])`, true);
+  const sql = `WITH lexical AS MATERIALIZED (${lexical}),
+    neighbors AS (
+      ${neighbors}
+      AND NOT EXISTS (SELECT 1 FROM lexical l WHERE l.product_key = p.product_key)
+      ORDER BY array_position(${keyBind}::text[], p.product_key::text)
+      LIMIT greatest(0, ${limitBind}::bigint - (SELECT count(*) FROM lexical))
+    )
+    SELECT * FROM lexical UNION ALL SELECT * FROM neighbors
+    LIMIT ${limitBind}`;
   return { sql, params };
 }
 
-function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false }) {
+function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false, includeEnglishProjection = false }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
-  const headSql = parsed.headTerms.length > 1
-    ? `(${parsed.headTerms.map((t) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
-    : `(${parsed.headAlternatives.map((alt) => {
+  const seedPredicate = (req) => req.headTerms.length > 1
+    ? `(${req.headTerms.map((t) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
+    : `(${req.headAlternatives.map((alt) => {
         const words = alt.split(' ').filter(Boolean);
         if (words.length === 1) return `eps.search_text LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
         return `(${words.map((w) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
       }).join(' OR ')})`;
+  const nativeHead = seedPredicate(parsed);
+  const useEnglish = Boolean(includeEnglishProjection && parsed.english);
+  const headSql = useEnglish
+    ? `(${nativeHead} OR ${seedPredicate(parsed.english)})`
+    : nativeHead;
+  const languageSql = useEnglish
+    ? `AND (${nativeHead} OR eps.title COLLATE "C" !~ '[㐀-䶿一-鿿ぁ-ゖァ-ヺ가-힣]')`
+    : '';
   const marketsBind = bind(markets);
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);
@@ -723,6 +857,7 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
     FROM external_product_seeds eps
     WHERE eps.status = 'active'
       AND ${headSql}
+      ${languageSql}
       AND upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])
       AND ${seedCurrencySql('eps')} = ${currencyBind}
       AND ${extraClauses.join('\n      AND ')}
@@ -799,7 +934,8 @@ function parseUrlVariantSelector(rawUrl, restateIds = []) {
   const tokens = [];
   let sawParam = false;
   for (const [k, v] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() !== 'variant') continue;
+    const param = k.trim().toLowerCase();
+    if (param !== 'variant' && param !== 'sku') continue;
     sawParam = true;
     const tok = canonicalCardVariantToken(v, restateIds);
     if (!tok) return { variantId: null, conflict: true };
@@ -1296,6 +1432,8 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
       ...(resolvedVariant.sourceVariantId ? { source_variant_id: resolvedVariant.sourceVariantId } : {}),
       merchant_id: seedSellerId,
       merchant_name: row.domain || seedData.merchant_display_name || snapshot.merchant_display_name || null,
+      source_domain: typeof row.domain === 'string' && row.domain.trim() ? row.domain.trim() : null,
+      offer_market: typeof row.market === 'string' && row.market.trim() ? row.market.trim().toUpperCase() : null,
       platform: 'external_seed',
       title: row.title || null,
       brand: row.brand || seedData.brand || snapshot.brand || seedData.vendor || snapshot.vendor || null,
@@ -1396,6 +1534,15 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     product_payload: row.product_payload || null,
     is_first_party: row.is_first_party === true,
     _variant_conflict: skuConflictsWithPinnedUrl,
+    _semantic_bound: row.semantic_bound === true && !!rawSkuVariant && rawSkuVariant === anyPinnedUrlVariant,
+    offer_id: typeof row.offer_id === 'string' && row.offer_id.trim() ? row.offer_id.trim() : null,
+    sku_key: row.sku_key || null,
+    source_domain: typeof row.source_domain === 'string' && row.source_domain.trim() ? row.source_domain.trim() : null,
+    offer_market: typeof row.offer_market === 'string' && row.offer_market.trim() ? row.offer_market.trim().toUpperCase() : null,
+    price_checked_at: row.price_checked_at || null,
+    store_bound: row.store_bound === true,
+    _evidence_market: row.evidence_market || null,
+    _vector_only: row.vector_only === true,
   };
   if (trackPriceReadAt && Object.prototype.hasOwnProperty.call(row, 'price_checked_at')) {
     // Only catalog_offers.price_checked_at dates a catalog row (NEVER product_payload.seed_data.snapshot.extracted_at).
@@ -1411,7 +1558,7 @@ function availabilityTierOf(row) {
   return 0;
 }
 
-function toServedCard(entry) {
+function toServedCard(entry, { servingMarket = null, servingCurrency = null } = {}) {
   const { row, match, isConnected } = entry;
   const inStock = availabilityTierOf(row) === 1
     ? false
@@ -1423,6 +1570,9 @@ function toServedCard(entry) {
     : (row.source_table === 'external_product_seeds' || String(row.platform || '').toLowerCase() === 'external_seed'
         ? 'external_seed'
         : 'catalog');
+  const matchMethod = entry.localized
+    ? 'localized_sku'
+    : (entry.semantic ? 'semantic' : (entry.translated ? 'translated' : 'literal'));
   const card = {
     product_id: row.product_id,
     ...(row.product_key ? { product_key: row.product_key } : {}),
@@ -1449,6 +1599,8 @@ function toServedCard(entry) {
     in_stock: inStock,
     ...(row.catalog_track ? { catalog_track: row.catalog_track } : {}),
     is_connected_store: isConnected,
+    ...(entry.semantic ? { informational_only: true, match_method: 'semantic' } : {}),
+    ...(entry.localized ? { informational_only: true, match_method: 'localized_sku' } : {}),
     name_match: {
       tier: match.tier,
       exact: match.exact,
@@ -1463,6 +1615,10 @@ function toServedCard(entry) {
   if (isConnectedFirstPartyRow(row)) {
     card[CONNECTED_FIRST_PARTY] = true;
   }
+  attachOfferBinding(
+    card,
+    buildOfferBinding(row, { servingMarket, servingCurrency, matchMethod }),
+  );
   return card;
 }
 
@@ -1477,6 +1633,7 @@ function isWithheldCard(card) {
 
 function cardViolatesConstraints(card, { priceMin, priceMax, inStockOnly, servingCurrency }) {
   if (!card || typeof card !== 'object') return 'dropped';
+  if (card[OVERLAY_CONFLICT]) return card[OVERLAY_CONFLICT];
   if (priceMin != null || priceMax != null) {
     if (isWithheldCard(card) && card.commerce_verification.price_trusted === false) return 'withheld_constraint';
     const cardCurrency = typeof card.currency === 'string' ? card.currency.trim().toUpperCase() : '';
@@ -1492,6 +1649,7 @@ function cardViolatesConstraints(card, { priceMin, priceMax, inStockOnly, servin
     if (card.in_stock === false || card.available === false) return 'stock';
     if (typeof card.availability === 'string' && isUnavailableAvailabilityText(card.availability)) return 'stock';
     if (card.inventory_quantity !== null && card.inventory_quantity !== undefined && Number(card.inventory_quantity) <= 0) return 'stock';
+    if (card.in_stock !== true && card.available !== true) return 'stock';
   }
   return null;
 }
@@ -1541,7 +1699,16 @@ function runWithholdOnBatch(batchCards, { mode, nowMs }) {
   for (let j = 0; j < checkIndexes.length; j += 1) {
     const nextCard = checkedRows[j];
     const origCard = checkCards[j];
-    if (nextCard !== origCard && isWithheldCard(nextCard)) counts.withheld_count += 1;
+    if (nextCard !== origCard && isWithheldCard(nextCard)) {
+      counts.withheld_count += 1;
+      const origBinding = getOfferBinding(origCard);
+      if (origBinding) {
+        attachOfferBinding(
+          nextCard,
+          reconcileOfferBindingAfterVerification(origBinding, nextCard, { nowMs, withheld: true }),
+        );
+      }
+    }
     out[checkIndexes[j]] = nextCard;
   }
   return { rows: out, counts };
@@ -1603,13 +1770,26 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
           restateIds,
         );
         // Never adopt a live price mutation that answered for a different sibling variant ID than the card's bound variant.
-        if (origVariant && retVariant && origVariant !== retVariant) {
-          next = { ...orig };
+        if ((origVariant && retVariant && origVariant !== retVariant)
+            || conflictsWithOffer(getOfferBinding(orig), next)) {
+          // Keep the original informational card only on unfiltered searches.
+          const currencyChanged = next.currency !== orig.currency;
+          next = { ...orig, [OVERLAY_CONFLICT]: currencyChanged ? 'currency' : 'dropped' };
+          if (getOfferBinding(orig)) attachOfferBinding(next, getOfferBinding(orig));
         } else {
           if (orig.source_variant_id && !next.source_variant_id) next.source_variant_id = orig.source_variant_id;
-          if (next.live_read && next.live_read.variant_in_stock === false && origVariant) {
+          if (negativeStock(next)) {
             next.in_stock = false;
             next.availability = 'out_of_stock';
+          }
+          const origBinding = getOfferBinding(orig);
+          if (origBinding) {
+            attachOfferBinding(
+              next,
+              reconcileOfferBindingAfterVerification(origBinding, next, {
+                nowMs: typeof options.nowMs === 'number' ? options.nowMs : Date.now(),
+              }),
+            );
           }
         }
         if (next[PRICE_READ_AT] === undefined && (Object.prototype.hasOwnProperty.call(orig, PRICE_READ_AT) || orig[PRICE_READ_AT] !== undefined)) {
@@ -1619,7 +1799,7 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
           next[CONNECTED_FIRST_PARTY] = true;
         }
       }
-      outCards.push(next);
+      if (orig) outCards.push(next);
     }
     const meta = res.metadata && res.metadata.live_merchant_price && typeof res.metadata.live_merchant_price === 'object'
       ? res.metadata.live_merchant_price
@@ -1746,8 +1926,17 @@ async function searchCatalogByName(input = {}, deps = {}) {
   if (!rawQuery.trim()) {
     return emptyResult({ reason: 'query_empty', emptyReason: 'no_match', market: resolvedMarket, marketAssumed, page, startedAt, now });
   }
-  const scrubbed = scrubQuery(rawQuery);
-  if (hasSensitiveCatalogText(rawQuery) || hasSensitiveCatalogText(scrubbed.text)) {
+  const original = scrubQuery(rawQuery);
+  const withheld = hasSensitiveCatalogText(rawQuery) || hasSensitiveCatalogText(original.text);
+  // No external overlay, seed fallback, recovery ticket or generic read.
+  // The SQL parser receives only a separately screened product phrase.
+  const localModel = withheld && !livePriceOn && !ticket ? localCatalogQuery(rawQuery) : null;
+  const reviewedLocal = withheld && !localModel && !livePriceOn && !ticket && !marketAssumed &&
+    typeof deps.catalogProductEvidence === 'function'
+    ? localReviewedCatalogQuery(rawQuery)
+    : null;
+  const scrubbed = localModel ? scrubQuery(localModel.query) : original;
+  if (withheld && !localModel && !reviewedLocal) {
     return emptyResult({ reason: 'query_sensitive', emptyReason: 'filtered_out', market: resolvedMarket, marketAssumed, page, startedAt, now });
   }
   if (!hasProductWords(scrubbed.text)) {
@@ -1762,16 +1951,47 @@ async function searchCatalogByName(input = {}, deps = {}) {
     });
   }
 
+  const clarification = missingCompatibility(scrubbed.text);
+  if (clarification) {
+    return {
+      status: 'success', success: true, products: [], total: 0, page, page_size: 0, has_more: false,
+      market: resolvedMarket, market_assumed: marketAssumed, clarification,
+      reason_codes: [clarification.reason_code],
+      metadata: {
+        search_decision: { final_decision: 'clarify', clarify_triggered: true },
+        name_search: { engine: 'catalog_name_search_v1', reason: 'clarify', latency_ms: Math.max(0, now() - startedAt),
+          catalog_rows_scanned: 0, seed_rows_scanned: 0 },
+      },
+    };
+  }
+
   const parsed = parseNameSearchQuery(scrubbed.text);
   if (!parsed) {
     return emptyResult({ reason: 'no_product_head', emptyReason: 'no_match', market: resolvedMarket, marketAssumed, page, startedAt, now });
   }
 
+  // Candidate generation is decoupled from downstream live verification and
+  // commerce filters. Recovery tickets and reviewed-key-only local queries
+  // never invoke query translation.
+  if (!reviewedLocal && parsed.intent && !ticket && !parsed.excludedPhrases.length &&
+      !parsed.excludedIngredientIds.length) {
+    const projection = englishProjection(scrubbed.text, parsed.intent.content, deps.translateCatalogIntent);
+    if (projection) {
+      const english = parseNameSearchQuery(projection, true);
+      if (english && !english.excludedIngredientIds.length && !english.excludedPhrases.length) {
+        parsed.english = english;
+      }
+    }
+  }
+
   const baseServed = servedMarkets(env);
   const markets = baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
+  // Stored bounds must not prevent a live answer from bringing an offer
+  // into range. Market, currency, identity and candidate limits still apply.
   const priceMin = finiteNonNegative(input.price_min ?? input.priceMin);
   const priceMax = finiteNonNegative(input.price_max ?? input.priceMax);
   const inStockOnly = input.in_stock_only === true || input.inStockOnly === true;
+  const candidateFilters = livePriceOn ? {} : { priceMin, priceMax, inStockOnly };
   const merchantId = typeof input.merchant_id === 'string' && input.merchant_id.trim()
     ? input.merchant_id.trim()
     : (typeof input.merchantId === 'string' && input.merchantId.trim() ? input.merchantId.trim() : null);
@@ -1783,19 +2003,92 @@ async function searchCatalogByName(input = {}, deps = {}) {
   let seedRowsScanned = 0;
   let degradedReason = null;
 
+  // A private shopping clause must resolve to a recognized product head
+  // and a measured option. Only that catalog noun and measurement can be
+  // sent to SQL, never the remaining words. Verify the complete request
+  // against each returned title using the original parse.
+  let catalogParsed = parsed;
+  if (localModel?.requiresProductHead) {
+    const head = parsed.headTerms.at(-1);
+    const normHead = head ? singularize(head) : '';
+    if (!parsed.intent?.requiredMeasure || (!LOCAL_SHOPPING_HEAD_NOUNS.has(head) && !LOCAL_SHOPPING_HEAD_NOUNS.has(normHead))) {
+      return emptyResult({ reason: 'query_sensitive', emptyReason: 'filtered_out', market: resolvedMarket, marketAssumed, page, startedAt, now });
+    }
+    catalogParsed = { ...parsed, headTerms: [head], headAlternatives: [head] };
+  }
+  if (reviewedLocal) {
+    let hit = null;
+    if (parsed.intent && !parsed.excludedPhrases.length && !parsed.excludedIngredientIds.length) {
+      try {
+        const hits = deps.catalogProductEvidence(parsed, {
+          market: resolvedMarket, currency: servingCurrency,
+        });
+        const candidate = Array.isArray(hits) && hits.length === 1 ? hits[0] : null;
+        const modelMatches = !reviewedLocal.modelCode || (
+          typeof candidate?.native_title === 'string' && typeof candidate?.title === 'string' &&
+          new RegExp(`(?<![A-Za-z0-9-])${escapeRegExp(reviewedLocal.modelCode)}(?![A-Za-z0-9])`, 'u').test(candidate.native_title) &&
+          new RegExp(`(?<![A-Za-z0-9-])${escapeRegExp(reviewedLocal.modelCode)}(?![A-Za-z0-9])`, 'u').test(candidate.title)
+        );
+        if (candidate && modelMatches && approvedStore(candidate) &&
+            typeof candidate.product_key === 'string' && /^[a-z0-9][a-z0-9:_.-]{0,254}$/iu.test(candidate.product_key) &&
+            (!merchantId || candidate.merchant_id === merchantId) &&
+            candidate.market === resolvedMarket && candidate.currency === servingCurrency &&
+            typeof candidate.native_title === 'string' && candidate.native_title.length <= 512 &&
+            parsed.intent.matches(candidate.native_title, candidate.brand)) {
+          hit = candidate;
+        }
+      } catch { /* An invalid snapshot contributes no evidence. */ }
+    }
+    if (!hit) {
+      return emptyResult({ reason: 'query_sensitive', emptyReason: 'filtered_out', market: resolvedMarket, marketAssumed, page, startedAt, now });
+    }
+    parsed.productEvidence = hit;
+    catalogParsed = { ...parsed, productEvidence: hit, _reviewedKeyOnly: true };
+  }
+  // Decouple multilingual candidate generation from commercial filters and
+  // downstream verification modes (priceMin, priceMax, inStockOnly, livePriceOn,
+  // priceFreshnessMode). Every requested constraint is enforced on the exact
+  // resolved offer in SQL, post-normalization, and after live/freshness checks.
+  const canGenerateSupplemental = Boolean(
+    !reviewedLocal &&
+    parsed.intent && !original.redactions && !scrubbed.redactions && !localModel?.requiresProductHead &&
+    !ticket && !marketAssumed &&
+    !parsed.excludedPhrases.length && !parsed.excludedIngredientIds.length,
+  );
+  if (canGenerateSupplemental) {
+    if (!merchantId) {
+      parsed.semantic = semanticCandidates(parsed.intent.content, deps.semanticCatalogCandidates, resolvedMarket, servingCurrency);
+    }
+    // An in-process catalog dependency, never a tool argument or supplier.
+    // Use the redacted product parse only. Local model proof stays in memory.
+    if (typeof deps.catalogProductEvidence === 'function' &&
+        /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(parsed.intent.content) &&
+        !hasSensitiveCatalogText(parsed.intent.content)) {
+      try {
+        const hits = deps.catalogProductEvidence(parsed, {
+          market: resolvedMarket, currency: servingCurrency,
+          ...(localModel ? { matchesModel: localModel.matches } : {}),
+        });
+        const hit = Array.isArray(hits) && hits.length === 1 ? hits[0] : null;
+        if (hit && approvedStore(hit) && typeof hit.product_key === 'string' && /^[a-z0-9][a-z0-9:_.-]{0,254}$/iu.test(hit.product_key)
+            && (!merchantId || hit.merchant_id === merchantId)
+            && hit.market === resolvedMarket && hit.currency === servingCurrency &&
+            typeof hit.native_title === 'string' && hit.native_title.length <= 512 &&
+            parsed.intent.matches(hit.native_title, hit.brand)) parsed.productEvidence = hit;
+      } catch { /* An invalid snapshot contributes no evidence. */ }
+    }
+  }
   const remainingForCatalog = deadlineAt - now();
   if (remainingForCatalog < MIN_REMAINING_BUDGET_MS) {
     degradedReason = 'db_timeout';
   } else {
     const wantsPriceCheckedAt = trackPriceReadAt && now() >= priceCheckedAtUnavailableUntil;
     try {
-      const catQuery = buildCatalogProductsQuery(parsed, {
+      const catQuery = buildCatalogProductsQuery(catalogParsed, {
         markets,
         currency: servingCurrency,
         merchantId,
-        priceMin,
-        priceMax,
-        inStockOnly,
+        ...candidateFilters,
         candidateLimit,
         includePriceReadAt: trackPriceReadAt,
         includePriceCheckedAt: wantsPriceCheckedAt,
@@ -1808,13 +2101,11 @@ async function searchCatalogByName(input = {}, deps = {}) {
         priceCheckedAtUnavailableUntil = now() + PRICE_CHECKED_AT_RETRY_MS;
         const retryBudget = deadlineAt - now();
         if (retryBudget < MIN_REMAINING_BUDGET_MS) throw err;
-        const fallbackQuery = buildCatalogProductsQuery(parsed, {
+        const fallbackQuery = buildCatalogProductsQuery(catalogParsed, {
           markets,
           currency: servingCurrency,
           merchantId,
-          priceMin,
-          priceMax,
-          inStockOnly,
+          ...candidateFilters,
           candidateLimit,
           includePriceReadAt: trackPriceReadAt,
           includePriceCheckedAt: false,
@@ -1830,18 +2121,19 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
   }
 
-  if (!degradedReason && !merchantId) {
+  const seedTranslationOn = input.include_seed_translation === true
+    || String((env && env.NAME_SEARCH_SEED_TRANSLATION_ENABLED) ?? '').trim() === '1';
+  if (!localModel && !reviewedLocal && !degradedReason && !merchantId) {
     const remainingForSeeds = deadlineAt - now();
     if (remainingForSeeds >= MIN_REMAINING_BUDGET_MS) {
       try {
         const seedQuery = buildExternalSeedsQuery(parsed, {
           markets,
           currency: servingCurrency,
-          priceMin,
-          priceMax,
-          inStockOnly,
+          ...candidateFilters,
           candidateLimit,
           includePriceReadAt: trackPriceReadAt,
+          includeEnglishProjection: seedTranslationOn,
         });
         const res = await queryFn(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
         const rows = Array.isArray(res?.rows) ? res.rows : [];
@@ -1858,9 +2150,18 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
   // Strict post-normalization variant/price/currency/stock & name-only verification (descriptions never decide).
   const matchedEntries = [];
+  const neighbors = [];
+  const localized = [];
   let excludedCount = 0;
   for (const row of rawRows) {
     if (row._variant_conflict) {
+      excludedCount += 1;
+      continue;
+    }
+    const evidence = parsed.productEvidence;
+    const nativeModel = !localModel || localModel.matches(row);
+    const sameItem = evidence && row.source_table === 'catalog_products' && row.product_key === evidence.product_key;
+    if (!nativeModel && !sameItem) {
       excludedCount += 1;
       continue;
     }
@@ -1869,16 +2170,16 @@ async function searchCatalogByName(input = {}, deps = {}) {
       excludedCount += 1;
       continue;
     }
-    if (priceMin != null && Number(row.price) < priceMin) {
+    if (!livePriceOn && priceMin != null && Number(row.price) < priceMin) {
       excludedCount += 1;
       continue;
     }
-    if (priceMax != null && Number(row.price) > priceMax) {
+    if (!livePriceOn && priceMax != null && Number(row.price) > priceMax) {
       excludedCount += 1;
       continue;
     }
     const availTier = availabilityTierOf(row);
-    if (inStockOnly) {
+    if (!livePriceOn && inStockOnly) {
       const explicitInStock = availTier === 0 && (
         (row.inventory_quantity !== null && row.inventory_quantity !== undefined && Number(row.inventory_quantity) > 0)
         || (typeof row.availability === 'string' && /^(?:in[_\s-]?stock|available|true)$/i.test(row.availability.trim()))
@@ -1888,28 +2189,102 @@ async function searchCatalogByName(input = {}, deps = {}) {
         continue;
       }
     }
-    const match = computeNameMatch(row, parsed);
+    let match = row._vector_only || !nativeModel ? null : computeNameMatch(row, parsed);
+    let translated = false;
+    if (!match && nativeModel && !row._vector_only && parsed.english &&
+        (row.source_table === 'catalog_products' || (seedTranslationOn && row.source_table === 'external_product_seeds')) &&
+        !/\b(?:without|no|not|excluding|free of|does not include)\b/i.test(row.title || '') &&
+        typeof row.title === 'string' && !/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(row.title)) {
+      // The alternate head is candidate evidence only. Require the entire
+      // translated specification in the title and preserve the original card.
+      match = computeNameMatch({ ...row, title: normalizeDimensions(row.title) }, parsed.english);
+      translated = !!match;
+    }
     if (!match) {
+      if (sameItem) {
+        // Verify the unmodified SQL row before consulting its alternate title.
+        // A localized brand may differ from the English spelling. The model
+        // must still match the original query and be identical across titles.
+        const scope = { market: resolvedMarket, currency: servingCurrency };
+        const alias = { ...row, title: evidence.native_title };
+        // The conventional reader can span multiple served markets. Evidence
+        // for a single market may never borrow an offer from another one.
+        if (row._semantic_bound && row._evidence_market === resolvedMarket &&
+            row.platform === 'shopify' && availTier === 0 &&
+            Number(row.inventory_quantity) > 0 && row.availability === 'in_stock' &&
+            approvedListing(evidence, row) && boundProductEvidence(evidence, row, scope) &&
+            (!localModel || localModel.matches(alias)) &&
+            verifyVariantEvidence({ query: parsed.intent.content, row, evidence, modelVerified: !!localModel, ...scope })) {
+          const nativeMatch = computeNameMatch(alias, parsed);
+          if (nativeMatch) localized.push({ row, match: { ...nativeMatch, exact: false, head_matched: null },
+            localized: true, isConnected: isConnectedStoreRow(row), availTier });
+        }
+        excludedCount += 1;
+        continue;
+      }
+      const score = semanticScore(parsed.semantic, row);
+      if (score !== null) {
+        // A vector never supplies product identity. Require an independent
+        // English projection, hard title proof, and no unaccounted options.
+        const proof = Boolean(parsed.english?.intent &&
+          exactProjection(parsed.english.intent.content, row, parsed.semantic.q) &&
+          computeNameMatch({ ...row, title: normalizeDimensions(row.title) }, parsed.english));
+        neighbors.push({ row, score, proof, semantic: true, isConnected: isConnectedStoreRow(row), availTier,
+          match: { tier: 0, exact: false, head_matched: null, modifier_hits: 0, modifier_total: 0, modifier_score: 0 } });
+        continue;
+      }
       // Count only candidates that reached the title check. A row
       // removed earlier by offer or variant guards is a binding veto.
       if (observed) plainTitleMisses += 1;
       excludedCount += 1;
       continue;
     }
-    matchedEntries.push({ row, match, isConnected: isConnectedStoreRow(row), availTier });
+    matchedEntries.push({ row, match, translated, isConnected: isConnectedStoreRow(row), availTier });
+  }
+
+  // The alternative lane cannot change an existing first recommendation
+  // or silently take over when any upstream evidence is incomplete.
+  if (!degradedReason && catalogRowsScanned < candidateLimit && !matchedEntries.length &&
+      localized.length === 1) {
+    matchedEntries.push(localized[0]);
+    excludedCount -= 1;
+  }
+  if (!degradedReason && catalogRowsScanned < candidateLimit && !matchedEntries.length && neighbors.length && !parsed.productEvidence) {
+    const candidate = bestSemantic(neighbors);
+    if (candidate) matchedEntries.push(candidate);
+  }
+  excludedCount += neighbors.length - matchedEntries.filter(e => e.semantic).length;
+  if (parsed.semantic && typeof deps.observeSemanticCandidates === 'function') {
+    try {
+      const ordered = neighbors.slice().sort((a,b) => b.score - a.score);
+      deps.observeSemanticCandidates({
+        eligible: ordered.map(e => e.row.product_key),
+        proven: ordered.filter(e => e.proof).map(e => e.row.product_key),
+        selected: matchedEntries.find(e => e.semantic)?.row.product_key || null,
+      });
+    } catch { /* Optional local diagnostics never change the response. */ }
+  }
+
+  // If a translation fits mutually different titles, it may have lost
+  // the distinguishing option. Never break that tie by ID or price.
+  const projected = matchedEntries.filter(entry => entry.translated);
+  const variants = new Set(projected.map(({row}) => foldNameText(normalizeDimensions(row.title))));
+  let survivingEntries = matchedEntries;
+  if (variants.size > 1) {
+    survivingEntries = matchedEntries.filter(entry => !entry.translated);
+    excludedCount += projected.length;
   }
 
   // Retinoid / strict ingredient exclusions across title and structured ingredient fields.
-  let survivingEntries = matchedEntries;
   let excludedIngredientCount = 0;
-  if (parsed.excludedIngredientIds.length > 0 && matchedEntries.length > 0) {
+  if (parsed.excludedIngredientIds.length > 0 && survivingEntries.length > 0) {
     const res = excludeProductsNamingIngredients(
-      matchedEntries.map((e) => e.row),
+      survivingEntries.map((e) => e.row),
       { ingredientIds: parsed.excludedIngredientIds },
     );
     const keptSet = new Set(res.products);
     excludedIngredientCount = res.dropped_count;
-    survivingEntries = matchedEntries.filter((e) => keptSet.has(e.row));
+    survivingEntries = survivingEntries.filter((e) => keptSet.has(e.row));
   }
 
   // Target §3 ordering:
@@ -1918,6 +2293,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
   //   3. connected first-party stores last
   //   4. known-unavailable last, catalog_products before unlinked seeds, deterministic key tie-break
   survivingEntries.sort((a, b) => {
+    if (a.translated !== b.translated) return a.translated ? 1 : -1;
     if (a.match.exact !== b.match.exact) return a.match.exact ? -1 : 1;
     if (a.match.modifier_score !== b.match.modifier_score) return b.match.modifier_score - a.match.modifier_score;
     if (a.isConnected !== b.isConnected) return a.isConnected ? 1 : -1;
@@ -1949,6 +2325,8 @@ async function searchCatalogByName(input = {}, deps = {}) {
   // while preserving head-only fallback when a sparse catalog has zero modifier hits.
   const corePhraseLen = parsed.coreModifierTerms.length + parsed.headTerms.length;
   const deduped = (() => {
+    // Modifier counts from different languages cannot be compared.
+    if (uniqueEntries.some(e => e.translated)) return uniqueEntries;
     if (parsed.modifierTerms.length === 0 || uniqueEntries.length <= 1) return uniqueEntries;
     if (corePhraseLen >= 3 && uniqueEntries.some((e) => e.match.exact)) {
       const exactOrFull = uniqueEntries.filter((e) => e.match.tier >= 2);
@@ -2009,9 +2387,16 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return answer;
   }
 
+  const cardContext = { servingMarket: resolvedMarket, servingCurrency };
+  const projectEntryCard = (entry) => toServedCard(entry, cardContext);
   const offset = (page - 1) * pageSize;
   if (!livePriceOn && priceFreshnessMode === 'off') {
-    const pagedProducts = deduped.slice(offset, offset + pageSize).map(toServedCard);
+    const pagedProducts = deduped.slice(offset, offset + pageSize).map(projectEntryCard);
+    if (pagedProducts.some(card => card.match_method === 'localized_sku') &&
+        !approvedStore(parsed.productEvidence)) {
+      return emptyResult({ reason: 'filtered_out', emptyReason: 'filtered_out', market: resolvedMarket,
+        marketAssumed, page, startedAt, now });
+    }
     return {
       status: 'success',
       success: true,
@@ -2041,7 +2426,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
   // in-memory evaluations. Evaluate across the full deduped candidate list before slicing pages so
   // withheld items dropped on page 1 never shift page 2's offset, repeat items, or change `total`.
   if (!livePriceOn && hasExplicitFilter) {
-    const allCards = deduped.map(toServedCard);
+    const allCards = deduped.map(projectEntryCard);
     const withheldAll = runWithholdOnBatch(allCards, { mode: priceFreshnessMode, nowMs: now() });
     const survivingCards = [];
     let droppedForConstraint = 0;
@@ -2054,6 +2439,11 @@ async function searchCatalogByName(input = {}, deps = {}) {
       survivingCards.push(card);
     }
     const pagedAccepted = survivingCards.slice(offset, offset + pageSize);
+    if (pagedAccepted.some(card => card.match_method === 'localized_sku') &&
+        !approvedStore(parsed.productEvidence)) {
+      return emptyResult({ reason: 'filtered_out', emptyReason: 'filtered_out', market: resolvedMarket,
+        marketAssumed, page, startedAt, now });
+    }
     for (const card of pagedAccepted) {
       if (card && card[CONNECTED_FIRST_PARTY] !== undefined) delete card[CONNECTED_FIRST_PARTY];
     }
@@ -2148,7 +2538,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
     const batchSize = livePriceOn ? Math.min(needed, OVERLAY_BATCH_SIZE) : needed;
     const batchEntries = deduped.slice(cursor, cursor + batchSize);
     cursor += batchEntries.length;
-    let batchCards = batchEntries.map(toServedCard);
+    let batchCards = batchEntries.map(projectEntryCard);
 
     if (livePriceOn && !overlayHalted) {
       if (roundsUsed >= maxChunks) {
@@ -2170,6 +2560,8 @@ async function searchCatalogByName(input = {}, deps = {}) {
             {
               env,
               market: resolvedMarket,
+              nowMs: now(),
+              requireExactVariant: true,
               pageDeadlineMs: remainingOverlayMs,
               liveBudgetMs: remainingOverlayMs,
               timeoutMs: Math.min(remainingOverlayMs, 1800),
@@ -2228,6 +2620,13 @@ async function searchCatalogByName(input = {}, deps = {}) {
   const accepted = scanFromStartForLiveFilter
     ? surviving.slice(offset, offset + pageSize)
     : surviving;
+
+  // Recheck at the last synchronous boundary after all asynchronous reads.
+  if (accepted.some(card => card.match_method === 'localized_sku') &&
+      !approvedStore(parsed.productEvidence)) {
+    return emptyResult({ reason:'filtered_out', emptyReason:'filtered_out', market:resolvedMarket,
+      marketAssumed, page, startedAt, now });
+  }
 
   // Recompute final page row count on served rows when constraint drops or filtered paging sliced rows.
   if (oldPriceStats && (scanFromStartForLiveFilter || oldPriceStats.dropped_for_constraint_count > 0)) {
@@ -2293,5 +2692,8 @@ module.exports = {
   LIVE_PRICE_FLAG,
   LIVE_PRICE_BUDGET_FLAG,
   DEFAULT_LIVE_PRICE_BUDGET_MS,
+  OFFER_BINDING,
+  getOfferBinding,
+  evaluateOfferForAgenPazPreview,
   _resetPriceCheckedAtStateForTest: resetPriceCheckedAtStateForTest,
 };

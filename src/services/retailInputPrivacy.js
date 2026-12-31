@@ -3,7 +3,7 @@
 // Local, synchronous checks only. The input cannot be sent to a second
 // recognizer to decide whether we are allowed to share it with a supplier.
 const { readIngredientExclusions } = require('../agentSignals/recommendIngredientExclusions');
-const { prepareShopifyQuery } = require('./catalogSearchQuery');
+const { prepareShopifyQuery, localCatalogQuery, localReviewedCatalogQuery } = require('./catalogSearchQuery');
 
 function isPrivateRetailText(raw) {
   if (typeof raw !== 'string') return true;
@@ -160,4 +160,7 @@ function privateRetailResponse(tool, args) {
   return privateRetailArgs(tool, args) || ambiguousRetailTitle(tool, args);
 }
 
-module.exports = { ambiguousRetailTitle, privateRetailResponse, isPrivateRetailText, privateRetailArgs, projectCatalog, projectRetailConstraints };
+// An authenticated native name-primary surface can opt into the local
+// model lookup. No generic, shared-cache, public or supplier path can.
+const LOCAL_MODEL_SEARCH = Symbol('local model lookup');
+module.exports = { LOCAL_MODEL_SEARCH, localCatalogQuery, localReviewedCatalogQuery, ambiguousRetailTitle, privateRetailResponse, isPrivateRetailText, privateRetailArgs, projectCatalog, projectRetailConstraints };

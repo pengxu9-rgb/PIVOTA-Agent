@@ -314,6 +314,12 @@ function normalizeFixtureOffers(row) {
       offer_id: o.offer_id || `${row.product_key}_offer_${idx}`,
       source_variant_id: o.source_variant_id ?? row.source_variant_id ?? null,
       suppressed_at: o.suppressed_at ?? null,
+      suppression_reason: o.suppression_reason ?? null,
+      sku_suppressed_at: o.sku_suppressed_at ?? null,
+      sku_suppression_reason: o.sku_suppression_reason ?? null,
+      merchant_id: o.merchant_id ?? row.merchant_id,
+      sku_product_key: o.sku_product_key ?? row.product_key,
+      sku_merchant_id: o.sku_merchant_id ?? row.merchant_id,
       currency: o.currency ?? row.currency ?? null,
       market: o.market ?? null,
       list_price: o.list_price ?? o.price ?? null,
@@ -342,7 +348,13 @@ function extractCatalogPredicates(sql, params) {
   if (!whereMatch) {
     throw new Error('catalogNameSearchEval: unrecognized catalog_products WHERE clause shape');
   }
-  const headPred = compileLikeExpr(whereMatch[1], params);
+  // The structured reader can apply one required NFKC title measurement
+  // after the LIKE expression and before the same candidate limit.
+  const measureSuffix = /\s+AND strpos\(normalize\(p\.title, NFKC\), \$(\d+)::text\) > 0$/i;
+  const measure = whereMatch[1].match(measureSuffix);
+  const native = sql.match(/AND p\.suppression_reason IS NULL\s+AND \((.+?) OR p\.title COLLATE "C" !~ /);
+  const nativePred = native ? compileLikeExpr(native[1], params) : null;
+  const headPred = compileLikeExpr(whereMatch[1].replace(measureSuffix, ''), params);
 
   const currencyMatch = sql.match(/upper\(trim\(coalesce\(o\.currency,\s*''\)\)\)\s*=\s*\$(\d+)/i);
   const marketsMatch = sql.match(/upper\(trim\(o\.market\)\)\s*=\s*ANY\(\$(\d+)::text\[\]\)/i);
@@ -356,6 +368,8 @@ function extractCatalogPredicates(sql, params) {
 
   return {
     headPred,
+    nativePred,
+    requiredMeasure: measure ? String(bindValue(params, measure[1])) : null,
     currency: trimUpper(bindValue(params, currencyMatch[1])),
     markets: (bindValue(params, marketsMatch[1]) || []).map(trimUpper),
     priceMin: minMatch ? Number(bindValue(params, minMatch[1])) : null,
@@ -443,7 +457,10 @@ function createInMemoryQueryWithBudget(corpus = {}) {
       if (results.length >= f.limit) break;
       const nameNorm = String(p.name_norm || foldNameText(p.title || '')).toLowerCase();
       if (!f.headPred(nameNorm)) continue;
-      if (p.suppressed_at != null) continue;
+      if (f.nativePred && !f.nativePred(nameNorm) && /[㐀-䶿一-鿿ぁ-ゖァ-ヺ가-힣]/u.test(p.title)) continue;
+      if (f.requiredMeasure && !String(p.title || '').normalize('NFKC').includes(f.requiredMeasure)) continue;
+      if (p.suppressed_at != null || p.suppression_reason != null) continue;
+      if (p.platform === 'shopify' && p.sync_status === null) continue;
       if (trimLower(p.sync_status || 'live') !== 'live') continue;
       if (p.serving_eligible === false) continue;
 
@@ -471,7 +488,11 @@ function createInMemoryQueryWithBudget(corpus = {}) {
 
       const candidateOffers = [];
       for (const o of normalizeFixtureOffers(p)) {
-        if (o.suppressed_at != null) continue;
+        if (o.suppressed_at != null || o.suppression_reason != null ||
+            o.sku_suppressed_at != null || o.sku_suppression_reason != null) continue;
+        if (p.platform === 'shopify' && ((o.merchant_id && o.merchant_id !== p.merchant_id) ||
+            (o.sku_product_key && o.sku_product_key !== p.product_key) ||
+            (o.sku_merchant_id && o.sku_merchant_id !== p.merchant_id))) continue;
         if (pinnedVid) {
           const normSkuVid = String(o.source_variant_id || '').replace(/^gid:\/\/shopify\/ProductVariant\//, '').trim();
           if (!normSkuVid || normSkuVid !== pinnedVid) continue;
@@ -512,6 +533,7 @@ function createInMemoryQueryWithBudget(corpus = {}) {
         product_key: p.product_key,
         platform: p.platform || null,
         source_product_id: p.source_product_id || null,
+        source_domain: p.source_domain || null,
         title: p.title,
         brand: p.brand || null,
         product_type: p.product_type || null,
@@ -520,6 +542,9 @@ function createInMemoryQueryWithBudget(corpus = {}) {
         canonical_url: p.canonical_url || null,
         pivota_canonical_url: p.pivota_canonical_url || null,
         pivota_signature_id: p.pivota_signature_id || null,
+        offer_id: best.offer_id || null,
+        sku_key: best.sku_key || p.sku_key || null,
+        offer_market: trimUpper(best.market) || null,
         source_variant_id: best.source_variant_id || null,
         image_url: p.image_url || null,
         catalog_track: p.catalog_track || null,
