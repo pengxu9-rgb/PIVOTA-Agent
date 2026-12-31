@@ -11,7 +11,11 @@ const { offersToSignals } = require('./offerToSignal');
 const { intelToSignal, addReviewedMerchantClaims } = require('./intelToSignal');
 const { normalizeBuyerRegion, currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 const liveVerification = require('../services/offerLiveVerification');
-const { numericVariantId } = require('../services/ucpLiveOfferRead');
+const { numericVariantId, productHandleFromUrl, normalizeProductHandle } = require('../services/ucpLiveOfferRead');
+// Shared internal marker attached by getOffersLiveLane.serve for Founder Policy Option (a) rule-settled offers.
+// Declared via Symbol.for so intelligenceReads stays decoupled from getOffersLiveLane's module graph.
+const RULE_SETTLED_REQUIRES_LIVE_VERIFY = Symbol.for('pivota.liveLane.ruleSettledRequiresLiveVerify');
+const isRuleSettledOffer = (offer) => Boolean(offer && typeof offer === 'object' && offer[RULE_SETTLED_REQUIRES_LIVE_VERIFY] === true);
 // Recommendation price tiers (LIST_ROW_PRICE_AS_OF, PRICE_STALENESS_DEMOTE; both default off: nothing changes).
 const listPriceTiers = require('../services/listPriceTiers');
 const { decideEmptyReason, emptyReasonFromOffersResolve, EMPTY_REASONS } = require('./getOffersEmptyReason');
@@ -700,25 +704,43 @@ function makeGetOffers(deps = {}) {
   }
 
   async function verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call }) {
-    const emptyStats = {
-      market,
-      verified: 0,
-      unverified: liveOffers.length,
-      dropped_gone: 0,
-      dropped_currency: 0,
-      timed_out: false,
-      error: false,
+    // Fail-closed fallback: `confirmed` live offers may stay informational, while Option (a) rule-settled
+    // offers (no inline image gate) MUST NEVER be served without a live verified merchant UCP read.
+    const fallbackOutcome = (extra = {}) => {
+      const kept = [];
+      let droppedRuleSettled = 0;
+      for (const o of liveOffers) {
+        if (isRuleSettledOffer(o)) droppedRuleSettled += 1;
+        else kept.push(o);
+      }
+      return {
+        offers: kept,
+        stats: {
+          market,
+          verified: 0,
+          unverified: kept.length,
+          dropped_gone: 0,
+          dropped_currency: 0,
+          dropped_handle_mismatch: 0,
+          dropped_unverified_rule_settled: droppedRuleSettled,
+          dropped_oos_rule_settled: 0,
+          dropped_seller_refused: 0,
+          timed_out: false,
+          error: false,
+          ...extra,
+        },
+      };
     };
     if (!market || typeof readOffersLive !== 'function' || !liveOffers.length) {
-      return { offers: liveOffers, stats: emptyStats };
+      return fallbackOutcome();
     }
     if (typeof liveLane.isStopped === 'function' && liveLane.isStopped()) {
-      return { offers: liveOffers, stats: emptyStats };
+      return fallbackOutcome();
     }
     const rem = typeof liveLane.remainingBudgetMs === 'function' ? liveLane.remainingBudgetMs(call.startedAtMs) : 0;
     const minStage = Number.isFinite(liveLane.minStageMs) ? liveLane.minStageMs : 200;
     if (rem < minStage) {
-      return { offers: liveOffers, stats: { ...emptyStats, timed_out: true } };
+      return fallbackOutcome({ timed_out: true });
     }
     let timer;
     try {
@@ -730,11 +752,11 @@ function makeGetOffers(deps = {}) {
         readOffersLive(liveOffers, { market, currency: marketCurrency, ...(ctx.freshMerchantRead === true ? { freshMerchantRead: true } : {}) }),
       ).then((v) => ({ timedOut: false, value: v }), () => ({ timedOut: false, error: true }));
       const outcome = await Promise.race([readPromise, deadline]);
-      if (outcome.timedOut) return { offers: liveOffers, stats: { ...emptyStats, timed_out: true } };
-      if (outcome.error) return { offers: liveOffers, stats: { ...emptyStats, error: true } };
+      if (outcome.timedOut) return fallbackOutcome({ timed_out: true });
+      if (outcome.error) return fallbackOutcome({ error: true });
       const verified = outcome.value;
       if (!verified || !Array.isArray(verified.offers) || verified.offers.length !== liveOffers.length) {
-        return { offers: liveOffers, stats: { ...emptyStats, error: true } };
+        return fallbackOutcome({ error: true });
       }
       const stats = {
         market,
@@ -742,12 +764,24 @@ function makeGetOffers(deps = {}) {
         unverified: 0,
         dropped_gone: 0,
         dropped_currency: 0,
+        dropped_handle_mismatch: 0,
+        dropped_unverified_rule_settled: 0,
+        dropped_oos_rule_settled: 0,
+        dropped_seller_refused: 0,
         timed_out: false,
         error: false,
       };
       const out = [];
-      for (const o of verified.offers) {
-        if (!o || typeof o !== 'object') continue;
+      for (let i = 0; i < verified.offers.length; i += 1) {
+        // Track rule-settled status from the pre-spread input offer: object spread inside readOffersLive
+        // drops non-enumerable symbol properties.
+        const orig = liveOffers[i];
+        const ruleSettled = isRuleSettledOffer(orig);
+        const o = verified.offers[i];
+        if (!o || typeof o !== 'object') {
+          if (ruleSettled) stats.dropped_unverified_rule_settled += 1;
+          continue;
+        }
         const status = o.live_read && typeof o.live_read.status === 'string' ? o.live_read.status : null;
         if (status === 'variant_gone') {
           stats.dropped_gone += 1;
@@ -759,8 +793,25 @@ function makeGetOffers(deps = {}) {
         }
         if (status === 'verified' && o.merchant_price_verified === true && o.stock_verified === true) {
           const cur = typeof o.currency === 'string' ? o.currency.trim().toUpperCase() : '';
-          if (marketCurrency && cur && cur !== marketCurrency) {
+          if (marketCurrency && cur !== marketCurrency) {
             stats.dropped_currency += 1;
+            continue;
+          }
+          const origUrl = (o.product_url || o.url) || (orig && (orig.product_url || orig.url)) || null;
+          const expectedHandle = origUrl ? productHandleFromUrl(origUrl) : null;
+          const liveHandleRaw = o.live_read && typeof o.live_read.handle === 'string' ? o.live_read.handle : null;
+          const liveHandle = liveHandleRaw ? normalizeProductHandle(liveHandleRaw) : null;
+          const isUcpLookupRead = Boolean(o.live_read && o.live_read.source === 'merchant_ucp_lookup_catalog');
+          if (liveHandle && expectedHandle && liveHandle !== expectedHandle) {
+            stats.dropped_handle_mismatch += 1;
+            continue;
+          }
+          if (ruleSettled && isUcpLookupRead && (!expectedHandle || !liveHandle)) {
+            stats.dropped_unverified_rule_settled += 1;
+            continue;
+          }
+          if (ruleSettled && o.in_stock !== true) {
+            stats.dropped_oos_rule_settled += 1;
             continue;
           }
           const { informational_note: _dropNote, ...rest } = o;
@@ -768,12 +819,16 @@ function makeGetOffers(deps = {}) {
           out.push({ ...rest, price_is_informational: false, live_quote_required: false });
           continue;
         }
+        if (ruleSettled) {
+          stats.dropped_unverified_rule_settled += 1;
+          continue;
+        }
         stats.unverified += 1;
         out.push(o);
       }
       return { offers: out, stats };
     } catch {
-      return { offers: liveOffers, stats: { ...emptyStats, error: true } };
+      return fallbackOutcome({ error: true });
     } finally {
       clearTimeout(timer);
     }
@@ -1139,6 +1194,7 @@ function makeGetOffers(deps = {}) {
               ...(links && links.size ? [...links.keys()] : []),
               ...fallbackPool,
             ];
+            const serveCandidateCap = Math.max(liveSearchCap, 3);
             const served = await liveLane.serve({
               anchor: storedAnchor,
               anchorSource,
@@ -1151,9 +1207,9 @@ function makeGetOffers(deps = {}) {
               partnerText: subjectStatus === 'unresolved' && partner ? partnerInput.partnerTextOf(res) : null,
               partnerProductUrl,
               partnerGtin,
-              maxOffers: liveSearchCap,
+              maxOffers: serveCandidateCap,
             });
-            let liveOffers = served && Array.isArray(served.offers) ? served.offers.slice(0, liveSearchCap) : [];
+            let liveOffers = served && Array.isArray(served.offers) ? served.offers.slice(0, serveCandidateCap) : [];
             if (partnerUrlVar.variantId && partnerUrlHost && liveOffers.length > 0) {
               liveOffers = liveOffers.filter((o) => {
                 const offerHost = anchorHostOf(o && (o.merchant_domain || o.product_url || o.url));
@@ -1169,6 +1225,21 @@ function makeGetOffers(deps = {}) {
             if (liveOffers.length > 0) {
               const verifiedOutcome = await verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call: liveLaneCall });
               liveOffers = verifiedOutcome.offers;
+              let droppedSellerRefused = 0;
+              if (market && liveOffers.length > 0 && typeof ctx?.checkSellerOffers === 'function') {
+                try {
+                  const liveRefused = await ctx.checkSellerOffers(liveOffers, market);
+                  if (liveRefused && typeof liveRefused.has === 'function' && liveRefused.size > 0) {
+                    const beforeSellerCheck = liveOffers.length;
+                    liveOffers = liveOffers.filter((o) => !liveRefused.has(o));
+                    droppedSellerRefused = beforeSellerCheck - liveOffers.length;
+                  }
+                } catch {
+                  // Fail closed for live-lane sellers when seller admission throws.
+                  droppedSellerRefused = liveOffers.length;
+                  liveOffers = [];
+                }
+              }
               const verifiedSellableLive = liveOffers.filter((o) => isVerifiedSellableOffer(o, marketCurrency));
               const unverifiedLive = liveOffers.filter((o) => !isVerifiedSellableOffer(o, marketCurrency));
               const verifiedSellableLocal = offers.filter((o) => isVerifiedSellableOffer(o, marketCurrency));
@@ -1187,7 +1258,11 @@ function makeGetOffers(deps = {}) {
               offers = trimmed;
               admittedLiveCount = keptVerifiedLive.length + keptUnverifiedLive.length;
               if (typeof liveLane.logVerifyStats === 'function') {
-                liveLane.logVerifyStats({ ...verifiedOutcome.stats, displaced_local_count: displacedLocalCount });
+                liveLane.logVerifyStats({
+                  ...verifiedOutcome.stats,
+                  dropped_seller_refused: droppedSellerRefused,
+                  displaced_local_count: displacedLocalCount,
+                });
               }
             }
             liveLaneMeta = {

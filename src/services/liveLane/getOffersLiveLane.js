@@ -20,10 +20,14 @@
  * SERVE (`on` or listed agent): unsampled (100% of eligible partner-door calls with a declared priceable market and
  * subject_resolution.status not 'unavailable'/'ambiguous'), runs synchronously before makeGetOffers returns, strictly
  * bounded by LIVE_LANE_SERVE_BUDGET_MS (default 5000 ms), sharing the same catalogLane bucket/in-flight/breaker.
- * Admits ONLY candidates where the pinned backend judge returns `verdict === 'confirmed'` (never `not_shown`, never
- * `likely`, never unjudged, never duplicate conflicting indices), drops sellers already in the answer, maps them
- * honestly as `source: 'shopify_global_catalog'` (unverified informational unless `readOffersLive` verifies price/stock
- * in the declared market currency), and fails open to the base answer on any error/timeout/breaker/budget exhaustion.
+ * Admits candidates where the pinned backend judge returns `verdict === 'confirmed'`, plus (Founder Policy Option (a))
+ * deterministic rule-settled `verdict === 'likely'` matches (`rules:gtin` or variant-grain `rules:text`, capped to
+ * `likely` solely because the request path has no inline image gate under ADR-032 Am1) tagged with non-enumerable
+ * `RULE_SETTLED_REQUIRES_LIVE_VERIFY` so makeGetOffers serves them ONLY when `readOffersLive` verifies live price,
+ * in-stock status, declared market currency, and storefront product handle (pure LLM-only `likely`, `not_shown`,
+ * unjudged, and duplicate conflicting indices remain strictly blocked). Drops sellers already in the answer, maps
+ * candidates honestly as `source: 'shopify_global_catalog'`, and fails open to the base answer on any error/timeout/
+ * breaker/budget exhaustion.
  *
  * NOTHING IS KEPT: no DB, cache, file or memo across requests.
  */
@@ -70,6 +74,13 @@ const MEMO_SAMPLED = 'get_offers_live_lane:sampled';
 const MEMO_RAN = 'get_offers_live_lane:ran';
 const MEMO_SERVE_RAN = 'get_offers_live_lane:serve_ran';
 const EMPTY_SET = Object.freeze(new Set());
+// Non-enumerable internal marker attached to live-lane offers admitted via Founder Policy Option (a)
+// (`rules:gtin` / variant-grain `rules:text` settled by deterministic backend rules, capped to `likely` solely
+// for `unknown:image` under ADR-032 Am1). Offers carrying this marker MUST NOT be served unless `readOffersLive`
+// verifies live price, in-stock status, declared market currency, and storefront product handle.
+const RULE_SETTLED_REQUIRES_LIVE_VERIFY = Symbol.for('pivota.liveLane.ruleSettledRequiresLiveVerify');
+const RULE_SETTLED_ALLOWED_REASONS = Object.freeze(new Set(['rules:gtin', 'rules:text', 'unknown:image', 'unknown:price']));
+const RULE_SETTLED_FIELD_KEYS = Object.freeze(['brand', 'line', 'size', 'shade', 'form', 'price']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (v == null ? '' : String(v).trim());
@@ -678,6 +689,47 @@ function confirmedIndicesOf(payload, n) {
   return confirmed;
 }
 
+/**
+ * Founder Policy Option (a): valid rule-settled indices capped to `verdict === 'likely'` solely because the
+ * request-path judge has no inline image gate (`cap_without_image_gate`, ADR-032 Am1).
+ * Fail-closed: rejects duplicate indices, pure LLM-only `likely` verdicts (lacking `rules:gtin`/`rules:text`),
+ * any reason outside `{ 'rules:gtin', 'rules:text', 'unknown:image', 'unknown:price' }` (vetoes, conflicts,
+ * `floor:*`, `unknown:shade`/`unknown:size`/`unknown:line`, `partner_text_truncated`, etc.), any `'differ'`
+ * reading in `fields`, and any `'rules:text'` (without `'rules:gtin'`) whose `grain !== 'variant'`.
+ */
+function ruleSettledIndicesOf(payload, n) {
+  const seen = new Set();
+  const admitted = new Set();
+  for (const r of Array.isArray(payload && payload.results) ? payload.results : []) {
+    if (!isObj(r) || !Number.isInteger(r.index) || r.index < 0 || r.index >= n) continue;
+    if (seen.has(r.index)) {
+      admitted.delete(r.index);
+      continue;
+    }
+    seen.add(r.index);
+    if (r.verdict !== 'likely') continue;
+    if (!Array.isArray(r.reasons) || r.reasons.length === 0) continue;
+    let hasGtin = false;
+    let hasText = false;
+    let allAllowed = true;
+    for (const raw of r.reasons) {
+      if (typeof raw !== 'string') { allAllowed = false; break; }
+      const tok = raw.trim();
+      if (!RULE_SETTLED_ALLOWED_REASONS.has(tok)) { allAllowed = false; break; }
+      if (tok === 'rules:gtin') hasGtin = true;
+      else if (tok === 'rules:text') hasText = true;
+    }
+    if (!allAllowed || (!hasGtin && !hasText)) continue;
+    if (r.fields !== undefined && r.fields !== null) {
+      if (!isObj(r.fields)) continue;
+      if (RULE_SETTLED_FIELD_KEYS.some((k) => r.fields[k] === 'differ')) continue;
+    }
+    if (!hasGtin && r.grain !== 'variant') continue;
+    admitted.add(r.index);
+  }
+  return admitted;
+}
+
 // --- the judge client ---------------------------------------------------------------------------------------------
 
 /** A code from the backend, as it may appear in a log line: lower-case word characters only, else 'other'. */
@@ -1257,6 +1309,7 @@ function createGetOffersLiveLane(options = {}) {
       partner_anchor: input.partnerAnchor === true,
       candidates_sent: 0,
       verdict_confirmed: 0,
+      verdict_rule_settled: 0,
       verdict_likely: 0,
       verdict_not_shown: 0,
       added_offers_count: 0,
@@ -1377,13 +1430,19 @@ function createGetOffersLiveLane(options = {}) {
       fields.verdict_likely = summary.verdict_likely;
       fields.verdict_not_shown = summary.verdict_not_shown;
       const confirmed = confirmedIndicesOf(verdict.payload, listings.length);
-      if (!confirmed.size) return finish('no_confirmed');
+      const ruleSettled = ruleSettledIndicesOf(verdict.payload, listings.length);
+      fields.verdict_rule_settled = ruleSettled.size;
+      if (!confirmed.size && !ruleSettled.size) return finish('no_confirmed');
 
+      const orderedIndices = [
+        ...[...confirmed].sort((a, b) => a - b).map((idx) => ({ idx, isRuleSettled: false })),
+        ...[...ruleSettled].sort((a, b) => a - b).map((idx) => ({ idx, isRuleSettled: true })),
+      ];
       const mapped = [];
       const seenVariants = new Set();
       let droppedCurrency = 0;
       let droppedExpired = 0;
-      for (const idx of [...confirmed].sort((a, b) => a - b)) {
+      for (const { idx, isRuleSettled } of orderedIndices) {
         const cand = candidateOffers[idx];
         if (isOfferOrVariantExpired(cand, now()) || isOfferOrVariantExpired(cand && cand.offer, now())) {
           droppedExpired += 1;
@@ -1400,6 +1459,14 @@ function createGetOffersLiveLane(options = {}) {
         if (!offer) continue;
         if (seenVariants.has(offer.variant_id)) continue;
         seenVariants.add(offer.variant_id);
+        if (isRuleSettled) {
+          Object.defineProperty(offer, RULE_SETTLED_REQUIRES_LIVE_VERIFY, {
+            value: true,
+            enumerable: false,
+            configurable: false,
+            writable: false,
+          });
+        }
         mapped.push(offer);
       }
       fields.variants_dropped_currency = droppedCurrency;
@@ -1424,6 +1491,10 @@ function createGetOffersLiveLane(options = {}) {
       unverified: Number.isInteger(stats.unverified) ? stats.unverified : 0,
       dropped_gone: Number.isInteger(stats.dropped_gone) ? stats.dropped_gone : 0,
       dropped_currency: Number.isInteger(stats.dropped_currency) ? stats.dropped_currency : 0,
+      dropped_handle_mismatch: Number.isInteger(stats.dropped_handle_mismatch) ? stats.dropped_handle_mismatch : 0,
+      dropped_unverified_rule_settled: Number.isInteger(stats.dropped_unverified_rule_settled) ? stats.dropped_unverified_rule_settled : 0,
+      dropped_oos_rule_settled: Number.isInteger(stats.dropped_oos_rule_settled) ? stats.dropped_oos_rule_settled : 0,
+      dropped_seller_refused: Number.isInteger(stats.dropped_seller_refused) ? stats.dropped_seller_refused : 0,
       timed_out: stats.timed_out === true,
       error: stats.error === true,
       displaced_local_count: Number.isInteger(stats.displaced_local_count) ? stats.displaced_local_count : 0,
@@ -1456,7 +1527,9 @@ module.exports = {
   selectCandidates,
   summarizeVerdicts,
   confirmedIndicesOf,
+  ruleSettledIndicesOf,
   mapConfirmedOffer,
+  RULE_SETTLED_REQUIRES_LIVE_VERIFY,
   safeReasonToken,
   judgeEndpoint,
   readMode,

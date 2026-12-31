@@ -19,8 +19,9 @@ const liveLane = require('../src/services/liveLane/getOffersLiveLane');
 const { anchorFromFallbackOffers } = require('../src/services/liveLane/getOffersAnchor');
 const { runOnPartnerDoor, partnerDoorCall } = require('../src/services/liveLane/partnerDoorScope');
 const { makeGetOffers, makeGetAlternatives } = require('../src/agentSignals/intelligenceReads');
+const { createUcpLiveOfferReader } = require('../src/services/ucpLiveOfferRead');
 
-const { createGetOffersLiveLane } = liveLane;
+const { createGetOffersLiveLane, ruleSettledIndicesOf, RULE_SETTLED_REQUIRES_LIVE_VERIFY } = liveLane;
 
 const AGENT_A = 'agent_0123456789abcdef';
 const SELLER_A_HOST = 'stale-seller-a.invalid';
@@ -311,7 +312,17 @@ test('empty local result: seller-admission refused Seller A (links only) gives w
     liveLane: lane,
   })(
     { product_id: 'sig_anua', market: 'US', limit: 1 },
-    { checkSellerOffers: async (list) => new Map([[list[0], { reason: 'seller_not_admitted', url: list[0].url }]]) },
+    {
+      checkSellerOffers: async (list) => {
+        const refused = new Map();
+        for (const offer of list) {
+          if (offer.merchant_domain === SELLER_A_HOST) {
+            refused.set(offer, { reason: 'seller_not_admitted', url: offer.url });
+          }
+        }
+        return refused;
+      },
+    },
   ));
 
   assert.equal(out.signals.length, 1);
@@ -544,11 +555,18 @@ test('negative cases: different shade, wrong size (TIRTIR 100 mL vs 15 mL), wron
   }
 });
 
-test('negative cases: unrelated product, unconfirmed match, and backend cap_without_image_gate likely+rules:gtin deadlock fail closed', async () => {
+test('negative cases: unrelated product, LLM-only likely, family-grain rules:text, veto/conflict/truncation, and duplicate indices fail closed', async () => {
   for (const [label, judgeResults, expectedStatus] of [
     ['unrelated_not_shown', [{ index: 0, verdict: 'not_shown', reasons: ['matcher:different'] }], 'no_confirmed'],
-    // Exact contract emitted by pivota-backend/services/identity_request_judge.py:cap_without_image_gate (ADR-032 Am1):
-    ['backend_cap_without_image_gate_deadlock', [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' }], 'no_confirmed'],
+    ['llm_only_likely_blocked', [{ index: 0, verdict: 'likely', reasons: ['unknown:image'], grain: 'variant' }], 'no_confirmed'],
+    ['rules_text_family_grain_blocked', [{ index: 0, verdict: 'likely', reasons: ['rules:text', 'unknown:image'], grain: 'family' }], 'no_confirmed'],
+    ['rules_text_unknown_shade_blocked', [{ index: 0, verdict: 'likely', reasons: ['rules:text', 'unknown:image', 'unknown:shade'], grain: 'variant' }], 'no_confirmed'],
+    ['rules_gtin_truncated_blocked', [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image', 'partner_text_truncated'], grain: 'variant' }], 'no_confirmed'],
+    ['rules_gtin_field_differ_blocked', [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant', fields: { size: 'differ' } }], 'no_confirmed'],
+    ['duplicate_conflicting_index_blocked', [
+      { index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' },
+      { index: 0, verdict: 'not_shown', reasons: ['veto:size_mismatch'] },
+    ], 'no_confirmed'],
   ]) {
     const catalog = makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '500001', { gtin: '08809640732512' })]);
     const judge = makeFakeJudge(() => ({
@@ -572,7 +590,10 @@ test('negative cases: unrelated product, unconfirmed match, and backend cap_with
         }],
         product_group_id: 'pg_anua',
       }),
-      readOffersLive: makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' } }),
+      readOffersLive: makeLiveVerifier({
+        [SELLER_A_HOST]: { status: 'skipped' },
+        [SELLER_B_HOST]: { status: 'verified', price: 18.0, currency: 'USD', in_stock: true },
+      }),
       liveLane: lane,
     })({ product_id: 'sig_anua', market: 'US' }));
 
@@ -580,6 +601,317 @@ test('negative cases: unrelated product, unconfirmed match, and backend cap_with
     assert.equal(out.metadata.live_lane.status, expectedStatus, label);
     assert.equal(out.metadata.live_lane.added_offers_count, 0, label);
   }
+});
+
+test('Founder Policy Option (a): ruleSettledIndicesOf admits ONLY deterministic rules:gtin / variant-grain rules:text with zero conflicts', () => {
+  const payload = {
+    results: [
+      // 0: exact rules:gtin + unknown:image (variant) -> ADMIT
+      { index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant', fields: { brand: 'agree', size: 'agree', shade: 'not_applicable' } },
+      // 1: exact rules:gtin + unknown:image + unknown:price (size omitted from title -> family, GS1 GTIN-14 names one variant) -> ADMIT
+      { index: 1, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image', 'unknown:price'], grain: 'family', fields: { brand: 'agree', size: 'unknown', shade: 'not_applicable', price: 'unknown' } },
+      // 2: exact rules:text + unknown:image + unknown:price (variant) -> ADMIT
+      { index: 2, verdict: 'likely', reasons: ['rules:text', 'unknown:image', 'unknown:price'], grain: 'variant', fields: { brand: 'agree', line: 'agree', size: 'agree', shade: 'agree', form: 'agree', price: 'unknown' } },
+      // 3: rules:text with family grain -> REJECT
+      { index: 3, verdict: 'likely', reasons: ['rules:text', 'unknown:image'], grain: 'family' },
+      // 4: pure LLM-only likely -> REJECT
+      { index: 4, verdict: 'likely', reasons: ['unknown:image'], grain: 'variant' },
+      // 5: likely with floor/unknown:line/unknown:shade -> REJECT
+      { index: 5, verdict: 'likely', reasons: ['rules:text', 'unknown:image', 'unknown:line'], grain: 'variant' },
+      // 6: likely with fields.shade === 'differ' -> REJECT
+      { index: 6, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant', fields: { shade: 'differ' } },
+      // 7: duplicate index (even if first was valid) -> REJECT
+      { index: 7, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' },
+      { index: 7, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' },
+      // 8: verdict confirmed belongs to confirmedIndicesOf, not ruleSettledIndicesOf -> NOT in ruleSettled
+      { index: 8, verdict: 'confirmed', reasons: ['rules:gtin'] },
+      // 9: missing reasons -> REJECT
+      { index: 9, verdict: 'likely', grain: 'variant' },
+    ],
+  };
+  assert.deepEqual([...ruleSettledIndicesOf(payload, 10)].sort((a, b) => a - b), [0, 1, 2]);
+});
+
+test('Founder Policy Option (a): backend cap_without_image_gate likely + rules:gtin / variant rules:text serves ONLY when live-verified in declared market currency', async () => {
+  // 1. Positive: rules:gtin + unknown:image (mode: 'shadow', exact real pivota-backend contract) + live UCP verified USD in-stock -> SERVED!
+  for (const [label, judgeResult, anchorMode] of [
+    [
+      'rules_gtin_live_verified',
+      { index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant', fields: { brand: 'agree', line: 'agree', size: 'agree', shade: 'not_applicable', form: 'agree', price: 'agree' } },
+      'withheld_unverified',
+    ],
+    [
+      'rules_text_variant_offerless_catalog_identity',
+      { index: 0, verdict: 'likely', reasons: ['rules:text', 'unknown:image', 'unknown:price'], grain: 'variant', fields: { brand: 'agree', line: 'agree', size: 'agree', shade: 'not_applicable', form: 'agree', price: 'unknown' } },
+      'catalog_identity',
+    ],
+  ]) {
+    const logger = captureLogger();
+    const catalog = makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '510001', { priceMinor: 1850, gtin: '08809640732512' })]);
+    const judge = makeFakeJudge(() => ({
+      reason: 'ok',
+      http_status: 200,
+      payload: { judge_version: 'v1', mode: 'shadow', results: [judgeResult] },
+    }));
+    const lane = makeLane({ catalog, judge, logger });
+
+    const out = await onDoor(() => makeGetOffers({
+      now: clock().now,
+      fetchOffers: async () => (anchorMode === 'catalog_identity'
+        ? { offers: [], product_group_id: null }
+        : {
+            offers: [{
+              offer_id: 'of_a',
+              merchant_id: 'm_a',
+              merchant_domain: SELLER_A_HOST,
+              price: 18,
+              currency: 'USD',
+              requires_live_verification: { reason: 'price_stale', lookup_variant_id: '100001' },
+              url: `https://${SELLER_A_HOST}/products/anua-rice-enzyme-powder`,
+              source: { title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g', brand: 'Anua', variant_title: '40g', gtin: '08809640732512' },
+            }],
+            product_group_id: 'pg_anua',
+          }),
+      resolveProductAnchor: anchorMode === 'catalog_identity'
+        ? async ({ productId }) => ({
+            pivota_signature_id: productId,
+            title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g',
+            brand: 'Anua',
+            canonical_url: `https://${SELLER_A_HOST}/products/anua-rice-enzyme-powder`,
+            product_payload: { gtin: '08809640732512' },
+          })
+        : undefined,
+      readOffersLive: makeLiveVerifier({
+        [SELLER_A_HOST]: { status: 'skipped' },
+        [SELLER_B_HOST]: { status: 'verified', price: 18.5, currency: 'USD', in_stock: true },
+      }),
+      liveLane: lane,
+    })({ product_id: 'sig_anua', market: 'US' }));
+
+    assert.equal(out.signals.length, 1, label);
+    assert.deepEqual(out.metadata.live_lane, { mode: 'serve', added_offers_count: 1, status: 'served' }, label);
+    assert.equal(out.signals[0].value.merchant_domain, SELLER_B_HOST, label);
+    assert.equal(out.signals[0].value.merchant_price_verified, true, label);
+    assert.equal(out.signals[0].value.stock_verified, true, label);
+    assert.equal(out.signals[0].value.price_is_informational, false, label);
+    assert.equal(out.best_offer.value.merchant_domain, SELLER_B_HOST, label);
+    assert.equal(Object.getOwnPropertySymbols(out.signals[0].value).includes(RULE_SETTLED_REQUIRES_LIVE_VERIFY), false, label);
+    assert.equal(JSON.stringify(out).includes('ruleSettled'), false, `${label}: no internal marker leaked`);
+
+    const serveLog = logger.lines.find((l) => l.fields.event === 'get_offers_live_lane_serve');
+    assert.equal(serveLog.fields.verdict_rule_settled, 1, label);
+    assert.equal(serveLog.fields.anchor_source, anchorMode, label);
+  }
+
+  // 2. Mandatory live-verify gate: Option (a) offer MUST BE DROPPED whenever readOffersLive does not verify in-stock USD.
+  const dropCases = [
+    ['readOffersLive_absent', undefined, 'dropped_unverified_rule_settled'],
+    ['readOffersLive_not_ucp', makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' }, [SELLER_B_HOST]: { status: 'not_ucp' } }), 'dropped_unverified_rule_settled'],
+    ['readOffersLive_skipped', makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' }, [SELLER_B_HOST]: { status: 'skipped' } }), 'dropped_unverified_rule_settled'],
+    ['readOffersLive_variant_gone', makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' }, [SELLER_B_HOST]: { status: 'variant_gone' } }), 'dropped_gone'],
+    ['readOffersLive_currency_mismatch', makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' }, [SELLER_B_HOST]: { status: 'currency_mismatch' } }), 'dropped_currency'],
+    ['readOffersLive_verified_oos', makeLiveVerifier({ [SELLER_A_HOST]: { status: 'skipped' }, [SELLER_B_HOST]: { status: 'verified', price: 18.5, currency: 'USD', in_stock: false } }), 'dropped_oos_rule_settled'],
+    ['readOffersLive_throws', async (list) => {
+      if (list.some((o) => o.source === 'shopify_global_catalog')) throw new Error('ucp_boom');
+      return { offers: list, stats: { checked: 0 } };
+    }, 'dropped_unverified_rule_settled'],
+    ['readOffersLive_timeout', (list) => {
+      if (list.some((o) => o.source === 'shopify_global_catalog')) return new Promise(() => {});
+      return Promise.resolve({ offers: list, stats: { checked: 0 } });
+    }, 'dropped_unverified_rule_settled'],
+  ];
+
+  for (const [label, reader, expectedCounter] of dropCases) {
+    const logger = captureLogger();
+    const isTimeout = label === 'readOffersLive_timeout';
+    const lane = makeLane({
+      catalog: makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '520001', { priceMinor: 1850, gtin: '08809640732512' })]),
+      judge: makeFakeJudge(() => ({
+        reason: 'ok',
+        http_status: 200,
+        payload: { judge_version: 'v1', mode: 'shadow', results: [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' }] },
+      })),
+      env: isTimeout ? { LIVE_LANE_SERVE: 'on', LIVE_LANE_SERVE_BUDGET_MS: '750' } : { LIVE_LANE_SERVE: 'on' },
+      now: isTimeout ? Date.now : clock().now,
+      logger,
+    });
+    const out = await onDoor(() => makeGetOffers({
+      now: isTimeout ? Date.now : clock().now,
+      fetchOffers: async () => ({
+        offers: [{
+          offer_id: 'of_a',
+          merchant_id: 'm_a',
+          merchant_domain: SELLER_A_HOST,
+          price: 18,
+          currency: 'USD',
+          requires_live_verification: { reason: 'price_stale', lookup_variant_id: '100001' },
+          url: `https://${SELLER_A_HOST}/products/anua-rice-enzyme-powder`,
+          source: { title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g', brand: 'Anua', variant_title: '40g', gtin: '08809640732512' },
+        }],
+        product_group_id: 'pg_anua',
+      }),
+      readOffersLive: reader,
+      liveLane: lane,
+    })({ product_id: 'sig_anua', market: 'US' }), { door: 'mcp', synthetic: false, startedAtMs: isTimeout ? Date.now() : clock().now() });
+
+    assert.equal(out.signals.length, 0, `${label}: rule-settled offer MUST NOT serve unverified/OOS`);
+    assert.deepEqual(out.metadata.live_lane, { mode: 'serve', added_offers_count: 0, status: 'no_candidates' }, label);
+    assert.equal(out.metadata.reason, 'offer_needs_live_verification', label);
+    const verifyLog = logger.lines.find((l) => l.fields.event === 'get_offers_live_lane_verify');
+    assert.equal(verifyLog.fields[expectedCounter], 1, `${label}: expected ${expectedCounter}=1`);
+  }
+});
+
+test('Founder Policy Option (a): real UCP live reader verifies handle agreement, drops mismatched/missing handle, and enforces seller admission + limit=1 fallback', async () => {
+  const buildUcpReader = (handleByVariant) => createUcpLiveOfferReader({
+    mode: 'enforce',
+    now: clock().now,
+    ucpClient: {
+      discoverEndpoint: async (origin) => ({ status: 200, mcpEndpoint: `${origin}/api/ucp/mcp` }),
+      lookupCatalog: async (_endpoint, { ids }) => ({
+        ok: true,
+        status: 200,
+        response: {
+          jsonrpc: '2.0',
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                ucp: { version: '2026-08-25' },
+                products: ids.map((gid) => {
+                  const num = gid.split('/').pop();
+                  const spec = handleByVariant[num];
+                  if (!spec) return null;
+                  return {
+                    id: `gid://shopify/Product/${num}`,
+                    ...(spec.handle ? { handle: spec.handle } : {}),
+                    variants: [{
+                      id: gid,
+                      price: { amount: spec.minor, currency: spec.currency },
+                      availability: { available: spec.available },
+                    }],
+                  };
+                }).filter(Boolean),
+              }),
+            }],
+          },
+        },
+      }),
+    },
+  });
+
+  // 1. Real UCP reader: matching handle -> ADMITTED; mismatched handle & missing handle -> DROPPED.
+  for (const [label, handle, expectedSignals, expectedField] of [
+    ['matching_ucp_handle_admitted', 'anua-rice-enzyme-powder', 1, 'verified'],
+    ['mismatched_ucp_handle_dropped', 'different-product-handle', 0, 'dropped_handle_mismatch'],
+    ['missing_ucp_handle_dropped', null, 0, 'dropped_unverified_rule_settled'],
+  ]) {
+    const logger = captureLogger();
+    const ucpReader = buildUcpReader({
+      530001: { handle, minor: 1900, currency: 'USD', available: true },
+    });
+    const lane = makeLane({
+      catalog: makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '530001', { priceMinor: 1900, gtin: '08809640732512' })]),
+      judge: makeFakeJudge(() => ({
+        reason: 'ok',
+        http_status: 200,
+        payload: { judge_version: 'v1', mode: 'shadow', results: [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' }] },
+      })),
+      logger,
+    });
+    const out = await onDoor(() => makeGetOffers({
+      now: clock().now,
+      fetchOffers: async () => ({ offers: [], product_group_id: null }),
+      resolveProductAnchor: async ({ productId }) => ({
+        pivota_signature_id: productId,
+        title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g',
+        brand: 'Anua',
+        product_payload: { gtin: '08809640732512' },
+      }),
+      readOffersLive: (offers, ctx) => ucpReader.readOffers(offers, ctx),
+      liveLane: lane,
+    })({ product_id: 'sig_anua', market: 'US' }));
+
+    assert.equal(out.signals.length, expectedSignals, label);
+    const verifyLog = logger.lines.find((l) => l.fields.event === 'get_offers_live_lane_verify');
+    assert.equal(verifyLog.fields[expectedField], 1, `${label}: expected ${expectedField}=1`);
+  }
+
+  // 2. Seller admission on live-lane offers: refused live seller (and throwing checkSellerOffers) fail closed.
+  for (const [label, checkSellerOffers] of [
+    ['refused_live_seller', async (list) => new Map(list.filter((o) => o.merchant_domain === SELLER_B_HOST).map((o) => [o, { reason: 'seller_blocked', url: o.url }]))],
+    ['throwing_seller_check', async () => { throw new Error('seller_proof_down'); }],
+  ]) {
+    const logger = captureLogger();
+    const lane = makeLane({
+      catalog: makeFakeCatalog([makeCatalogProduct(SELLER_B_HOST, '540001', { priceMinor: 1900, gtin: '08809640732512' })]),
+      judge: makeFakeJudge(() => ({
+        reason: 'ok',
+        http_status: 200,
+        payload: { judge_version: 'v1', mode: 'shadow', results: [{ index: 0, verdict: 'likely', reasons: ['rules:gtin', 'unknown:image'], grain: 'variant' }] },
+      })),
+      logger,
+    });
+    const out = await onDoor(() => makeGetOffers({
+      now: clock().now,
+      fetchOffers: async () => ({ offers: [], product_group_id: null }),
+      resolveProductAnchor: async ({ productId }) => ({
+        pivota_signature_id: productId,
+        title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g',
+        brand: 'Anua',
+        product_payload: { gtin: '08809640732512' },
+      }),
+      readOffersLive: makeLiveVerifier({ [SELLER_B_HOST]: { status: 'verified', price: 19.0, currency: 'USD', in_stock: true } }),
+      liveLane: lane,
+    })({ product_id: 'sig_anua', market: 'US' }, { checkSellerOffers }));
+
+    assert.equal(out.signals.length, 0, label);
+    assert.deepEqual(out.metadata.live_lane, { mode: 'serve', added_offers_count: 0, status: 'no_candidates' }, label);
+    const verifyLog = logger.lines.find((l) => l.fields.event === 'get_offers_live_lane_verify');
+    assert.equal(verifyLog.fields.dropped_seller_refused, 1, label);
+  }
+
+  // 3. Multi-seller fallback at limit=1: if first rule-settled seller fails live UCP check (not_ucp), second verified seller still serves!
+  const laneFallback = makeLane({
+    catalog: makeFakeCatalog([
+      makeCatalogProduct(SELLER_B_HOST, '550001', { priceMinor: 1700, gtin: '08809640732512' }),
+      makeCatalogProduct(SELLER_C_HOST, '550002', { priceMinor: 1950, gtin: '08809640732512' }),
+    ]),
+    judge: makeFakeJudge((body) => ({
+      reason: 'ok',
+      http_status: 200,
+      payload: {
+        judge_version: 'v1',
+        mode: 'shadow',
+        results: body.candidates.map((_, index) => ({
+          index,
+          verdict: 'likely',
+          reasons: ['rules:gtin', 'unknown:image'],
+          grain: 'variant',
+        })),
+      },
+    })),
+  });
+  const outLimit1 = await onDoor(() => makeGetOffers({
+    now: clock().now,
+    fetchOffers: async () => ({ offers: [], product_group_id: null }),
+    resolveProductAnchor: async ({ productId }) => ({
+      pivota_signature_id: productId,
+      title: 'Anua Rice Enzyme Brightening Cleansing Powder 40g',
+      brand: 'Anua',
+      product_payload: { gtin: '08809640732512' },
+    }),
+    readOffersLive: makeLiveVerifier({
+      [SELLER_B_HOST]: { status: 'not_ucp' },
+      [SELLER_C_HOST]: { status: 'verified', price: 19.5, currency: 'USD', in_stock: true },
+    }),
+    liveLane: laneFallback,
+  })({ product_id: 'sig_anua', market: 'US', limit: 1 }));
+
+  assert.equal(outLimit1.signals.length, 1);
+  assert.equal(outLimit1.signals[0].value.merchant_domain, SELLER_C_HOST);
+  assert.equal(outLimit1.signals[0].value.merchant_price_verified, true);
+  assert.deepEqual(outLimit1.metadata.live_lane, { mode: 'serve', added_offers_count: 1, status: 'served' });
 });
 
 test('negative cases: readOffersLive timeout never fabricates verified price and never displaces local offer at cap', async () => {
