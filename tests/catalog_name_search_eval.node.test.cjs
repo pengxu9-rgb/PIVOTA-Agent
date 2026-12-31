@@ -315,3 +315,22 @@ test('CLI --json output is byte-identical across runs and supports --suite filte
   assert.deepEqual(Object.keys(single.suites), ['exact_beauty_64']);
   assert.equal(single.suites.exact_beauty_64.exact_top1_hits, 64);
 });
+
+test('seed simulation requires an actual currency predicate after the link checks', async () => {
+  const run = createInMemoryQueryWithBudget(FIXTURE.corpus);
+  const { seedCurrencySql } = require('../src/services/seedSearchOfferScope');
+  const expr = seedCurrencySql('eps');
+  let seed;
+  await searchCatalogByName({ query: 'sunscreen', market: 'US', price_max: 60 }, {
+    env: {}, queryWithBudget: async (sql, params) => {
+      if (sql.includes('FROM external_product_seeds eps')) seed = { sql, params };
+      return { rows: [] };
+    },
+  });
+  const { sql, params } = seed;
+  assert.ok((await run(sql, params)).rows.length > 0);
+  const pos = sql.lastIndexOf(expr);
+  assert.ok(pos > 0);
+  const missing = sql.slice(0, pos) + 'NULL' + sql.slice(pos + expr.length);
+  await assert.rejects(async () => run(missing, params), /missing required external_product_seeds SQL binds/);
+});

@@ -89,14 +89,15 @@ const MARKET_WORD_CASE = [
 const MARKET_WORD_ITEMS = itemsOf(MARKET_WORD_CASE, 'market');
 // The same family as market storefronts, each priced in its own currency, for the currency walk.
 const STOREFRONT_CASE = [
-  ['Solvane', ['serum', 'toner', 'lipstick'], 'USD'],
-  ['Solvane US', ['serum', 'toner', 'sunscreen'], 'USD'],
-  ['Solvane JP', ['serum', 'toner', 'lipstick'], 'JPY'],
-  ['Solvane UK', ['serum', 'toner', 'sunscreen'], 'GBP'],
-  ['Solvane Global', ['serum', 'toner', 'lipstick'], 'SGD'],
+  ['Solvane', ['serum', 'toner', 'lipstick'], 'USD', 'US'],
+  ['Solvane US', ['serum', 'toner', 'sunscreen'], 'USD', 'US'],
+  ['Solvane JP', ['serum', 'toner', 'lipstick'], 'JPY', 'JP'],
+  ['Solvane UK', ['serum', 'toner', 'sunscreen'], 'GBP', 'GB'],
+  ['Solvane Global', ['serum', 'toner', 'lipstick'], 'SGD', 'SG'],
 ];
 const STOREFRONT_ITEMS = itemsOf(STOREFRONT_CASE, 'storefront').map((item) => ({
   ...item, currency: STOREFRONT_CASE.find(([brand]) => brand === item.brand)[2],
+  market: STOREFRONT_CASE.find(([brand]) => brand === item.brand)[3],
 }));
 const ALL_ITEMS = [...ITEMS, ...OTHER_ITEMS];
 const brandOf = Object.fromEntries(ALL_ITEMS.map((item) => [item.id, item.brand]));
@@ -140,7 +141,7 @@ async function createFixture(db, { fetchCanonicalChainRows, buildSearchQualityCo
 }
 
 async function insertItems(db, items) {
-  for (const { id, title, brand, category, type, currency = 'USD' } of items) {
+  for (const { id, title, brand, category, type, currency = 'USD', market = 'US' } of items) {
     const sig = sigOf(id);
     await db.query(`INSERT INTO catalog_products(product_key,merchant_id,platform,source_product_id,title,brand,product_type,
      category_path,content_key,pivota_signature_id,pivota_canonical_url,canonical_url,image_url,product_payload,updated_at)
@@ -149,7 +150,7 @@ async function insertItems(db, items) {
       `https://cdn.example/${id}.jpg`]);
     await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [id]);
     await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [id, `variant_${id}`]);
-    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,$2,'in_stock','US')", [id, currency]);
+    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,$2,'in_stock',$3)", [id, currency, market]);
   }
 }
 

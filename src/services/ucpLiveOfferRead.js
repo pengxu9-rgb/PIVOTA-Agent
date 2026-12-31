@@ -643,13 +643,19 @@ function createUcpLiveOfferReader(deps = {}) {
       if (remaining() <= 0) return { status: STATUS.TIMEOUT };
       const endpoint = await race(endpointFor(host));
       if (!endpoint) return { status: STATUS.NOT_UCP, host };
-      const parsed = parseLookup(await race(lookup(host, endpoint, ids, country, { freshMerchantRead })));
+      const rawPayload = await race(lookup(host, endpoint, ids, country, { freshMerchantRead }));
+      const observedAt = rawPayload && typeof rawPayload === 'object' && Number.isFinite(rawPayload[UCP_ANSWERED_AT])
+        ? rawPayload[UCP_ANSWERED_AT]
+        : now();
+      const parsed = parseLookup(rawPayload);
       // An answer that says it failed is not believed, whatever variants it also carries.
       if (parsed.error) return { status: STATUS.ERROR, host, reason: 'merchant_error' };
       const liveVariants = parsed.variants;
       const own = liveVariants.get(ids[0]);
       if (!own) {
-        if (parsed.notFound.has(ids[0])) return { status: STATUS.VARIANT_GONE, host, liveVariants };
+        if (parsed.notFound.has(ids[0])) {
+          return { status: STATUS.VARIANT_GONE, host, variantId: ids[0], observedAt, liveVariants };
+        }
         return { status: STATUS.ERROR, host, reason: 'variant_not_answered' };
       }
       if (offer && offer.requires_live_verification) {
@@ -660,10 +666,10 @@ function createUcpLiveOfferReader(deps = {}) {
         if (own.handle !== want) return { status: STATUS.ERROR, host, reason: 'other_product' };
       }
       if (own.currency && own.currency !== currency) {
-        return { status: STATUS.CURRENCY_MISMATCH, host, live: own, liveVariants };
+        return { status: STATUS.CURRENCY_MISMATCH, host, variantId: ids[0], observedAt, live: own, liveVariants };
       }
       if (own.amount === null || own.available === null || !own.currency) return { status: STATUS.ERROR, host, reason: 'unreadable_variant' };
-      return { status: STATUS.VERIFIED, host, variantId: ids[0], live: own, liveVariants };
+      return { status: STATUS.VERIFIED, host, variantId: ids[0], observedAt, live: own, liveVariants };
     } catch (e) {
       return withHttpStatus({ status: e && e.code === 'timeout' ? STATUS.TIMEOUT : STATUS.ERROR, host, reason: str(e && e.message).slice(0, 80) }, e);
     }
@@ -671,9 +677,14 @@ function createUcpLiveOfferReader(deps = {}) {
 
   /** The offer as enforce serves it, from the stored offer and one read. Pure. */
   function applyRead(offer, read, { currency, country }) {
+    const checkedAtMs = Number.isFinite(read.observedAt) ? read.observedAt : now();
     const out = {
       ...offer,
-      live_read: { status: read.status, source: 'merchant_ucp_lookup_catalog', checked_at: new Date(now()).toISOString() },
+      live_read: {
+        status: read.status,
+        source: 'merchant_ucp_lookup_catalog',
+        checked_at: new Date(checkedAtMs).toISOString(),
+      },
     };
     const spec = { ...(offer.execution_spec || {}) };
     const clearExpected = () => {
@@ -713,7 +724,7 @@ function createUcpLiveOfferReader(deps = {}) {
           expected_item_total: price,
           expected_currency: currency,
           expected_quantity: 1,
-          expected_total_expires_at: new Date(now() + expectedTotalTtlMs).toISOString(),
+          expected_total_expires_at: new Date(checkedAtMs + expectedTotalTtlMs).toISOString(),
         });
         out.execution_spec = spec;
       } else {
@@ -728,6 +739,8 @@ function createUcpLiveOfferReader(deps = {}) {
       // We asked, and the merchant said it does not have it: a CHECKED out-of-stock.
       out.stock_verified = true;
       out.in_stock = false;
+      out.live_read.variant_id = read.variantId || null;
+      out.live_read.available = false;
       delete out.availability;
       clearExpected();
     }

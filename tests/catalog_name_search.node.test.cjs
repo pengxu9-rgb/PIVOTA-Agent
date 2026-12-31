@@ -808,3 +808,67 @@ test('explicit US buyers require a US partition and USD, with expiry checked in 
   assert.doesNotMatch(calls[0].sql, /o.market.*IS NULL OR/);
   assert.match(calls[1].sql, /eps.seed_data/);
 });
+
+test('a named style needs product identity, even if only the style words are in stock', async () => {
+  const query = 'colorFX by Impress No Glue Fake Press On Nails - Velvet Day';
+  const gift = makeCatalogRow({ title: "Madeca Homme Father's Day Gift Set", price: 68.98 });
+  const seed = makeSeedRow({
+    title: query + ' | Design, Pink, Short, Oval, Manicure',
+    external_product_id: 'named-style',
+    price: 11.99,
+    price_amount: '11.99',
+    seed_data: {
+      brand: 'Impress',
+      selected_variant_id: '53255849083247',
+      variants: [{ variant_id: '53255849083247', price: '11.99', currency: 'USD', stock: 'In Stock' }],
+    },
+  });
+  const run = async seedRows => (await searchCatalogByName({ query, market: 'US' }, {
+    env: {}, queryWithBudget: mockQueryWithBudget({ catalogRows: [gift], seedRows }),
+  })).products;
+  const products = await run([seed]);
+  assert.deepEqual(products.map(p => p.product_id), ['named-style']);
+  assert.equal(products[0].title, seed.title);
+  assert.equal(products[0].price, 11.99);
+  assert.equal(products[0].source_variant_id, '53255849083247');
+  assert.equal(products[0].in_stock, true);
+  assert.deepEqual(await run([]), []);
+  assert.deepEqual(await run([{ ...seed, attached_variant_id: '999' }]), []);
+});
+
+test('the style label alone never identifies a different product', () => {
+  const parsed = parseNameSearchQuery('Luma Atelier Gloss Finish — Summer Light');
+  for (const title of ['Summer Light', 'Summer Light Desk Lamp', 'Evening Light', 'Summer Light Gift Set', 'Summer Light | Finish, Gloss, Atelier']) {
+    assert.equal(computeNameMatch(makeCatalogRow({ title }), parsed), null, title);
+  }
+  assert.equal(computeNameMatch(makeCatalogRow({ title: 'Luma Summer Light', brand: 'Luma' }), parsed), null);
+  assert.ok(computeNameMatch(makeCatalogRow({ title: 'Luma Atelier Gloss Finish — Summer Light' }), parsed));
+});
+
+test('a branded name followed by an attribute list still enforces the full title and exclusions', () => {
+  const name = 'Northwind Studio Nail Wraps – Twilight Sky';
+  const parsed = parseNameSearchQuery(name);
+  const match = (title, brand = 'Northwind') => computeNameMatch(makeCatalogRow({ title, brand, source_variant_id: '42' }), parsed);
+  assert.ok(match(name + ' | Matte, Short, Oval'));
+  assert.equal(computeNameMatch(makeCatalogRow({
+    title: name + ' | Matte, Short, Oval', brand: 'Northwind',
+  }), parsed), null);
+  assert.equal(match(name + ' | Matte, Short, Oval', 'Some Other Brand'), null);
+  assert.equal(match(name + ' Shirt | Blue, Green, Red'), null);
+  assert.equal(match(name + ' | Short Sleeve Shirt'), null);
+  assert.equal(match(name + ' | Shirt, Blue, Green'), null);
+  assert.equal(match(name + ' | Pink, Shirt, Red'), null);
+  assert.equal(match(name + ' | Pink, Shirts, Red'), null);
+  assert.equal(match(name + ' | Pink, Shorts, Red'), null);
+  assert.equal(match(name + ' | Pink, Short, Charger, Red'), null);
+  assert.equal(match(name + ' | Pink, For, Concealer, Red'), null);
+  assert.equal(match(name + ' | Pink, Blue, Charger'), null);
+  assert.ok(match(name + ' | Short, Matte, Oval'));
+  assert.ok(match(name + ' | Matte, Oval, Short'));
+  assert.equal(match(name + ' | Matte, Short, Oval | Shirt'), null);
+  assert.equal(match('Another Name ' + name + ' | Matte, Short, Oval'), null);
+  const excluded = 'Northwind Studio Serum without fragrance - Midnight Sun';
+  assert.equal(computeNameMatch(makeCatalogRow({
+    brand: 'Northwind', source_variant_id: '42', title: excluded + ' | Matte, Short, Fragrance',
+  }), parseNameSearchQuery(excluded)), null);
+});
