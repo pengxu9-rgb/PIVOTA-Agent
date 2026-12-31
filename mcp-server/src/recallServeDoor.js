@@ -518,6 +518,13 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
       const lookupEnabled = env.RECALL_SHOPLINE_LOOKUP_ENABLED === "on";
       const liveDispatch = env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED === "on";
       const fallbackEndpoint = env.RECALL_SHOPLINE_LOOKUP_ENDPOINT;
+      // The Lookup client owns the timeout-link switch. A request can lose
+      // permission at any boundary, but can never acquire it mid-flight.
+      const permitsTimeoutLink = () => {
+        try { return shoplineLookup?.allowTimeoutLink?.() === true; }
+        catch { return false; }
+      };
+      let timeoutLinkAllowed = Boolean(shoplineAgentId) && permitsTimeoutLink();
       const readShoplineBinding = (market) => {
         const current = currentCaller();
         if (!shoplineAgentId || !current || current.shoplineId !== shoplineAgentId || current.mode !== caller.mode
@@ -525,7 +532,8 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
             || (env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED === "on") !== liveDispatch) return null;
         const binding = resolveShoplineAgentBinding(env, shoplineAgentId, market);
         if (!binding?.lookup_endpoint && env.RECALL_SHOPLINE_LOOKUP_ENDPOINT !== fallbackEndpoint) return null;
-        return binding;
+        timeoutLinkAllowed = timeoutLinkAllowed && permitsTimeoutLink();
+        return binding && { ...binding, timeoutLinkAllowed };
       };
       const { innerCall, served } = finishRecall(await prepareRecall({
         callInner, args, requirePrimary, searchRows: dialect === "ucp" ? searchRows : undefined, projection,

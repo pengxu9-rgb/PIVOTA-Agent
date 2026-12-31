@@ -84,9 +84,10 @@ function authorizedShoplineRows(rows, readBinding, market, now) {
   try { binding = readBinding?.(market); } catch { binding = null; }
   const currency = resolveServingCurrency(market);
   const at = now();
-  return rows.filter(({ item }) => {
+  return rows.filter(({ item, shoplineTimeoutLink }) => {
     const meta = item?.[SHOPLINE_META];
     if (!meta?.scoped) return true;
+    if (shoplineTimeoutLink && !binding?.timeoutLinkAllowed) return false;
     return binding && binding.enabled && meta.agent_id === binding.agent_id
       && meta.agent_slug === binding.slug && meta.agent_profile === binding.profile_url
       && meta.source_id === binding.source && meta.lookup_endpoint === binding.lookup_endpoint
@@ -621,10 +622,17 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
     });
   } catch (err) {
     const timedOut = err?.code === 'SHOPLINE_LOOKUP_TIMEOUT' || err?.name === 'AbortError';
+    let allowLink = false;
+    if (timedOut) {
+      try { allowLink = readBinding?.(market)?.timeoutLinkAllowed === true; }
+      catch { /* A missing caller or policy cannot authorize a fallback. */ }
+    }
     for (const row of eligible) {
       broker?.noteLiveCheck?.('shopline', false);
       const meta = row.item[SHOPLINE_META];
-      if (timedOut && isAuthCurrent(meta, now()) && lookup.allowTimeoutLink()) {
+      if (allowLink && isAuthCurrent(meta, now())) {
+        // Keep provenance on the internal row across seller checks and logging.
+        row.shoplineTimeoutLink = true;
         row.result.price = null;
         row.result.price_as_of = null;
         row.result.availability = null;

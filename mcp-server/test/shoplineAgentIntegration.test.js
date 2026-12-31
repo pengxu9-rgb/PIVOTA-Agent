@@ -1419,6 +1419,16 @@ for (const dialect of ["mcp", "ucp"]) {
     ["seller-proof-poll", 1, 1, 0],
     ["log-expired", 1, 1, 0],
     ["log-revoke", 1, 1, 0],
+    ["fallback-enabled", 1, 1, 1],
+    ["fallback-disabled", 1, 1, 0],
+    ["fallback-enable-during-db", 1, 1, 0],
+    ["fallback-enable-during-lookup", 1, 1, 0],
+    ["fallback-withdraw-db", 1, 1, 0],
+    ["fallback-withdraw-lookup", 1, 1, 0],
+    ["fallback-withdraw-log", 1, 1, 0],
+    ["fallback-withdraw-microtask", 1, 1, 0],
+    ["fallback-withdraw-restore", 1, 1, 0],
+    ["live-withdraw-fallback", 1, 1, 1],
   ];
   for (const [phase, queries, lookups, shown] of cases) {
     test("SHOPLINE in-flight authorization / " + dialect + " / " + phase, async () => {
@@ -1441,7 +1451,7 @@ for (const dialect of ["mcp", "ucp"]) {
         keyPair: makeKeyPair("auth-test"),
         lookupEnabled: phase.startsWith("feed-only") ? "off" : "on",
         liveDispatch: phase === "disable-dispatch" ? "on" : "off",
-        allowTimeoutLink: "on",
+        allowTimeoutLink: phase === "fallback-disabled" || phase.startsWith("fallback-enable-during") ? "off" : "on",
       });
       if (phase === "source-off") env.RECALL_SOURCE_SHOPLINE = "off";
       if (phase.startsWith("seller-proof")) env.RECALL_SELLER_PROOF = "on";
@@ -1455,6 +1465,8 @@ for (const dialect of ["mcp", "ucp"]) {
       const calls = { queries: 0, lookups: 0, proofs: 0 };
       const source = createShoplineSource(async () => {
         calls.queries++;
+        if (phase === "fallback-enable-during-db") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "on";
+        if (phase === "fallback-withdraw-db" || phase === "fallback-withdraw-restore") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off";
         if (phase === "poll-expired-db") clock += 25;
         if (["expiry-db", "expiry-roster-only", "expiry-store-only", "feed-only-expired"].includes(phase)) clock += 25;
         if (phase === "missing-context") caller = null;
@@ -1470,6 +1482,8 @@ for (const dialect of ["mcp", "ucp"]) {
       const surface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
         env, dialect, now: () => clock, invokeContext: () => caller, isSynthetic: () => synthetic,
         log: { info: () => {
+          if (phase === "fallback-withdraw-log" || phase === "live-withdraw-fallback") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off";
+          if (phase === "fallback-withdraw-microtask") queueMicrotask(() => { env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off"; });
           if (phase === "log-revoke") caller.auth_degraded = true;
           if (phase === "poll-log-microtask") queueMicrotask(() => { clock += 25; });
           if (["log-expired", "poll-log", "poll-log-throws", "feed-only-poll-log"].includes(phase)) clock += 25;
@@ -1481,9 +1495,12 @@ for (const dialect of ["mcp", "ucp"]) {
         }],
         shoplineLookup: {
           enabled: () => env.RECALL_SHOPLINE_LOOKUP_ENABLED === "on",
-          allowTimeoutLink: () => true,
+          allowTimeoutLink: () => env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK === "on",
           lookupBatch: async () => {
             calls.lookups++;
+            if (phase === "fallback-enable-during-lookup" || phase === "fallback-withdraw-restore") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "on";
+            if (phase === "fallback-withdraw-lookup") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off";
+            if (phase.startsWith("fallback-")) throw Object.assign(new Error("timeout"), { code: "SHOPLINE_LOOKUP_TIMEOUT" });
             if (["expiry-lookup", "poll-expired-lookup", "poll-timeout"].includes(phase)) clock += 25;
             if (phase === "poll-timeout") throw Object.assign(new Error("timeout"), { code: "SHOPLINE_LOOKUP_TIMEOUT" });
             if (phase === "disable-dispatch") env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED = "off";
@@ -1519,7 +1536,13 @@ for (const dialect of ["mcp", "ucp"]) {
       const scoped = cards.filter((r) => r.source === "shopline");
       assert.deepEqual(calls, { queries, lookups, proofs: phase.startsWith("seller-proof") ? 1 : 0 });
       assert.equal(scoped.length, shown);
-      if (shown) assert.equal(scoped[0].check, lookups ? "live_verified" : "not_checked");
+      if (shown && phase === "fallback-enabled") {
+        assert.equal(scoped[0].check, "not_checked");
+        assert.equal(scoped[0].buy_status, "link_only");
+        assert.equal(scoped[0].price, null);
+        assert.equal(scoped[0].availability, null);
+        assert.deepEqual(scoped[0].reasons, ["live_lookup_timeout"]);
+      } else if (shown) assert.equal(scoped[0].check, lookups ? "live_verified" : "not_checked");
       if (phase !== "all-off") {
         assert.equal(cards.filter((r) => r.source === "affiliate").length, 1);
         assert.equal(out.counts.total, cards.length);
