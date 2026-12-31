@@ -2278,3 +2278,31 @@ test('SHOPLINE market and SKU agree with the signed US tenant preview only', asy
   }
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
 });
+
+test('SHOPLINE market and identity refusals stop at the original preview', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const id = '18074622181712579854172275';
+  for (const [host, query] of [
+    ['demo.myshopline.com', 'country=US&sku=' + id],
+    ['demo.myshopline.com', 'sku=' + id + '&country=US'],
+    ['shop.example', 'sku=' + id],
+  ]) {
+    const plain = 'https://' + host + '/products/tray';
+    for (const verification_reason of ['price_unverified', 'product_url_mismatch']) {
+      const detail = { error: 'row_variant_unverified', verification_reason };
+      state.prepare = [409, { detail }];
+      const before = state.calls.length;
+      const failure = await error('prepare_purchase', { product_url: plain + '?' + query });
+      assert.equal(failure.code, 'OPERATION_NOT_ALLOWED');
+      assert.equal(failure.detail.verification_reason, verification_reason);
+      assert.equal(failure.detail.can_start_purchase, false);
+      assert.equal(failure.detail.verified, false);
+      assert.equal(state.calls.length, before + 1);
+      const request = state.calls.at(-1);
+      assert.equal(request.route, 'prepare');
+      assert.equal(request.headers[compatibilityHeader], 'v2');
+      assert.deepEqual(request.body, { merchant_domain: host, product_url: plain, variant_id: id,
+        item_source: 'cart_link', quantity: 1, market_country: 'US' });
+    }
+  }
+});
