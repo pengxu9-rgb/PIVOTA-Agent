@@ -25,7 +25,7 @@ const { compoundIndex, productConcepts } = require('./catalogProductConcepts');
 const { titleConcepts, titleConceptAlternatives, titleConceptHits } = require('./catalogTitleConcepts');
 const { possibleOptionSuffix, isColorRole } = require('./catalogDiscovery');
 const { supportsRemainingOption } = require('./catalogInventoryEvidence');
-const { coverage, listingAgrees, listingConflict } = require('./catalogOptionEvidence');
+const { coverage, listingAgrees, listingConflict, optionsOf } = require('./catalogOptionEvidence');
 const { structuredIntent, missingCompatibility } = require('./catalogQueryIntent');
 const { catalogListingVariant } = require('./catalogListingVariant');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
@@ -1466,14 +1466,29 @@ function selectedOptionEvidence(row, parsed, normTitle) {
   const option = siblings[ids.indexOf(id)];
   if (option.suppressed_at || option.suppression_reason || option.held ||
       (option.merchant_id != null && option.merchant_id !== row.merchant_id) ||
-      (option.product_id != null && option.product_id !== row.source_product_id)) return {};
+      (option.product_id != null && option.product_id !== row.source_product_id)) return { conflict: true };
   for (const source of sources) {
     if (source.variants_incomplete || source.coherent === false || source.complete === false ||
         (source.variant_count != null && source.variant_count !== siblings.length)) return {};
-    for (const pin of [source.selected_variant_id, source.selectedVariantId, source.attached_variant_id]) {
-      if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return {};
+    // Reconcile every identity and option source before either an exact
+    // option match or a combined title + option match can earn credit.
+    if (source.selected_options != null || source.selectedOptions != null ||
+        (source !== lists[0] && source.listed_options != null) ||
+        (source.merchant_id != null && source.merchant_id !== row.merchant_id) ||
+        (source.product_id != null && source.product_id !== row.source_product_id)) return { conflict: true };
+    for (const pin of [source.selected_variant_id, source.selectedVariantId, source.attached_variant_id,
+      source.variant_id, source.source_variant_id, source.variantId, source.sourceVariantId,
+      source.attachedVariantId, source.shopify_variant_id, source.shopifyVariantId]) {
+      if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return { conflict: true };
     }
   }
+  const selections = [option.variant_attributes?.selected_options, option.selected_options,
+    option.options, option.selectedOptions, option.choices, option.variant_options, option.variantOptions,
+    option.selections, option.option_name ?? option.option_value, option.option1 ?? option.option2 ?? option.option3,
+    lists[0].listed_options];
+  if (selections.filter(value => value != null).length > 1) return { conflict: true };
+  const axes = optionsOf(option).map(({ name }) => name === 'shade' ? 'color' : name === 'fabric' ? 'material' : name);
+  if (new Set(axes).size !== axes.length) return { conflict: true };
   const urls = [row, ...sources, option].flatMap(v => [
     v.url, v.canonical_url, v.destination_url, v.product_url, v.pivota_canonical_url,
     v.onlineStoreUrl, v.online_store_url, v.checkout_url,
@@ -1491,16 +1506,6 @@ function selectedOptionEvidence(row, parsed, normTitle) {
       availabilityTierOf(row) || stock.isUnavailable || !(stock.inventoryQuantity > 0 ||
         /^(?:in[_ -]?stock|available|true)$/i.test(stock.availability || ''))) return {};
   if (listingAgrees(request, product, option)) return { match: true };
-  // A second source of option assignments or a different seller cannot
-  // corroborate this SKU, even when the printed option value is identical.
-  for (const source of sources) {
-    if ((source !== lists[0] && source.listed_options != null) ||
-        (source.merchant_id != null && source.merchant_id !== row.merchant_id) ||
-        (source.product_id != null && source.product_id !== row.source_product_id)) return {};
-    for (const pin of [source.variant_id, source.source_variant_id, source.variantId]) {
-      if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return {};
-    }
-  }
   const missing = parsed.modifierTerms.filter(term => !hasPositiveExcludedPhrase(normTitle, term));
   return { match: supportsRemainingOption(lists[0], option, parsed, normTitle, missing) };
 }

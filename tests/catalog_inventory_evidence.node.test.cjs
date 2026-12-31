@@ -133,3 +133,50 @@ test('an option on one axis cannot erase an explicit contradiction on another', 
   }
   assert.equal(full(item), false);
 });
+
+async function searchPinned(item, query = 'red lipstick') {
+  const answer = await searchCatalogByName({query,market:'US',currency:'USD'}, {
+    env:{},queryWithBudget:async sql=>({rows:sql.includes('FROM catalog_products p')?[item]:[]}),
+  });
+  assert.equal(answer.success,true);
+  return answer.products;
+}
+
+for (const [field, patch] of Object.entries({
+  merchant: {merchant_id:'other'}, parent: {product_id:'other'},
+  variant: {variant_id:'412'}, source: {source_variant_id:'412'}, camel:{variantId:'412'},
+  nestedSeller:{seed_data:{merchant_id:'other'}}, nestedOptions:{seed_data:{listed_options:{}}},
+  snapshotSeller:{seed_data:{snapshot:{merchant_id:'other'}}},
+  snapshotVariant:{seed_data:{snapshot:{selectedVariantId:'412'}}},
+  directOptions:{selected_options:[{name:'Color',value:'Blue'}]},
+  sourceCamel:{sourceVariantId:'412'}, nestedShopify:{seed_data:{shopify_variant_id:'412'}},
+  competingMenu:{listed_options:{options:[{name:'Color',values:['Blue']}]}},
+})) test('conflicting '+field+' rejects direct and mixed selected-option matches', async()=>{
+  const item=listing();
+  Object.assign(item.product_payload,patch);
+  for (const query of ['red lipstick','matte red lipstick']) {
+    assert.equal(match(item,query),null);
+    assert.deepEqual(await searchPinned(item,query),[]);
+  }
+});
+
+test('reject competing selected option sources even when one would match exactly',async()=>{
+  for (const extra of [{options:{Color:'Blue'}}, {variant_attributes:{selected_options:[{name:'Color',value:'Blue'}]}},
+    {selected_options:[{name:'Color',value:'Red'},{name:'Colour',value:'Blue'}]},
+    {option_name:'Color',option_value:'Blue'}, {option1:'Blue'}, {selectedOptions:[{name:'Color',value:'Blue'}]}]) {
+    const item=listing();
+    Object.assign(item.product_payload.variants[0],extra);
+    assert.deepEqual(await searchPinned(item),[]);
+  }
+});
+
+test('single-source exact option survives absent or consistent identity restatements',async()=>{
+  for (const patch of [{}, {merchant_id:'seller',product_id:'abc',source_variant_id:'411'}]) {
+    const item=listing();
+    Object.assign(item.product_payload,patch);
+    const [card]=await searchPinned(item);
+    assert.equal(card.name_match.tier,2);
+    assert.equal(card.source_variant_id,'411');
+    assert.equal(card.price,14);
+  }
+});
