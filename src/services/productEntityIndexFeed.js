@@ -1,9 +1,12 @@
+const { resolveServingCurrency } = require('./buyerMarket');
+const { seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { query: defaultQuery } = require('../db');
 const {
   buildExternalSeedProduct,
   EXTERNAL_SEED_MERCHANT_ID,
 } = require('./externalSeedProducts');
 const { activeCatalogProductSourceWhere } = require('./activeCatalogSourceSql');
+const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 
 // ADR-018 connection layer, JS twin of pivota-backend
@@ -549,7 +552,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
 
   // PRICE GATE IN SQL, not only in JS (default OFF — opt in per caller).
   //
-  // The best-offer join is a LEFT JOIN LATERAL, so an offer-less row comes back
+  // Outside the strict US scope a LEFT JOIN LATERAL can return an offer-less row
   // with a NULL price. Filtering those in JS *after* the query means LIMIT
   // counted rows that then vanish: in prod roughly 4,467 of ~5,887 rows are
   // priced, so about a QUARTER of every page would silently disappear — and the
@@ -571,6 +574,11 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   // up front so the LATERAL below can reference it regardless of which
   // pagination binds are added later.
   const bestOfferMarketParam = params.push(String(market).toUpperCase());
+  const us = market.trim().toUpperCase() === 'US';
+  const currencyBind = us ? `$${params.push(resolveServingCurrency('US'))}` : null;
+  const usScope = us ? `
+            AND upper(trim(o.market)) = $${bestOfferMarketParam}
+            AND upper(trim(o.currency)) = ${currencyBind}${seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind })}` : '';
   let identityPaginationWhere = '';
   let paginationWhere = '';
   if (useSourceRefCursor) {
@@ -713,7 +721,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       -- key as the per-listing pick (market, availability tier, price,
       -- offer_id). A listing without a priced offer sorts last, and on a full
       -- tie the representative wins, so a single-member group and an
-      -- offer-less group are exactly what they were. Members are the rows of
+      -- offer-less group retain their old fallback outside US. US listings
+      -- require a qualifying price even in the default feed: otherwise a
+      -- discarded price can be rehydrated from seed_data. Members come from
       -- canonical_rows, i.e. they already passed this feed's own filters.
       listing_offers AS (
         SELECT
@@ -733,7 +743,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           listing_offer.availability_tier,
           listing_offer.offer_id
         FROM ranked
-        LEFT JOIN LATERAL (
+        ${us ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
             COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
             o.currency AS price_currency,
@@ -745,7 +755,12 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           WHERE o.product_key = ranked.product_key
             AND o.suppressed_at IS NULL
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
-            AND o.currency IS NOT NULL
+            AND o.currency IS NOT NULL${usScope}
+            AND ${currentOfferSql('o.offer_payload')}
+            AND ${currentListingSql('ranked.product_name',
+              "coalesce(nullif(trim(ranked.product_description), ''), ranked.product_payload->>'description', ranked.product_payload#>>'{snapshot,description}')")}
+            AND NOT EXISTS (SELECT 1 FROM catalog_skus hidden
+                            WHERE hidden.sku_key = o.sku_key AND hidden.suppressed_at IS NOT NULL)
           ORDER BY
             CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
             ${OFFER_AVAILABILITY_TIER_SQL},
@@ -753,6 +768,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             o.offer_id ASC
           LIMIT 1
         ) listing_offer ON TRUE
+        ${us ? '' : `WHERE listing_offer.offer_id IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM catalog_offers existing WHERE existing.product_key = ranked.product_key
+        )`}
       ),
       best_listing AS (
         SELECT DISTINCT ON (content_key) *

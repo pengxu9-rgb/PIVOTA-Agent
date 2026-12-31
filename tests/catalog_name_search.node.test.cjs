@@ -792,3 +792,19 @@ test('partnerNameSearchSurface empty_fallback preserves locked decisions, strict
     }
   }
 });
+
+test('explicit US buyers require a US partition and USD, with expiry checked in both lanes', async () => {
+  const calls = [];
+  await searchCatalogByName({ query: 'daily serum', market: 'US' }, {
+    env: { SERVED_MARKETS: 'US,SG' }, queryWithBudget: mockQueryWithBudget({ calls }),
+  });
+  for (const call of calls.slice(0, 2)) {
+    assert.ok(call.params.includes('USD'));
+    assert.ok(call.params.some(p => Array.isArray(p) && p.join(',') === 'US'));
+    assert.match(call.sql, /priceValidUntil/);
+    assert.match(call.sql, /regexp_matches/);
+  }
+  assert.match(calls[0].sql, /upper\(trim\(o.market\)\) = ANY/);
+  assert.doesNotMatch(calls[0].sql, /o.market.*IS NULL OR/);
+  assert.match(calls[1].sql, /eps.seed_data/);
+});

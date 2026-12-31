@@ -97,7 +97,7 @@ test('ProductEntity index feed pages approved canonical sig mappings only', asyn
   );
 
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].params, ['US', 3]);
+  assert.deepEqual(calls[0].params, ['US', 'USD', 3]);
   assert.equal(result.status, 'success');
   assert.equal(result.products.length, 2);
   assert.equal(result.products[0].product_entity_id, 'sig_alpha');
@@ -158,6 +158,6 @@ test('ProductEntity index feed cursor advances with source listing ref', async (
     },
   );
   assert.deepEqual(keysetParams, [
-    ['US', 'catalog_content_key:ck_alpha', 2],
+    ['US', 'USD', 'catalog_content_key:ck_alpha', 2],
   ]);
 });

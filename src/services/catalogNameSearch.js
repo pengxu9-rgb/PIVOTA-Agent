@@ -22,6 +22,7 @@ const { scrubQuery, hasProductWords, hasSensitiveCatalogText } = require('./cata
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
+const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
 const { observeNameReads } = require('./nameSearchReadProof');
@@ -577,9 +578,12 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
 
   const offerFilters = [
     'o.suppressed_at IS NULL',
+    currentOfferSql('o.offer_payload'),
     'COALESCE(o.merchant_effective_price, o.list_price) > 0',
     `upper(trim(coalesce(o.currency, ''))) = ${currencyBind}`,
-    `(nullif(upper(trim(coalesce(o.market, ''))), '') IS NULL OR upper(trim(o.market)) = ANY(${marketsBind}::text[]))`,
+    markets.length === 1 && markets[0] === 'US'
+      ? `upper(trim(o.market)) = ANY(${marketsBind}::text[])`
+      : `(nullif(upper(trim(coalesce(o.market, ''))), '') IS NULL OR upper(trim(o.market)) = ANY(${marketsBind}::text[]))`,
   ];
   if (priceMin != null) offerFilters.push(`COALESCE(o.merchant_effective_price, o.list_price) >= ${bind(priceMin)}`);
   if (priceMax != null) offerFilters.push(`COALESCE(o.merchant_effective_price, o.list_price) <= ${bind(priceMax)}`);
@@ -667,6 +671,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     ) offer
     WHERE ${headSql}
       AND p.suppressed_at IS NULL
+      AND ${currentListingSql('p.title', 'p.description')}
       AND coalesce(p.sync_status, 'live') = 'live'
       AND ${activeCatalogProductSourceWhere('p', 'm')}
       ${externalSeedUnavailableWhere}
@@ -725,6 +730,8 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       AND ${headSql}
       AND upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])
       AND ${seedCurrencySql('eps')} = ${currencyBind}
+      AND ${currentOfferSql('eps.seed_data')}
+      AND ${currentListingSql('eps.title', "concat_ws(' ', eps.seed_data->>'description', eps.seed_data#>>'{snapshot,description}')")}
       AND ${extraClauses.join('\n      AND ')}
       AND coalesce(lower(eps.seed_data#>>'{suppression_flags,exclude_from_recall}'), 'false') <> 'true'
       AND coalesce(lower(eps.seed_data#>>'{derived,recall,suppression_flags,exclude_from_recall}'), 'false') <> 'true'
@@ -1768,7 +1775,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
   }
 
   const baseServed = servedMarkets(env);
-  const markets = baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
+  // SGD inventory may live in the US partition. US buyers require both US and USD.
+  const markets = resolvedMarket === 'US' ? ['US']
+    : baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
   const priceMin = finiteNonNegative(input.price_min ?? input.priceMin);
   const priceMax = finiteNonNegative(input.price_max ?? input.priceMax);
   const inStockOnly = input.in_stock_only === true || input.inStockOnly === true;

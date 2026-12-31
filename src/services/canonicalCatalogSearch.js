@@ -62,6 +62,7 @@ const { buildCanonicalSearchQualitySql, storedNameNormEnabled } = require('./can
 const { COLUMN: CLOSEST_NAME_COLUMN, RANK_REF: CLOSEST_NAME_RANK_REF, applyClosestName } = require('./searchClosestName');
 const { storedFoldVerified } = require('./storedNameNormProbe');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
+const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 const { seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { queryWantsMultiProductSet } = require('./beautyRelevanceGate');
@@ -1748,9 +1749,16 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   const bindOfferValue = value => { params.push(value); return `$${params.length}`; };
   if (offerScope) {
     offerScopeClauses.push("upper(trim(coalesce(o.currency, ''))) ~ '^[A-Z]{3}$'");
+    offerScopeClauses.push(currentOfferSql('o.offer_payload'), currentListingSql('p.title', 'p.description'));
     const allowedMarkets = [...new Set((Array.isArray(offerScope.markets) ? offerScope.markets : [])
       .map(value => String(value || '').trim().toUpperCase()).filter(Boolean))];
-    if (allowedMarkets.length) {
+    // Buyer-currency mode deliberately passes marketId=null. It is a
+    // partition preference, so use the buyer carried by the scoped route.
+    if (String(offerScope.buyerMarket || marketId || '').trim().toUpperCase() === 'US'
+        && String(offerScope.currency || '').toUpperCase() === 'USD') {
+      offerScopeClauses.push(allowedMarkets.length && !allowedMarkets.includes('US')
+        ? 'FALSE' : "upper(trim(o.market)) = 'US'");
+    } else if (allowedMarkets.length) {
       const bind = bindOfferValue(allowedMarkets);
       // A declared different offer market is not eligible. Legacy unmarked
       // offers still rely on the existing product-market gate; no shipping

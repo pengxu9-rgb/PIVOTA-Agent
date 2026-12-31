@@ -98,8 +98,8 @@ suite('representative offer availability on real PostgreSQL', () => {
     }
   };
 
-  const search = (includeSkuOffers, offerScope = null) => fetchCanonicalChainRows({
-    query: 'Fixture Lipstick', merchantId: 'merchant_fixture', marketId: 'US',
+  const search = (includeSkuOffers, offerScope = null, marketId = 'US') => fetchCanonicalChainRows({
+    query: 'Fixture Lipstick', merchantId: 'merchant_fixture', marketId,
     includeSkuOffers, offerScope, deps: { query: (sql, params) => db.query(sql, params) },
   });
 
@@ -113,6 +113,50 @@ suite('representative offer availability on real PostgreSQL', () => {
     });
     return rows;
   };
+
+  test('US scope rejects foreign, blank, mismatched and expired offers before picking the cheapest', async () => {
+    await setOffers([
+      { id: 'sgd', price: 1, currency: 'SGD' }, { id: 'foreign', market: 'CA', price: 2 },
+      { id: 'blank', market: null, price: 3 }, { id: 'expired', price: 4 }, { id: 'valid', price: 9 },
+    ]);
+    await db.query(`UPDATE catalog_offers SET offer_payload = '{"expires_at":"2000-02-29T10:00:00-08:00"}'
+                    WHERE offer_id = 'expired'`);
+    const scope = { markets: ['US', 'CA'], currency: 'USD' };
+    for (const sku of [true, false]) {
+      const rows = await search(sku, scope);
+      expect(Number(rows[0].merchant_effective_price)).toBe(9);
+    }
+    expect(Number((await feed())[0].price_amount)).toBe(9);
+    await db.query("DELETE FROM catalog_offers WHERE offer_id = 'valid'");
+    expect(await feed()).toHaveLength(0);
+    expect(await search(true, scope)).toHaveLength(0);
+    expect(await search(true, { ...scope, buyerMarket: 'US' }, null)).toHaveLength(0);
+    const result = await getProductEntityIndexFeed({ market: 'US' }, { query: (sql, args) => db.query(sql, args) });
+    expect(result.products).toHaveLength(0);
+  });
+
+  test('explicit expiry labels include every lot, but unrelated dates do not expire the listing', async () => {
+    await setOffers([{ id: 'lot', price: 10, availability: 'in_stock' }]);
+    try {
+      for (const [copy, count] of [
+        ['Expiry Date: 17 November 2001', 0], ['Exp: Dec-2001', 0], ['Expires 08/30/2001', 0],
+        ['EXP: 2099-11-12. Expiration Date: 17-Apr-2001', 0], ['Expiry: Jan 2099', 1],
+        ['Introduced 2001-01-01, expires 12 months after opening', 1],
+      ]) {
+        await db.query('UPDATE catalog_products SET description = $1', [copy]);
+        expect(await feed()).toHaveLength(count);
+      }
+      await db.query('UPDATE catalog_products SET description = NULL');
+      for (const [deadline, count] of [['2000-01-01', 0], ['2099-01-01', 1], ['2030-02-30', 0], ['unknown', 0]]) {
+        await db.query('UPDATE catalog_offers SET offer_payload = $1::jsonb', [JSON.stringify({ priceValidUntil: deadline })]);
+        expect(await feed()).toHaveLength(count);
+      }
+      await db.query("UPDATE catalog_offers SET offer_payload = jsonb_build_object('expiry_date', (now() AT TIME ZONE 'UTC')::date)");
+      expect(await feed()).toHaveLength(1);
+    } finally {
+      await db.query('UPDATE catalog_products SET description = NULL');
+    }
+  });
 
   test.each([
     ['cheap unavailable loses to available', [
