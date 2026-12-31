@@ -331,7 +331,7 @@ const FAMILY = /^(?:anderson|chen|davis|doe|dubois|evans|garcia|gupta|hernandez|
 const PROPER = /^\p{Lu}[\p{Ll}\p{M}]{1,30}(?:['’\-]\p{Lu}?[\p{Ll}\p{M}]+)?$/u;
 const HAN_SURNAME = /[王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭林何罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖田董袁潘于余叶葉杜苏蘇魏吕呂丁沈江钟鍾蔡程方邹鄒熊金陆陸]/u;
 const HAN_NAME = new RegExp(HAN_SURNAME.source + '\\p{Script=Han}{1,2}(?!\\p{Script=Han})', 'u');
-function possibleIdentity(raw) {
+function possibleIdentity(raw, localModel) {
   // Email components resemble names. The outer admission guard withholds
   // any redaction. Low-level legacy scrub callers receive only safe words.
   const text = scrubEmails(raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFC'), () => {});
@@ -350,6 +350,9 @@ function possibleIdentity(raw) {
   if (/\b(?:aa|ac|ai|as|ba|b6|ca|cx|dl|ek|ey|jl|ke|lh|nh|oz|qf|qr|sq|ua|vs|wn|6e)[ -]?\d{1,4}[a-z]?\b/iu.test(text) ||
       /(?:^|[^a-zA-Z0-9-])(?:[A-Z]{2}|[A-Z][0-9]|[0-9][A-Z]) \d{3,4}(?![a-zA-Z0-9])/u.test(text.replace(/\b(?:XX?L|XX?S) (?=\d)/gu, ' '))) return true;
   for (const match of text.matchAll(/(?<![a-z0-9-])(?:[a-z]{2}|\d[a-z])-?\d{2,4}(?![a-z0-9])/giu)) {
+    // Only the local catalog path can defer this single ambiguous token.
+    // Carrier checks above, and all other identity checks, still veto it.
+    if (localModel && match[0] === localModel) continue;
     // A dust/water rating must be followed by its specification.
     if (/^IP[0-6][0-9]$/iu.test(match[0]) &&
         /^ (?:water|dust)(?:proof|[ -]?resistant|[ -]?resistance)\b/iu.test(text.slice(match.index + match[0].length))) continue;
@@ -423,14 +426,20 @@ function possibleIdentity(raw) {
 // Identity labels are a veto for the whole supplier read. Inspect both the
 // full input and the text that would be sent, independent of language or rank
 // flags. Compacted forms are for detection only, never retrieval or logging.
-function hasContactIdentity(raw) {
+function hasContactIdentity(raw, localModel) {
   if (typeof raw !== 'string') return true;
   const text = raw.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '');
   const words = text.replace(/[\p{P}\p{S}\s]+/gu, ' ').trim();
   const compact = words.replace(/ /g, '').normalize('NFC');
   // Machine keys, shipping instructions and consignee fields can appear
   // before or after the value, including beyond the outbound length limit.
-  if (unmarkedRecipient(text) || contactClause(text, words) || localizedContact(text, compact) || bookingIdentity(text, words, compact) ||
+  // In a Han sentence the Latin brand and a single screened model can
+  // look like a name after unmarkedRecipient trims the model's digits.
+  // Check the residual separately. Every explicit label still sees both.
+  const boundaryText = localModel
+    ? text.replace(' ' + localModel + ' ', ' ')
+    : text;
+  if (unmarkedRecipient(boundaryText) || contactClause(text, words) || localizedContact(text, compact) || bookingIdentity(text, words, compact) ||
       CONTACT_KEY.test(compact) || /(?:full|first|last|given|family|contact|cardholder)name/iu.test(compact) ||
       /contact(?:info|details|person|number|phone|email)|nameon(?:the)?card/iu.test(compact)) return true;
   // Delivery notes are free text. Withhold the whole request without
@@ -467,10 +476,10 @@ function hasContactIdentity(raw) {
     /(?:수령|수취|수신|발송|발신|송하|주문)[인자]|(?:받는|받으시는|보내는|보내시는|주문하신|주문하는)(?:분|사람|이)|배송(?:요청|메모)|(?:고객|배송|카드|내|제)(?:이름|성함)|카드(?:명의|소유자)|연락처|배송지|주소/u.test(compact);
 }
 
-function hasSensitiveFields(text) {
+function hasSensitiveFields(text, localModel) {
   if (/パスワード|携帯番号|身[份分][证證]|[驗验][证證][码碼]|비밀번호|환자이름/.test(
     text.normalize('NFKC').replace(/[\p{P}\p{S}\s\p{Default_Ignorable_Code_Point}]/gu, ''))) return true;
-  if (hasContactIdentity(text) || possibleIdentity(text)) return true;
+  if (hasContactIdentity(text, localModel) || possibleIdentity(text, localModel)) return true;
   if (/\b(?:my phone|ship it to|(?:deliver|send|mail) (?:it )?to)\b/i.test(text)) return true;
   if (/\b(?:card number|account number|cvv2?|cvc2?|ssn|one[ -]time code|api[ _-]?key|client[ _-]?secret|access[ _-]?token)\b|\b(?:sk|pk)_(?:test|live)_/i.test(text)) return true;
   if (/\b(?:my pin|pin (?:is|number|\d+)|(?:verification|confirmation|login|authentication|auth|2fa) code|(?:shipping|billing) (?:info(?:rmation)?|details))\b/i.test(text)) return true;
@@ -527,9 +536,9 @@ function hasPersonalField(text) {
   return false;
 }
 
-function sensitiveShopifyText(text) {
+function sensitiveShopifyText(text, localModel) {
   const check = text.replace(/(?![0-9])\p{Nd}/gu, '0');
-  if (hasSensitiveFields(check) || hasPersonalField(check)) return true;
+  if (hasSensitiveFields(check, localModel) || hasPersonalField(check)) return true;
   if (/(?:^|[\W_])(?:my|user|login|home|work|shipping|billing|delivery|mailing)(?:pass[ _-]?(?:words?|code|phrase)|passwd|pwd|addr(?:ess)?)(?=$|[\W_\d])/i.test(check)) return true;
   if (/(?:^|[\W_])(?:pass[ _-](?:words?|code)|pass[ _-]?phrase|passwd|pwd|addr|passport number|contraseña|dirección)(?=$|[\W_\d])/i.test(check)) return true;
   if (/\bpass *[:=]|\b(?:ship|deliver|send|mail) this to\b|\bship to\b(?! shore\b)|\bbearer\b(?! bonds?\b)/i.test(check)) return true;
@@ -552,6 +561,94 @@ function prepareShopifyQuery(raw) {
   if (CATALOG_DOMAIN_RE.test(prepared.text) || (full.length > MAX_QUERY_LENGTH &&
       CATALOG_DOMAIN_RE.test(scrubEmails(full, () => {})))) return null;
   return sensitiveShopifyText(prepared.text) ? null : prepared;
+}
+
+// A short hyphenated model can look exactly like a flight number. This
+// helper never authorizes sending it anywhere. Allow a single local search
+// for the *remaining* words, retaining the token only for in-memory checks.
+// Do not admit free-standing, attached, itinerary or multiple identifiers.
+const SHOPPING_FOR = /^(?:please )?(?:find|show|recommend|suggest)(?: me)? (?:a (?:seller|shop|store)|(?:purchase|buying) options) for /iu;
+const SEARCH_COMMAND = /^(?:please )?(?:find|show|recommend|suggest)(?: me)? /iu;
+
+function localModelQuery(raw) {
+  if (typeof raw !== 'string' || raw.length > MAX_QUERY_LENGTH ||
+      /[\p{C}@＠]/u.test(raw)) return null;
+  const original = raw.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+  // Only remove a complete request clause at the start. A recipient
+  // following the product or any explicit field is still screened.
+  const text = original.replace(SHOPPING_FOR.test(original) ? SHOPPING_FOR : SEARCH_COMMAND, '');
+  if (original.length > MAX_QUERY_LENGTH || scrubQuery(original).redactions ||
+      /\b(?:flights?|airlines?|airports?|pnr|passengers?|bookings?|pickup|itinerary|boarding|arrival|departure|terminal|transfer|reservation|ticket)\b|航班|机场|機場|接机|接機|旅客|空港|搭乗|航空|공항|항공|탑승|예약/iu.test(text)) return null;
+  const codes = [...text.matchAll(/(?<= )[A-Z]{2}-[0-9]{2,4}(?= )/gu)];
+  if (codes.length !== 1) return null;
+  const [{ 0: code, index }] = codes;
+  const prefix = text.slice(0, index).trimEnd();
+  const suffix = text.slice(index + code.length).trimStart();
+  // Require a brand-like token, a product phrase, and a separate specification.
+  if (!/(?:\p{Lu}[\p{L}\p{M}]{2,}|[\p{Script=Han}\p{Script=Katakana}\p{Script=Hangul}ー]{2,})$/u.test(prefix) ||
+      !/^(?:\p{L}[\p{L}\p{M}\d-]+|\p{Script=Hangul} (?=\p{Script=Hangul}))/u.test(suffix) ||
+      !/(?:\d(?:[.,]\d+)?\s*[-–]?\s*(?:\p{L}|["″])|(?:\bEU |欧码|歐碼)\d{2}\b)/u.test(prefix + ' ' + suffix)) return null;
+  const latin = text.match(/[\p{Script=Latin}\p{M}]+/gu) || [];
+  if (latin.some(word => GIVEN.test(word) || FAMILY.test(word)) ||
+      /(?:^|\s)\p{Lu}\p{Ll}+\s+\p{Lu}\p{Ll}+(?=\s|$)/u.test(text) ||
+      /\b(?:JFK|LAX|SFO|SIN|HND|ICN|LHR|PNR|T\d+)\b|\d{1,2}:\d{2}|\d{2,4}[-/]\d{1,2}[-/]\d{1,4}/iu.test(text) ||
+      /\b[A-Z]{3}[- ](?:to[- ])?[A-Z]{3}\b/u.test(text) ||
+      sensitiveShopifyText(text, code)) return null;
+  const residual = prefix + ' ' + suffix;
+  const prepared = prepareShopifyQuery(residual);
+  if (!prepared || prepared.redactions || prepared.text !== residual || hasSensitiveCatalogText(residual)) return null;
+  return {
+    query: residual,
+    matches(row) {
+      if (row?.source_table !== 'catalog_products' || !row.source_variant_id ||
+          typeof row.title !== 'string' || typeof row.brand !== 'string') return false;
+      const title = row.title.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+      const hits = [...title.matchAll(/(?:^| )([A-Z]{2}-[0-9]{2,4})(?= |$)/gu)];
+      if (hits.length !== 1 || hits[0][1] !== code) return false;
+      const brand = row.brand.normalize('NFKC').trim().toLowerCase();
+      const leading = title.slice(0, hits[0].index).trim().toLowerCase();
+      if (!brand || !leading) return false;
+      // A localized brand may precede the model while the structured field
+      // stores its Latin spelling. Never accept conflicting Latin brands.
+      const localized = /^[\p{Script=Han}\p{Script=Katakana}\p{Script=Hangul}ー]+$/u.test(leading);
+      if (brand !== leading && !(localized && /^[\p{Script=Latin} -]+$/u.test(brand))) return false;
+      return [brand, leading].some(name => {
+        if (!prefix.toLowerCase().endsWith(name)) return false;
+        const prior = prefix.slice(0, -name.length);
+        return !prior || /[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Hangul}]$/u.test(prior);
+      });
+    },
+  };
+}
+
+// A complete discovery command has its own "for". In a measured product
+// request this can look like a recipient. Keep every free-text word local.
+// Only an established product head and measurement may become SQL binds.
+// This exception never authorizes general supplier or shared-cache access.
+function localCatalogQuery(raw) {
+  const model = localModelQuery(raw);
+  if (model || typeof raw !== 'string' || raw.length > MAX_QUERY_LENGTH ||
+      /[\p{C}@＠]/u.test(raw) || !hasSensitiveCatalogText(raw)) return model;
+  const original = raw.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+  if (!SHOPPING_FOR.test(original) || original.length > MAX_QUERY_LENGTH || scrubQuery(original).redactions) return null;
+  const query = original.replace(SHOPPING_FOR, '');
+  const clean = prepareShopifyQuery(query);
+  if (!clean || clean.redactions || clean.text !== query || hasSensitiveCatalogText(query)) return null;
+  // Accept product + multiple option clauses. Withhold personal labels,
+  // names, free-form delivery instructions and travel details.
+  if (!/^[a-z][a-z-]*(?: [a-z][a-z-]*){1,6}(?:,| \(| [-–—] ).+[,].+$/u.test(query) ||
+      /\b(?:for|from|to|by|name|contact|flights?|airlines?|airports?|passengers?|pickup|bookings?|travel[l]?er|itinerary|boarding|arrival|departure|terminal|transfer|reservation|ticket)\b/iu.test(query) ||
+      /[:=#/;|+]/u.test(query) ||
+      (query.match(/[\p{Script=Latin}\p{M}]+/gu) || []).some(word => GIVEN.test(word) || FAMILY.test(word) || PROPER.test(word))) return null;
+  const clauses = query.split(/[,()]| [-–—] /u).map(c => c.trim()).filter(Boolean);
+  if (clauses.length !== 3 || clauses.slice(1).some(c => detachedPair(c.split(/\s+/u))) ||
+      !clauses.slice(1).some(c => /\d/u.test(c))) return null;
+  return {
+    query,
+    requiresProductHead: true,
+    matches: row => row?.source_table === 'catalog_products' && !!row.source_variant_id &&
+      typeof row.title === 'string' && typeof row.brand === 'string' && !!row.brand.trim(),
+  };
 }
 
 // Use the same final words for the foreground search and the shadow privacy
@@ -587,5 +684,5 @@ function prepareCategoryQuery(query, category, prepare = prepareShopifyQuery) {
   return { query: joined, prepared };
 }
 
-module.exports = { hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords,
+module.exports = { localCatalogQuery, localModelQuery, hasSensitiveCatalogText, MAX_QUERY_LENGTH, SCRUB_INPUT_MAX, scrubQuery, hasProductWords,
   prepareShopifyQuery, prepareCategoryQuery };

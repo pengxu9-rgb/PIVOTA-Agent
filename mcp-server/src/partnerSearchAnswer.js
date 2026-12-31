@@ -13,6 +13,7 @@
 // commerceToolSurface) and the completion log line (toolCallOutcome describeUpstreamEnvelope) decide from the full
 // envelope. The full envelope is still what `/agent/shop/v1/invoke` answers, which is where to look when debugging.
 // `/ucp/mcp` and the public tier build their answers from allowlists of their own; `/commerce/mcp` builds cards.
+import retailPrivacy from "../../src/services/retailInputPrivacy.js";
 import discovery from "../../src/services/catalogDiscovery.js";
 import zeroResult from "../../src/findProductsMulti/zeroResultFallthrough.js";
 import { emptySearchReason, isDegradedSearch } from "./emptySearchReason.js";
@@ -512,6 +513,10 @@ export function partnerSearchAnswerSurface(surface, { env = process.env } = {}) 
   return {
     get tools() {
       return surface.tools;
+    },
+    async [retailPrivacy.LOCAL_MODEL_SEARCH](args, session) {
+      const value = await surface[retailPrivacy.LOCAL_MODEL_SEARCH]?.(args);
+      return value && partnerSearchAnswer(value, { args, session, shortRows: shouldUseShortRows(session, env) });
     },
     async callTool(toolName, ...rest) {
       const value = await surface.callTool(toolName, ...rest);
