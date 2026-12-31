@@ -154,6 +154,12 @@ test('refusals: a URL we do not support is named before the backend; the backend
   const conflict = await f.error('create_product_selection', args);
   assert.deepEqual([conflict.code, conflict.detail.reason], ['OPERATION_NOT_ALLOWED', 'client_reference_used_for_another_product']);
   assert.match(conflict.recovery, /new client_reference/);
+  f.state.answer = [409, { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' }];
+  const goLive = await f.error('create_product_selection', args);
+  assert.equal(goLive.code, 'OPERATION_NOT_ALLOWED');
+  assert.deepEqual(goLive.detail, { reason: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' });
+  assert.match(goLive.message, /developer\.pivota\.cc\/go-live/);
+  assert.match(goLive.recovery, /developer\.pivota\.cc\/go-live/);
   f.state.answer = [404, { error: 'not_available' }];
   assert.deepEqual((await f.call(args)).reason, 'not_available');
   f.state.answer = [422, { error: 'seller_excluded' }];
@@ -232,4 +238,11 @@ test('the option from the chat: the tool says how, in the listing only while the
   assert.ok(listed.description.length <= 1024, String(listed.description.length));
   assert.match(listed.inputSchema.properties.variant_id.description, /named in the chat/);
   assert.equal(listed.inputSchema.properties.variant_id.pattern, picker.PRODUCT_SELECTION_TOOL.inputSchema.properties.variant_id.pattern);
+});
+
+test('do not direct a selection to onboarding on HTTP 429', async t => {
+  const f = await fixture(t);
+  f.state.answer = [429, { error: 'agent_go_live_required' }];
+  const out = await f.error('create_product_selection', args);
+  assert.ok(!out?.detail?.go_live_url);
 });

@@ -227,6 +227,24 @@ export function marketProblemsDetail(problems, single = false) {
   };
 }
 
+// A single literal storefront selector on a preview. Keep the product address and
+// exact ID together and require the corresponding signed native proof on return.
+// No tracking, fragments, default options, aliasing, or purchase-start normalization.
+function merchantPreview(args) {
+  const url = args.product_url;
+  if (args.quantity !== 1 || args.market_country !== "US" || typeof url !== "string"
+      || url.length > 2048 || /[^!-~]/.test(url)) return null;
+  const parts = /^https:\/\/([^/?#]+)(\/products\/[a-z0-9-]+)\?(sku|variant)=([a-f0-9-]+)$/.exec(url);
+  if (!parts || !storefront.isSharedProductPage(parts[2])) return null;
+  const [, host, path, field, id] = parts;
+  if (host !== args.merchant_domain || host !== host.toLowerCase() || !HOST.test(host)) return null;
+  const shopline = field === "sku";
+  if (shopline ? !/^[1-9][0-9]{20,31}$/.test(id) : !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+  if (Object.hasOwn(args, "variant_id") && args.variant_id !== id) return { args, reason: "link_variant_conflict" };
+  return { args: { ...args, product_url: "https://" + host + path, variant_id: id }, reason: null, read: true,
+    merchantEvidence: shopline ? ["shopline", "shopline_domain"] : ["shoplazza_ajax", "shoplazza_store_ajax"] };
+}
+
 // The link as pasted, reduced to the product's own address BEFORE any check below (src/services/pastedProductLink.js).
 // Those checks are unchanged and all still run on the result. `market` is the one the caller named, if any.
 //
@@ -243,6 +261,8 @@ export function marketProblemsDetail(problems, single = false) {
 // drop a prefix: only a preview can prove that the shorter address is the same product, and it returns that address.
 function readPastedLink(args, prepare, market, hosted = false) {
   if (!expanded()) return { args, reason: null };
+  const merchant = prepare && merchantPreview(args);
+  if (merchant) return merchant;
   const link = pasted.pastedProductLink(args.product_url, { variantId: args.variant_id, market });
   if (Object.hasOwn(args, "variant_id") && linkSelector(args)) {
     return { args, reason: null, plain: prepare && link.ok && link.moved ? link.product_url : null };
@@ -464,6 +484,8 @@ export async function preparePurchase(args, client, hosted = false) {
   // The backend's own key for a live Shopify read. Only that read lists the product's variants beside the selection too.
   const live = Array.isArray(variants) || String(core.product_key).startsWith("shopify_live:");
   if ((moved || (link.adopted && link.shopifyOnly)) && !live) throw anotherPage();
+  if (link.merchantEvidence && (!expanded() || !link.merchantEvidence.includes(
+    compatibility.compatibilityFields(result).checkout_compatibility?.native_evidence))) throw anotherPage();
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
   if (guest && storefront.SHOPIFY_PATH.test(new URL(selector.product_url).pathname)
