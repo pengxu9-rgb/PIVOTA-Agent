@@ -4,6 +4,7 @@ import { marketCurrencyOf } from "./ucpCheckoutEscalation.js";
 import { optionReads, provenId, readableOptions } from "./catalogOptionProof.js";
 import { pageKeyOf } from "./recallBroker.js";
 import discovery from "../../src/services/catalogDiscovery.js";
+import shoplineSourceMod from "../../src/services/recallShopline.js";
 import publicUrl from "../../src/services/publicUrlFetch.js";
 import storefront from "../../src/services/storefrontProductPage.js";
 import live from "../../src/services/ucpLiveOfferRead.js";
@@ -24,7 +25,8 @@ export function byRelevance(rows, query) {
 
 export function groupOf({ item, result }) {
   if (result.availability === "out_of_stock" || result.reasons?.includes(OPTIONS_OUT)) return 3;
-  if (result.buy_status === "buyable" || result.catalog_variants?.some((v) => v.availability === "in_stock")) return 0;
+  if (result.buy_status === "buyable" || result.catalog_variants?.some((v) => v.availability === "in_stock")
+      || result.variants?.some((v) => v.availability === "in_stock")) return 0;
   const integrated = item.source === "own_index" && item.merchant_id
     && !seedLane.isExternalSeedLaneProduct(item) && !seedLane.isExternalSeedSupplyMerchantId(item.merchant_id)
     && item.platform !== "external" && !item.external;
@@ -71,7 +73,7 @@ export function applyLive(result, card, market, started, finished) {
 }
 
 function candidate({ item, result }, currency) {
-  if (item.source === "affiliate" || !result.merchant_domain || live.searchCardHeld(item)) return null;
+  if (item.source === "affiliate" || item[shoplineSourceMod.SHOPLINE_META]?.scoped === true || !result.merchant_domain || live.searchCardHeld(item)) return null;
   let url;
   try { url = publicUrl.parsePublicHttpUrl(result.product_url); } catch { return null; }
   const host = url.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
