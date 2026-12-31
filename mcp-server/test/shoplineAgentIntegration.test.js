@@ -130,6 +130,7 @@ function dbRow({
     currency: "USD",
     auth_verified_at: authVerifiedAt,
     roster_verified_at: rosterVerifiedAt,
+    next_at: new Date(NOW_MS + 60000),
     shopline_variants: variants,
   };
 }
@@ -1326,6 +1327,54 @@ test("Recheck 3: neutral rendered parent, positive option proof, cross-option SK
   );
 });
 
+test("scoped SQL projects the poll deadline and keeps it private", async () => {
+  const env = makeEnv({ keyPair: makeKeyPair("poll") });
+  const row = dbRow();
+  const source = createShoplineSource(async sql => {
+    assert.match(sql.split("FROM public.ucp_feed_polls")[0], /\bp\.next_at\b/);
+    assert.match(sql, /p\.next_at\s*>\s*now\(\)/);
+    return { rows: [row] };
+  }, env);
+  const [item] = await source.search({ query: "shirt", market: "US" }, { agentId: AGENT_CHANCE });
+  assert.deepEqual(item[shoplineSourceMod.SHOPLINE_META].next_at, row.next_at);
+  assert.ok(!JSON.stringify(item).includes("next_at"));
+});
+
+for (const transport of ["dispatch", "fetchImpl"]) {
+  test("signed Lookup rechecks the deadline before " + transport, async () => {
+    const env = makeEnv({ keyPair: makeKeyPair("poll"), lookupEnabled: "on", liveDispatch: "on" });
+    let clock = NOW_MS;
+    let sends = 0;
+    let signatures = 0;
+    const client = createShoplineLookup({
+      env,
+      now: () => {
+        signatures++;
+        clock += 10;
+        return clock;
+      },
+      [transport]: async () => {
+        sends++;
+        return { ok: true, status: 200, items: [], json: async () => ({ items: [] }) };
+      },
+    });
+    const surface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+      env, now: () => clock, invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+      extraSources: [createShoplineSource(async () => ({
+        rows: [{ ...dbRow(), next_at: new Date(NOW_MS + 10) }],
+      }), env)],
+      shoplineLookup: client,
+    });
+    const result = await surface.callTool("search_catalog", { query: "shirt", market: "US" });
+    assert.equal(signatures, 1);
+    assert.equal(sends, 0);
+    assert.equal(result.counts.total, 0);
+    clock = NOW_MS - 1;
+    await surface.callTool("search_catalog", { query: "shirt", market: "US" });
+    assert.equal(sends, 1, "one millisecond before the deadline still permits dispatch");
+  });
+}
+
 // The authorization window closes 10 ms after search starts. Move the clock
 // explicitly at each async boundary so the tests do not depend on wall time.
 for (const dialect of ["mcp", "ucp"]) {
@@ -1356,12 +1405,32 @@ for (const dialect of ["mcp", "ucp"]) {
     ["feed-only-control", 1, 0, 1],
     ["seller-proof-expiry", 1, 1, 0],
     ["seller-proof-control", 1, 1, 1],
+    ["poll-expired-db", 1, 0, 0],
+    ["poll-expired-lookup", 1, 1, 0],
+    ["poll-at-deadline", 1, 0, 0],
+    ["poll-valid", 1, 1, 1],
+    ["poll-missing", 1, 0, 0],
+    ["poll-invalid", 1, 0, 0],
+    ["poll-timeout", 1, 1, 0],
+    ["poll-log", 1, 1, 0],
+    ["poll-log-microtask", 1, 1, 0],
+    ["poll-log-throws", 1, 1, 0],
+    ["feed-only-poll-log", 1, 0, 0],
+    ["seller-proof-poll", 1, 1, 0],
+    ["log-expired", 1, 1, 0],
+    ["log-revoke", 1, 1, 0],
   ];
   for (const [phase, queries, lookups, shown] of cases) {
     test("SHOPLINE in-flight authorization / " + dialect + " / " + phase, async () => {
       let clock = NOW_MS + 100;
       const nearExpiry = new Date(clock - 86400000 + 10).toISOString();
-      const row = dbRow({ authVerifiedAt: nearExpiry, rosterVerifiedAt: nearExpiry });
+      // Keep store and roster ages fresh when testing the independent poll deadline.
+      const row = phase.includes("poll") ? dbRow() : dbRow({ authVerifiedAt: nearExpiry, rosterVerifiedAt: nearExpiry });
+      if (phase.includes("poll")) row.next_at = new Date(clock + 10);
+      if (phase === "poll-missing") delete row.next_at;
+      if (phase === "poll-invalid") row.next_at = "invalid";
+      if (phase === "poll-at-deadline") row.next_at = new Date(clock).toISOString();
+      if (phase === "poll-expired-lookup") row.next_at = row.next_at.toISOString();
       if (phase === "expiry-roster-only") row.auth_verified_at = FRESH_AUTH_ISO;
       if (phase === "expiry-store-only") row.roster_verified_at = FRESH_AUTH_ISO;
       if (phase === "pg-timestamp-control") {
@@ -1386,6 +1455,7 @@ for (const dialect of ["mcp", "ucp"]) {
       const calls = { queries: 0, lookups: 0, proofs: 0 };
       const source = createShoplineSource(async () => {
         calls.queries++;
+        if (phase === "poll-expired-db") clock += 25;
         if (["expiry-db", "expiry-roster-only", "expiry-store-only", "feed-only-expired"].includes(phase)) clock += 25;
         if (phase === "missing-context") caller = null;
         if (phase === "revoke-binding") env.RECALL_SHOPLINE_AGENT_SOURCES_JSON = "[]";
@@ -1399,6 +1469,12 @@ for (const dialect of ["mcp", "ucp"]) {
       }, env);
       const surface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
         env, dialect, now: () => clock, invokeContext: () => caller, isSynthetic: () => synthetic,
+        log: { info: () => {
+          if (phase === "log-revoke") caller.auth_degraded = true;
+          if (phase === "poll-log-microtask") queueMicrotask(() => { clock += 25; });
+          if (["log-expired", "poll-log", "poll-log-throws", "feed-only-poll-log"].includes(phase)) clock += 25;
+          if (phase === "poll-log-throws") throw new Error("logger failed");
+        } },
         extraSources: [source, {
           name: "affiliate", kind: "stored",
           search: async () => [{ title: "Other shirt", merchant_domain: "other.example", product_url: "https://other.example/products/a" }],
@@ -1408,7 +1484,8 @@ for (const dialect of ["mcp", "ucp"]) {
           allowTimeoutLink: () => true,
           lookupBatch: async () => {
             calls.lookups++;
-            if (phase === "expiry-lookup") clock += 25;
+            if (["expiry-lookup", "poll-expired-lookup", "poll-timeout"].includes(phase)) clock += 25;
+            if (phase === "poll-timeout") throw Object.assign(new Error("timeout"), { code: "SHOPLINE_LOOKUP_TIMEOUT" });
             if (phase === "disable-dispatch") env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED = "off";
             if (phase === "change-caller-during-lookup") caller = { ...caller, agent_id: AGENT_OTHER };
             if (phase === "change-source-during-lookup") rebind({ source: "shopline-us:chanceai:new" });
@@ -1427,7 +1504,7 @@ for (const dialect of ["mcp", "ucp"]) {
           baseUrl: "https://backend.example", opsIdentity: { getToken: () => "test.only.offline" },
           fetchImpl: async (_, opts) => {
             calls.proofs++;
-            if (phase === "seller-proof-expiry") clock += 25;
+            if (phase === "seller-proof-expiry" || phase === "seller-proof-poll") clock += 25;
             return { ok: true, json: async () => JSON.parse(opts.body).map((entry) => ({ ...entry, allowed: true, reason: "ok" })) };
           },
         }),
@@ -1446,6 +1523,9 @@ for (const dialect of ["mcp", "ucp"]) {
       if (phase !== "all-off") {
         assert.equal(cards.filter((r) => r.source === "affiliate").length, 1);
         assert.equal(out.counts.total, cards.length);
+        assert.equal(out.counts.buyable, cards.filter(r => r.buy_status === "buyable").length);
+        assert.equal(out.counts.link_only, out.counts.total - out.counts.buyable);
+        assert.ok(!JSON.stringify(out).includes("next_at"));
         assert.deepEqual(cards.map((r) => r.rank), cards.map((_, i) => i + 1));
       }
     });

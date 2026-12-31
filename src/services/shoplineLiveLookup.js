@@ -69,6 +69,9 @@ function isAuthCurrent(meta, nowMs) {
   const timestamp = (v) => v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) : NaN;
   const authMs = timestamp(meta?.auth_verified_at);
   const rosterMs = timestamp(meta?.roster_verified_at);
+  // Match the strict p.next_at > now() condition even when both snapshots are young.
+  const nextPollMs = timestamp(meta?.next_at);
+  if (!Number.isFinite(nextPollMs) || !(nowMs < nextPollMs)) return false;
   if (!Number.isFinite(authMs) || !Number.isFinite(rosterMs)) return false;
   return authMs <= nowMs && rosterMs <= nowMs && (nowMs - authMs) <= maxAgeMs && (nowMs - rosterMs) <= maxAgeMs;
 }
@@ -143,7 +146,7 @@ function createShoplineLookup({
     return env?.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK === 'on';
   }
 
-  async function lookupBatch({ agentSlug, agentProfile, lookupEndpoint, market, currency, candidates, timeoutMs }) {
+  async function lookupBatch({ agentSlug, agentProfile, lookupEndpoint, market, currency, candidates, timeoutMs, authorizeDispatch }) {
     if (!enabled()) {
       const err = new Error('shopline lookup disabled');
       err.code = 'SHOPLINE_LOOKUP_DISABLED';
@@ -212,17 +215,27 @@ function createShoplineLookup({
       }, ms);
     });
 
+    // Signing and a queued dispatch can outlive the grant. Never send a signed
+    // batch if any item has since lost authorization. This is not a timeout.
+    function checkDispatch() {
+      if (authorizeDispatch && !authorizeDispatch()) {
+        throw Object.assign(new Error('shopline lookup authorization expired'), { code: 'SHOPLINE_LOOKUP_UNAUTHORIZED' });
+      }
+    }
     try {
       if (typeof dispatch === 'function') {
         const res = await Promise.race([
-          Promise.resolve().then(() => dispatch({
-            method: MOCK_CONTRACT_ASSUMPTIONS.method,
-            url: endpoint,
-            headers,
-            body: bodyString,
-            signal: controller.signal,
-            covered: signed.covered,
-          })),
+          Promise.resolve().then(() => {
+            checkDispatch();
+            return dispatch({
+              method: MOCK_CONTRACT_ASSUMPTIONS.method,
+              url: endpoint,
+              headers,
+              body: bodyString,
+              signal: controller.signal,
+              covered: signed.covered,
+            });
+          }),
           timeoutPromise,
         ]);
         return res;
@@ -233,6 +246,7 @@ function createShoplineLookup({
         err.code = 'SHOPLINE_LOOKUP_LIVE_DISPATCH_DISABLED';
         throw err;
       }
+      checkDispatch();
       const response = await Promise.race([
         merchantFetch(endpoint, {
           method: MOCK_CONTRACT_ASSUMPTIONS.method,
@@ -593,6 +607,8 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
 
   let response;
   try {
+    const authorizeDispatch = () => authorizedShoplineRows(eligible, readBinding, market, now).length === eligible.length;
+    if (!authorizeDispatch()) return { suppressed: new Set(scopedRows), liveUrls };
     response = await lookup.lookupBatch({
       agentSlug: firstMeta.agent_slug,
       agentProfile: firstMeta.agent_profile,
@@ -600,6 +616,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
       market,
       currency,
       candidates: eligible.map((row) => row.item[SHOPLINE_META]),
+      authorizeDispatch,
       timeoutMs: Math.min(remainingMs, DEFAULT_LOOKUP_TIMEOUT_MS),
     });
   } catch (err) {

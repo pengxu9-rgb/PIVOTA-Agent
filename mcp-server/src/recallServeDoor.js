@@ -272,7 +272,17 @@ function failAsBefore(failure) {
   return failure;
 }
 
-export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId, readShoplineBinding,
+// Finish synchronously in the caller's continuation, after logging and the
+// last await. Never expose the private grant metadata on the public results.
+function finishRecall(prepared) {
+  return prepared.deliver ? prepared.deliver() : prepared;
+}
+
+export async function serveRecall(options) {
+  return finishRecall(await prepareRecall(options));
+}
+
+async function prepareRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId, readShoplineBinding,
   shoplineAgentId = agentId, searchRows, projection, requirePrimary = false, getSellerProof, shoplineLookup, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
@@ -299,7 +309,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     } catch { /* the failure stands */ }
     return failAsBefore(failureBehind(value));
   };
-  let recalled, ranked, health, page, partial, behind;
+  let recalled, selected, ranked, health, page, partial, behind;
   let moved = 0;
   try {
     if (args && !queryOnlySourcesAllowed(args, "mcp")) return { innerCall, served: null };
@@ -347,7 +357,7 @@ export async function serveRecall({ callInner, args, query, market, extraSources
       .filter((row) => !suppressedShopline.has(row) && renderShoplineRowAttribution(row, liveShoplineUrls.get(row)));
     // Stable sort preserves cross-source relevance within each group.
     const byGroup = (a, b) => groupOf(a) - groupOf(b);
-    let selected = survivingRows.slice().sort(byGroup).slice(0, MAX_RESULTS);
+    selected = survivingRows.slice().sort(byGroup).slice(0, MAX_RESULTS);
     if (getSellerProof) {
       moved = await checkSearch(selected, market, { getSellerProof, deadline: started + budgetMs, now });
       selected = authorizedShoplineRows(selected, readShoplineBinding, market, now);
@@ -363,9 +373,14 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     return primaryOnly();
   }
 
-  if (failure?.code === "CATALOG_SEARCH_TIMEOUT" && !ranked.length) return { innerCall, served: null };
-  // Not reachable while every item of that view has a page the broker can name. The failure, never an empty list.
-  if (behind && !ranked.length) return { innerCall: innerCall.then(() => failAsBefore(behind)), served: null };
+  // If the last supplemental result expires, preserve the original primary failure.
+  function emptyFailure() {
+    if (failure?.code === "CATALOG_SEARCH_TIMEOUT") return { innerCall, served: null };
+    if (behind) return { innerCall: innerCall.then(() => failAsBefore(behind)), served: null };
+    return null;
+  }
+  const failed = !ranked.length && emptyFailure();
+  if (failed) return failed;
   const traceId = newTraceId();
   const status = requirePrimary ? discovery.seedStatus(inner?.metadata)
     : inner?.metadata?.external_seed_query_timeout === true ? "timeout" : null;
@@ -413,7 +428,21 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     }
   } catch { /* a log failure never costs the answer */ }
 
-  return { innerCall, served };
+  if (!selected.some(row => row.item?.[SHOPLINE_META]?.scoped)) return { innerCall, served };
+  return {
+    deliver() {
+      const current = authorizedShoplineRows(selected, readShoplineBinding, market, now);
+      if (current.length === selected.length) return { innerCall, served };
+      const failed = !current.length && emptyFailure();
+      if (failed) return failed;
+      // Rebuild ranks and all counts without promoting any unverified off-page rows.
+      return { innerCall, served: {
+        ...served,
+        ...contractOf(rankedOf(current), market, traceId),
+        ...(!current.length && text(page.reply) ? { reply: page.reply } : {}),
+      } };
+    },
+  };
 }
 
 /**
@@ -498,7 +527,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         if (!binding?.lookup_endpoint && env.RECALL_SHOPLINE_LOOKUP_ENDPOINT !== fallbackEndpoint) return null;
         return binding;
       };
-      const { innerCall, served } = await serveRecall({
+      const { innerCall, served } = finishRecall(await prepareRecall({
         callInner, args, requirePrimary, searchRows: dialect === "ucp" ? searchRows : undefined, projection,
         query: typeof args.query === "string" ? args.query : "",
         market: typeof args.market === "string" && /^[A-Za-z]{2}$/.test(args.market) ? args.market.toUpperCase() : "",
@@ -511,7 +540,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         shoplineLookup,
         now,
         ...(newTraceId ? { newTraceId } : {}),
-      });
+      }));
       // Keep explicit refusals and unrelated envelopes intact.
       return served || innerCall;
     },

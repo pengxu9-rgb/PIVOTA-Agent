@@ -51,7 +51,7 @@ const SCOPED_SQL = `
   SELECT r.title, m.name AS merchant_name, m.seller_domain AS merchant_domain,
          COALESCE(r.body->>'url', r.body #>> '{variants,0,url}') AS product_url,
          r.merchant_id, r.product_id, r.variant_ids, r.market, r.currency,
-         s.published_at AS auth_verified_at, ms.published_at AS roster_verified_at,
+         p.next_at, s.published_at AS auth_verified_at, ms.published_at AS roster_verified_at,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object(
             'id', v->>'id', 'title', v->>'title', 'sku', v->>'sku', 'url', v->>'url'
           )), '[]'::jsonb)
@@ -295,6 +295,7 @@ function createShoplineSource(queryWithBudget, env = process.env) {
           raw_destination_url: rawDestination,
           market: row.market || binding.market,
           currency: row.currency || currency,
+          next_at: row.next_at ?? null,
           auth_verified_at: row.auth_verified_at || null,
           roster_verified_at: row.roster_verified_at || null,
           max_auth_age_seconds: binding.max_auth_age_seconds,
