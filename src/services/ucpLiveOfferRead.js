@@ -226,7 +226,45 @@ function flaggedOfferHandle(offer) {
   return null;
 }
 
+// A fresh external referral can have an exact storefront option but no cart.
+// The resolver must explicitly attest the option. Neither a caller's selector
+// nor an arbitrary source.variant_id (possibly a barcode) authorizes this read.
+function referralLookupId(offer) {
+  const source = offer.source;
+  const spec = offer.execution_spec || {};
+  const id = source.live_lookup_variant_id;
+  if (source.type !== 'external_seed' || offer.purchase_route !== 'affiliate_outbound'
+      || offer.requires_live_verification || spec.cart_url || spec.variant_id || offer.cart_prefilled
+      || (source.variant_match != null && source.variant_match !== 'exact')
+      || (source.variant_match == null && (offer.variant_count > 1 || offer.variants?.length > 1))
+      || typeof id !== 'string' || !/^[0-9]{6,20}$/.test(id)
+      || numericVariantId(source.variant_id) !== id || isRestatedProductId(id, source.external_product_id)) return null;
+
+  const host = hostOf(offer);
+  const handle = productHandleFromUrl(spec.pdp_url);
+  if (!host || !handle || host !== str(spec.merchant_domain).toLowerCase()
+      || host !== str(offer.merchant_id).toLowerCase()) return null;
+  try {
+    const pages = [spec.pdp_url, source.canonical_url, source.destination_url].map(raw => new URL(raw));
+    // A JSON-LD offer id can be relative. The listing pages must be absolute.
+    if (urlNamedVariantId(source.variant_id)) pages.push(new URL(source.variant_id, spec.pdp_url));
+    for (const page of pages) {
+      if (page.protocol !== 'https:' || page.username || page.password || page.port
+          || page.hostname !== host || productHandleFromUrl(page.href) !== handle
+          || page.searchParams.has('selling_plan')
+          || page.searchParams.getAll('variant').some(value => value !== id)) return null;
+    }
+  } catch {
+    return null;
+  }
+  return id;
+}
+
 function lookupIdsFor(offer) {
+  if (offer?.source?.live_lookup_variant_id != null) {
+    const id = referralLookupId(offer);
+    return id ? [id] : [];
+  }
   const spec = (offer && offer.execution_spec) || {};
   // An offer returned FLAGGED `requires_live_verification` (pivota-backend #2629) has no cart, so no
   // `execution_spec.variant_id`; the backend names the variant its stored entry is instead.
@@ -631,7 +669,11 @@ function createUcpLiveOfferReader(deps = {}) {
   async function readOne(offer, { country, currency, deadline, freshMerchantRead }) {
     const host = hostOf(offer);
     const ids = lookupIdsFor(offer);
-    if (!host || ids.length === 0) return { status: STATUS.SKIPPED, reason: !host ? 'no_host' : 'no_variant_id' };
+    if (!host) return { status: STATUS.SKIPPED, reason: 'no_host' };
+    if (!ids.length) return {
+      status: STATUS.SKIPPED,
+      reason: offer?.source?.live_lookup_variant_id != null ? 'invalid_referral_identity' : 'no_variant_id',
+    };
     const remaining = () => deadline - now();
     const race = (p) =>
       new Promise((resolve, reject) => {
@@ -658,10 +700,10 @@ function createUcpLiveOfferReader(deps = {}) {
         }
         return { status: STATUS.ERROR, host, reason: 'variant_not_answered' };
       }
-      if (offer && offer.requires_live_verification) {
-        // A FLAGGED offer's link was not re-checked either (destination_stale / never_verified): the
-        // variant must belong to the product the offer's page names, or it is another product's.
-        const want = flaggedOfferHandle(offer);
+      if (offer?.source?.live_lookup_variant_id != null || offer?.requires_live_verification) {
+        // Both read-only referrals and freshness-gated offers require a matching merchant page.
+        const want = offer.requires_live_verification
+          ? flaggedOfferHandle(offer) : productHandleFromUrl(offer.execution_spec.pdp_url);
         if (!want || !own.handle) return { status: STATUS.ERROR, host, reason: 'handle_unknown' };
         if (own.handle !== want) return { status: STATUS.ERROR, host, reason: 'other_product' };
       }
