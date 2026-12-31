@@ -545,3 +545,193 @@ test('local reviewed-catalog privacy boundary resolves CJK soft-flagged product 
     assert.equal(res.metadata.name_search.reason, 'query_sensitive');
   }
 });
+
+test('platform-direct offer binding works without merchant onboarding across Shopify Global Catalog, legacy external seeds, Shopline, Shoplazza, and DHgate', async () => {
+  const {
+    buildOfferBindingFromGlobalCatalogItem,
+    buildOfferBindingFromUcpFeedRecord,
+  } = require('../src/services/catalogOfferBinding');
+  const { productLink } = require('../src/services/recallStoredSource');
+  const { createShoplazzaSource, createDhgateSource } = require('../src/services/recallUcpPlatformFeeds');
+
+  // 1. Shopify Global Catalog API item -> unverified fails closed, live-verified passes cart_link preview
+  const gcBinding = buildOfferBindingFromGlobalCatalogItem(
+    {
+      source: 'shopify_global_catalog',
+      merchant_domain: 'www.cocokind.com',
+      product_url: 'https://www.cocokind.com/products/mini-lip-balm-kit-new',
+      shcgid: 'shcg_123',
+      shclid: 'shcl_456',
+    },
+    {
+      shopify_variant_id: 'gid://shopify/ProductVariant/45833427091632',
+      product_url: 'https://www.cocokind.com/products/mini-lip-balm-kit-new?variant=45833427091632',
+      catalog_list_price: { amount: 18, currency: 'USD' },
+      catalog_available: true,
+    },
+    { servingMarket: 'US', servingCurrency: 'USD' },
+  );
+  assert.equal(gcBinding.binding_mode, 'platform_direct');
+  assert.equal(gcBinding.merchant_id, null);
+  assert.equal(gcBinding.offer_id, null);
+  assert.equal(evaluateOfferForAgenPazPreview(gcBinding, { nowMs: NOW_MS }).eligible, false);
+
+  const gcVerified = reconcileOfferBindingAfterVerification(
+    gcBinding,
+    {
+      price: 18,
+      currency: 'USD',
+      in_stock: true,
+      price_source: 'merchant_live',
+      merchant_price_verified: true,
+      stock_verified: true,
+      live_read: {
+        status: 'verified',
+        variant_id: '45833427091632',
+        available: true,
+        checked_at: FRESH_ISO,
+        fresh_until: FUTURE_ISO,
+      },
+    },
+    { nowMs: NOW_MS },
+  );
+  const gcPreview = evaluateOfferForAgenPazPreview(gcVerified, { nowMs: NOW_MS });
+  assert.equal(gcPreview.eligible, true);
+  assert.equal(gcPreview.preview_request.item_source, 'cart_link');
+  assert.equal(gcPreview.preview_request.platform, 'shopify_global_catalog');
+  assert.equal(gcPreview.preview_request.merchant_domain, 'www.cocokind.com');
+  assert.equal(gcPreview.preview_request.variant_id, '45833427091632');
+  assert.equal(gcPreview.preview_request.shcgid, 'shcg_123');
+  assert.equal(gcPreview.preview_request.shclid, 'shcl_456');
+
+  // 2. Legacy crawled external_product_seeds: multilingual opt-in + platform_direct binding
+  const seedRes = await searchCatalogByName(
+    { query: '保湿精华 30毫升', market: 'US', page_size: 10, in_stock_only: true, price_max: 30 },
+    {
+      env: { NAME_SEARCH_SEED_TRANSLATION_ENABLED: '1', [LIVE_PRICE_FLAG]: '1' },
+      now: () => NOW_MS,
+      translateCatalogIntent: () => 'hydrating serum 30 ml',
+      queryWithBudget: (sql) => {
+        if (sql.includes("'external_product_seeds'::text AS source_table")) {
+          return {
+            rows: [{
+              source_table: 'external_product_seeds',
+              id: 'eps_legacy_1',
+              external_product_id: 'ext_1',
+              title: 'Daily Hydrating Serum 30 ml',
+              domain: 'www.rarebeauty.com',
+              canonical_url: 'https://www.rarebeauty.com/products/hydrating-serum?variant=43734829564039',
+              destination_url: 'https://www.rarebeauty.com/products/hydrating-serum?variant=43734829564039',
+              price: 25,
+              currency: 'USD',
+              market: 'US',
+              availability: 'in_stock',
+              attached_variant_id: '43734829564039',
+              seed_data: { brand: 'Rare Beauty', variants: [{ variant_id: '43734829564039', price: 25, currency: 'USD', availability: 'in_stock' }] },
+            }],
+          };
+        }
+        return { rows: [] };
+      },
+      overlayLivePrices: async ({ products }) => ({
+        products: products.map((p) => ({
+          ...p,
+          price: 25,
+          currency: 'USD',
+          in_stock: true,
+          price_source: 'merchant_live',
+          merchant_price_verified: true,
+          stock_verified: true,
+          live_read: {
+            status: 'verified',
+            variant_id: '43734829564039',
+            available: true,
+            checked_at: FRESH_ISO,
+            fresh_until: FUTURE_ISO,
+          },
+        })),
+        metadata: { live_merchant_price: { verified_count: 1 } },
+      }),
+    },
+  );
+  assert.equal(seedRes.products.length, 1);
+  const seedBinding = getOfferBinding(seedRes.products[0]);
+  assert.equal(seedBinding.binding_mode, 'platform_direct');
+  assert.equal(seedBinding.platform, 'external_seed');
+  assert.equal(seedBinding.merchant_id, null);
+  const seedPreview = evaluateOfferForAgenPazPreview(seedRes.products[0], { nowMs: NOW_MS });
+  assert.equal(seedPreview.eligible, true);
+  assert.equal(seedPreview.preview_request.item_source, 'cart_link');
+  assert.equal(seedPreview.preview_request.variant_id, '43734829564039');
+
+  // 3. UCP platform feeds: SHOPLINE (?sku=), Shoplazza (?variant=<uuid>), DHgate
+  const shoplineLink = productLink('shop.myshopline.com', 'https://shop.myshopline.com/products/serum-30ml?sku=123456789012345678901');
+  assert.equal(shoplineLink.source_variant_id, '123456789012345678901');
+
+  const shoplazzaLink = productLink('shop.shoplazza.example', 'https://shop.shoplazza.example/products/cream?variant=12345678-1234-1234-1234-1234567890ab');
+  assert.equal(shoplazzaLink.source_variant_id, '12345678-1234-1234-1234-1234567890ab');
+
+  for (const [platform, rec] of [
+    ['shopline', {
+      merchant_domain: 'shop.myshopline.com',
+      product_url: 'https://shop.myshopline.com/products/serum-30ml?sku=123456789012345678901',
+      price: 22,
+      currency: 'USD',
+      market: 'US',
+    }],
+    ['shoplazza', {
+      merchant_domain: 'shop.shoplazza.example',
+      product_url: 'https://shop.shoplazza.example/products/cream?variant=12345678-1234-1234-1234-1234567890ab',
+      price: 19,
+      currency: 'USD',
+      market: 'US',
+    }],
+    ['dhgate', {
+      merchant_domain: 'www.dhgate.com',
+      product_url: 'https://www.dhgate.com/product/usb-c-hub-65w/987654321.html',
+      source_variant_id: 'dh_sku_98765',
+      price: 15,
+      currency: 'USD',
+      market: 'US',
+    }],
+  ]) {
+    const binding = buildOfferBindingFromUcpFeedRecord(rec, { platform, servingMarket: 'US', servingCurrency: 'USD' });
+    assert.equal(binding.binding_mode, 'platform_direct');
+    const verified = reconcileOfferBindingAfterVerification(
+      binding,
+      {
+        price: rec.price,
+        currency: 'USD',
+        in_stock: true,
+        price_source: 'merchant_live',
+        merchant_price_verified: true,
+        stock_verified: true,
+        live_read: {
+          status: 'verified',
+          variant_id: binding.source_variant_id,
+          available: true,
+          checked_at: FRESH_ISO,
+          fresh_until: FUTURE_ISO,
+        },
+      },
+      { nowMs: NOW_MS },
+    );
+    const preview = evaluateOfferForAgenPazPreview(verified, { nowMs: NOW_MS });
+    assert.equal(preview.eligible, true, `${platform} preview should be eligible: ${preview.blockers}`);
+    assert.equal(preview.preview_request.item_source, 'cart_link');
+    assert.equal(preview.preview_request.platform, platform);
+  }
+
+  // Verify UCP feed sources for Shoplazza & DHgate bind their explicit source scope
+  for (const [factory, flag, srcKey, srcVal] of [
+    [createShoplazzaSource, 'RECALL_SOURCE_SHOPLAZZA', 'RECALL_SHOPLAZZA_SOURCE', 'shoplazza-us-feed'],
+    [createDhgateSource, 'RECALL_SOURCE_DHGATE', 'RECALL_DHGATE_SOURCE', 'dhgate-us-feed'],
+  ]) {
+    const calls = [];
+    const env = { [flag]: 'on', [srcKey]: srcVal };
+    const src = factory(async (...args) => { calls.push(args); return { rows: [] }; }, env);
+    await src.search({ query: 'usb hub', market: 'US' });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0][1], ['%usb hub%', 'US', 'USD', 'usb hub', srcVal]);
+  }
+});

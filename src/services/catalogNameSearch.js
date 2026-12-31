@@ -800,16 +800,24 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
   return { sql, params };
 }
 
-function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false }) {
+function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false, includeEnglishProjection = false }) {
   const params = [];
   const bind = (v) => { params.push(v); return `$${params.length}`; };
-  const headSql = parsed.headTerms.length > 1
-    ? `(${parsed.headTerms.map((t) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
-    : `(${parsed.headAlternatives.map((alt) => {
+  const seedPredicate = (req) => req.headTerms.length > 1
+    ? `(${req.headTerms.map((t) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(t))}%`)}`).join(' AND ')})`
+    : `(${req.headAlternatives.map((alt) => {
         const words = alt.split(' ').filter(Boolean);
         if (words.length === 1) return `eps.search_text LIKE ${bind(`%${escapeLike(singularize(words[0]))}%`)}`;
         return `(${words.map((w) => `eps.search_text LIKE ${bind(`%${escapeLike(singularize(w))}%`)}`).join(' AND ')})`;
       }).join(' OR ')})`;
+  const nativeHead = seedPredicate(parsed);
+  const useEnglish = Boolean(includeEnglishProjection && parsed.english);
+  const headSql = useEnglish
+    ? `(${nativeHead} OR ${seedPredicate(parsed.english)})`
+    : nativeHead;
+  const languageSql = useEnglish
+    ? `AND (${nativeHead} OR eps.title COLLATE "C" !~ '[㐀-䶿一-鿿ぁ-ゖァ-ヺ가-힣]')`
+    : '';
   const marketsBind = bind(markets);
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);
@@ -846,6 +854,7 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
     FROM external_product_seeds eps
     WHERE eps.status = 'active'
       AND ${headSql}
+      ${languageSql}
       AND upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])
       AND ${seedCurrencySql('eps')} = ${currencyBind}
       AND ${extraClauses.join('\n      AND ')}
@@ -922,7 +931,8 @@ function parseUrlVariantSelector(rawUrl, restateIds = []) {
   const tokens = [];
   let sawParam = false;
   for (const [k, v] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() !== 'variant') continue;
+    const param = k.trim().toLowerCase();
+    if (param !== 'variant' && param !== 'sku') continue;
     sawParam = true;
     const tok = canonicalCardVariantToken(v, restateIds);
     if (!tok) return { variantId: null, conflict: true };
@@ -1419,6 +1429,8 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
       ...(resolvedVariant.sourceVariantId ? { source_variant_id: resolvedVariant.sourceVariantId } : {}),
       merchant_id: seedSellerId,
       merchant_name: row.domain || seedData.merchant_display_name || snapshot.merchant_display_name || null,
+      source_domain: typeof row.domain === 'string' && row.domain.trim() ? row.domain.trim() : null,
+      offer_market: typeof row.market === 'string' && row.market.trim() ? row.market.trim().toUpperCase() : null,
       platform: 'external_seed',
       title: row.title || null,
       brand: row.brand || seedData.brand || snapshot.brand || seedData.vendor || snapshot.vendor || null,
@@ -2103,6 +2115,8 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
   }
 
+  const seedTranslationOn = input.include_seed_translation === true
+    || String((env && env.NAME_SEARCH_SEED_TRANSLATION_ENABLED) ?? '').trim() === '1';
   if (!localModel && !reviewedLocal && !degradedReason && !merchantId) {
     const remainingForSeeds = deadlineAt - now();
     if (remainingForSeeds >= MIN_REMAINING_BUDGET_MS) {
@@ -2115,6 +2129,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
           inStockOnly,
           candidateLimit,
           includePriceReadAt: trackPriceReadAt,
+          includeEnglishProjection: seedTranslationOn,
         });
         const res = await queryFn(seedQuery.sql, seedQuery.params, { timeoutMs: remainingForSeeds });
         const rows = Array.isArray(res?.rows) ? res.rows : [];
@@ -2172,7 +2187,8 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
     let match = row._vector_only || !nativeModel ? null : computeNameMatch(row, parsed);
     let translated = false;
-    if (!match && nativeModel && !row._vector_only && parsed.english && row.source_table === 'catalog_products' &&
+    if (!match && nativeModel && !row._vector_only && parsed.english &&
+        (row.source_table === 'catalog_products' || (seedTranslationOn && row.source_table === 'external_product_seeds')) &&
         !/\b(?:without|no|not|excluding|free of|does not include)\b/i.test(row.title || '') &&
         typeof row.title === 'string' && !/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(row.title)) {
       // The alternate head is candidate evidence only. Require the entire

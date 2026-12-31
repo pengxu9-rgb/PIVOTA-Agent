@@ -12,7 +12,18 @@
 
 const OFFER_BINDING = Symbol.for('pivota.search.offerBinding');
 
+const { isStorefrontSelection, NATIVE_ID } = require('./storefrontProduct');
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const PLATFORM_DIRECT_PLATFORMS = Object.freeze(new Set([
+  'shopify_global_catalog',
+  'external_seed',
+  'shopline',
+  'shoplazza',
+  'dhgate',
+]));
+const SHOPLINE_SKU_RE = /^[1-9][0-9]{20,31}$/;
+const SHOPLAZZA_UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 function nonEmptyStr(value) {
   if (typeof value !== 'string') return null;
@@ -50,26 +61,36 @@ function normalizeVariantToken(value) {
   return gid ? gid[1] : s;
 }
 
+function hostKey(host) {
+  const s = nonEmptyStr(host);
+  return s ? s.toLowerCase().replace(/^www\./, '') : null;
+}
+
 function urlPinnedVariant(rawUrl) {
   const s = nonEmptyStr(rawUrl);
-  if (!s) return { variantId: null, conflict: false };
+  if (!s) return { variantId: null, selectorParam: null, conflict: false };
   try {
     const u = new URL(s, 'https://variant.invalid');
     const seen = [];
+    let selectorParam = null;
     for (const [k, v] of u.searchParams.entries()) {
       const key = k.trim().toLowerCase();
-      if (key === 'selling_plan') return { variantId: null, conflict: true };
-      if (key !== 'variant') continue;
+      if (key === 'selling_plan') return { variantId: null, selectorParam: null, conflict: true };
+      if (key !== 'variant' && key !== 'sku') continue;
       const tok = normalizeVariantToken(v);
-      if (!tok) return { variantId: null, conflict: true };
+      if (!tok) return { variantId: null, selectorParam: null, conflict: true };
+      if (key === 'sku' && !SHOPLINE_SKU_RE.test(tok) && !/^[A-Za-z0-9_-]{1,64}$/.test(tok)) {
+        return { variantId: null, selectorParam: null, conflict: true };
+      }
+      selectorParam = selectorParam || key;
       seen.push(tok);
     }
-    if (!seen.length) return { variantId: null, conflict: false };
+    if (!seen.length) return { variantId: null, selectorParam: null, conflict: false };
     const uniq = [...new Set(seen)];
-    if (uniq.length !== 1) return { variantId: null, conflict: true };
-    return { variantId: uniq[0], conflict: false };
+    if (uniq.length !== 1) return { variantId: null, selectorParam: null, conflict: true };
+    return { variantId: uniq[0], selectorParam, conflict: false };
   } catch {
-    return { variantId: null, conflict: true };
+    return { variantId: null, selectorParam: null, conflict: true };
   }
 }
 
@@ -111,19 +132,28 @@ function defaultVerificationState({ priceCheckedAt = null, stockCheckedAt = null
 function buildOfferBinding(row, { servingMarket = null, servingCurrency = null, matchMethod = 'literal' } = {}) {
   if (!row || typeof row !== 'object') return null;
   const canonicalUrl = nonEmptyStr(row.canonical_url);
-  const productUrl = nonEmptyStr(row.product_url) || canonicalUrl;
-  const storeDomain = (nonEmptyStr(row.source_domain) || hostFromUrl(canonicalUrl) || hostFromUrl(productUrl) || null);
-  const sourceVariantId = normalizeVariantToken(row.source_variant_id);
+  const productUrl = nonEmptyStr(row.product_url) || nonEmptyStr(row.destination_url) || canonicalUrl;
+  const storeDomain = (nonEmptyStr(row.source_domain) || nonEmptyStr(row.merchant_domain) || nonEmptyStr(row.domain)
+    || hostFromUrl(canonicalUrl) || hostFromUrl(productUrl) || null);
+  const sourceVariantId = normalizeVariantToken(row.source_variant_id ?? row.variant_id);
   const offerMarket = upperStr(row.offer_market || row._evidence_market || row.market);
   const currency = upperStr(row.currency);
   const priceCheckedAt = row.price_checked_at instanceof Date
     ? row.price_checked_at.toISOString()
     : nonEmptyStr(row.price_checked_at);
+  const platform = nonEmptyStr(row.platform)
+    || (row.source_table === 'external_product_seeds' ? 'external_seed' : null);
+  const bindingMode = (
+    PLATFORM_DIRECT_PLATFORMS.has(String(platform || '').toLowerCase())
+    || row.source_table === 'external_product_seeds'
+    || (!nonEmptyStr(row.merchant_id) && !nonEmptyStr(row.offer_id))
+  ) ? 'platform_direct' : 'catalog_offer';
 
   return Object.freeze({
+    binding_mode: bindingMode,
     merchant_id: nonEmptyStr(row.merchant_id),
     store_domain: storeDomain ? storeDomain.toLowerCase() : null,
-    platform: nonEmptyStr(row.platform),
+    platform,
     catalog_track: nonEmptyStr(row.catalog_track),
     source_system: nonEmptyStr(row.source_system),
     source_table: nonEmptyStr(row.source_table),
@@ -143,7 +173,98 @@ function buildOfferBinding(row, { servingMarket = null, servingCurrency = null, 
     inventory_quantity: finiteQuantity(row.inventory_quantity),
     store_bound: row.store_bound === true,
     match_method: nonEmptyStr(matchMethod) || 'literal',
+    shcgid: nonEmptyStr(row.shcgid),
+    shclid: nonEmptyStr(row.shclid),
     verification: defaultVerificationState({ priceCheckedAt }),
+  });
+}
+
+function buildOfferBindingFromGlobalCatalogItem(
+  item,
+  variant = null,
+  { servingMarket = null, servingCurrency = null } = {},
+) {
+  if (!item || typeof item !== 'object') return null;
+  const chosen = variant && typeof variant === 'object' ? variant : null;
+  const productUrl = nonEmptyStr(chosen?.product_url) || nonEmptyStr(item.product_url);
+  const storeDomain = nonEmptyStr(item.merchant_domain) || hostFromUrl(productUrl);
+  const variantId = normalizeVariantToken(
+    chosen?.shopify_variant_id ?? chosen?.variant_id ?? item.matched_shopify_variant_id ?? item.observed_shopify_variant_id,
+  );
+  const listPrice = chosen?.catalog_list_price && typeof chosen.catalog_list_price === 'object'
+    ? chosen.catalog_list_price
+    : (item.catalog_list_price && typeof item.catalog_list_price === 'object' ? item.catalog_list_price : null);
+  const available = typeof chosen?.catalog_available === 'boolean'
+    ? chosen.catalog_available
+    : (typeof item.catalog_available === 'boolean' ? item.catalog_available : null);
+  return Object.freeze({
+    binding_mode: 'platform_direct',
+    merchant_id: null,
+    store_domain: storeDomain ? storeDomain.toLowerCase() : null,
+    platform: 'shopify_global_catalog',
+    catalog_track: 'platform_direct',
+    source_system: 'shopify_global_catalog',
+    source_table: 'shopify_global_catalog',
+    product_key: null,
+    source_product_id: nonEmptyStr(item.shopify_product_id),
+    sku_key: null,
+    source_variant_id: variantId,
+    offer_id: null,
+    canonical_url: productUrl,
+    product_url: productUrl,
+    market: upperStr(item.market || servingMarket),
+    serving_market: upperStr(servingMarket),
+    currency: upperStr(listPrice?.currency || servingCurrency),
+    serving_currency: upperStr(servingCurrency),
+    price: validPositivePrice(listPrice?.amount),
+    availability: available === true ? 'in_stock' : (available === false ? 'out_of_stock' : null),
+    inventory_quantity: null,
+    store_bound: false,
+    match_method: 'platform_direct',
+    shcgid: nonEmptyStr(chosen?.shcgid || item.shcgid),
+    shclid: nonEmptyStr(chosen?.shclid || item.shclid),
+    verification: defaultVerificationState(),
+  });
+}
+
+function buildOfferBindingFromUcpFeedRecord(
+  record,
+  { platform = null, servingMarket = null, servingCurrency = null } = {},
+) {
+  if (!record || typeof record !== 'object') return null;
+  const normalizedPlatform = nonEmptyStr(platform || record.platform || record.source)?.toLowerCase() || null;
+  const productUrl = nonEmptyStr(record.product_url) || nonEmptyStr(record.url);
+  const storeDomain = nonEmptyStr(record.merchant_domain) || nonEmptyStr(record.seller_domain) || hostFromUrl(productUrl);
+  const pinned = urlPinnedVariant(productUrl);
+  const variantId = normalizeVariantToken(record.source_variant_id ?? record.variant_id ?? record.sku_id)
+    || (!pinned.conflict ? pinned.variantId : null);
+  return Object.freeze({
+    binding_mode: 'platform_direct',
+    merchant_id: nonEmptyStr(record.merchant_id),
+    store_domain: storeDomain ? storeDomain.toLowerCase() : null,
+    platform: normalizedPlatform,
+    catalog_track: 'platform_ucp_feed',
+    source_system: normalizedPlatform ? `ucp_feed_${normalizedPlatform}` : 'ucp_feed',
+    source_table: 'ucp_feed_records',
+    product_key: nonEmptyStr(record.product_key),
+    source_product_id: nonEmptyStr(record.product_id),
+    sku_key: nonEmptyStr(record.sku_key),
+    source_variant_id: variantId,
+    offer_id: nonEmptyStr(record.offer_id),
+    canonical_url: productUrl,
+    product_url: productUrl,
+    market: upperStr(record.market || servingMarket),
+    serving_market: upperStr(servingMarket),
+    currency: upperStr(record.currency || servingCurrency),
+    serving_currency: upperStr(servingCurrency),
+    price: validPositivePrice(record.price),
+    availability: nonEmptyStr(record.availability),
+    inventory_quantity: finiteQuantity(record.inventory_quantity),
+    store_bound: false,
+    match_method: 'platform_ucp_feed',
+    shcgid: null,
+    shclid: null,
+    verification: defaultVerificationState(),
   });
 }
 
@@ -274,22 +395,29 @@ function reconcileOfferBindingAfterVerification(
 }
 
 function evaluateOfferForAgenPazPreview(
-  card,
-  { quantity = 1, nowMs = Date.now(), requireStoreBound = false } = {},
+  cardOrBinding,
+  { mode = 'auto', quantity = 1, nowMs = Date.now(), requireStoreBound = false } = {},
 ) {
-  const binding = getOfferBinding(card);
+  const binding = getOfferBinding(cardOrBinding)
+    || (cardOrBinding && typeof cardOrBinding === 'object' && cardOrBinding.verification ? cardOrBinding : null);
   const blockers = [];
   if (!binding) {
     return { eligible: false, preview_request: null, blockers: ['missing_offer_binding'] };
   }
+  const resolvedMode = mode === 'auto'
+    ? (binding.binding_mode === 'platform_direct' ? 'platform_direct' : 'catalog_offer')
+    : mode;
+
   if (!Number.isInteger(quantity) || quantity < 1) blockers.push('invalid_quantity');
-  if (!binding.merchant_id) blockers.push('missing_merchant_id');
   if (!binding.store_domain) blockers.push('missing_store_domain');
-  if (requireStoreBound && binding.store_bound !== true) blockers.push('store_not_bound');
-  if (!binding.product_key) blockers.push('missing_product_key');
-  if (!binding.sku_key) blockers.push('missing_sku_key');
+  if (resolvedMode === 'catalog_offer') {
+    if (!binding.merchant_id) blockers.push('missing_merchant_id');
+    if (requireStoreBound && binding.store_bound !== true) blockers.push('store_not_bound');
+    if (!binding.product_key) blockers.push('missing_product_key');
+    if (!binding.sku_key) blockers.push('missing_sku_key');
+    if (!binding.offer_id) blockers.push('missing_offer_id');
+  }
   if (!binding.source_variant_id) blockers.push('missing_variant_id');
-  if (!binding.offer_id) blockers.push('missing_offer_id');
   if (!binding.market || (binding.serving_market && binding.market !== binding.serving_market)) {
     blockers.push('market_unproven_or_mismatch');
   }
@@ -298,9 +426,29 @@ function evaluateOfferForAgenPazPreview(
   }
   if (binding.price === null || binding.price <= 0) blockers.push('no_positive_price');
 
-  const url = binding.canonical_url || binding.product_url;
+  const url = binding.product_url || binding.canonical_url;
   const pin = urlPinnedVariant(url);
-  if (!url || pin.conflict || !pin.variantId || pin.variantId !== binding.source_variant_id) {
+  let parsedUrl = null;
+  if (url) {
+    try { parsedUrl = new URL(url); } catch { parsedUrl = null; }
+  }
+  const httpsHostOk = Boolean(
+    parsedUrl && parsedUrl.protocol === 'https:'
+    && binding.store_domain && hostKey(parsedUrl.hostname) === hostKey(binding.store_domain),
+  );
+  if (!httpsHostOk || pin.conflict) {
+    blockers.push('url_variant_mismatch');
+  } else if (pin.variantId) {
+    if (pin.variantId !== binding.source_variant_id) blockers.push('url_variant_mismatch');
+  } else if (resolvedMode === 'catalog_offer') {
+    blockers.push('url_variant_mismatch');
+  } else if (
+    !binding.source_variant_id
+    || (!isStorefrontSelection(parsedUrl.pathname, binding.source_variant_id)
+      && !NATIVE_ID.test(binding.source_variant_id)
+      && !SHOPLINE_SKU_RE.test(binding.source_variant_id)
+      && !SHOPLAZZA_UUID_RE.test(binding.source_variant_id))
+  ) {
     blockers.push('url_variant_mismatch');
   }
 
@@ -330,11 +478,13 @@ function evaluateOfferForAgenPazPreview(
     eligible: true,
     blockers: [],
     preview_request: Object.freeze({
-      merchant_id: binding.merchant_id,
+      item_source: resolvedMode === 'platform_direct' ? 'cart_link' : 'catalog_offer',
+      ...(binding.platform ? { platform: binding.platform } : {}),
+      ...(binding.merchant_id ? { merchant_id: binding.merchant_id } : {}),
       merchant_domain: binding.store_domain,
-      product_key: binding.product_key,
-      sku_key: binding.sku_key,
-      offer_id: binding.offer_id,
+      ...(binding.product_key ? { product_key: binding.product_key } : {}),
+      ...(binding.sku_key ? { sku_key: binding.sku_key } : {}),
+      ...(binding.offer_id ? { offer_id: binding.offer_id } : {}),
       product_url: url,
       variant_id: binding.source_variant_id,
       market_country: binding.market,
@@ -344,16 +494,22 @@ function evaluateOfferForAgenPazPreview(
       price_checked_at: v.price_checked_at,
       stock_checked_at: v.stock_checked_at,
       fresh_until: v.fresh_until,
+      ...(binding.shcgid ? { shcgid: binding.shcgid } : {}),
+      ...(binding.shclid ? { shclid: binding.shclid } : {}),
     }),
   };
 }
 
 module.exports = {
   OFFER_BINDING,
+  PLATFORM_DIRECT_PLATFORMS,
   buildOfferBinding,
+  buildOfferBindingFromGlobalCatalogItem,
+  buildOfferBindingFromUcpFeedRecord,
   attachOfferBinding,
   getOfferBinding,
   reconcileOfferBindingAfterVerification,
   evaluateOfferForAgenPazPreview,
   normalizeVariantToken,
+  urlPinnedVariant,
 };
