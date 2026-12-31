@@ -35564,7 +35564,11 @@ async function getCommerceRemoteMcpAdapter() {
         rankedPrimary: recallServeSurface(primary, { ...recallServeOptions(), extraSources: [], requirePrimary: true }),
         queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget,
       });
+      // Resolve only process-owned evidence, once per adapter. The primary route
+      // checks partner enrollment and privacy before any lookup.
+      const catalogProductEvidence = require('./services/reviewedSkuFeed').getReviewedSkuLookup(process.env);
       const withNameSearch = partnerNameSearchSurface(federated, {
+        catalogProductEvidence,
         nameRecovery: { ...globalCatalogServeOptions('mcp'), queryWithBudget: dbModuleForLaneDeadlines.queryWithBudget },
         invokeContext: getInvokeAuthContext,
         isSynthetic: isSyntheticCall,
@@ -36866,7 +36870,34 @@ async function getCommerceUcpMcpAdapter() {
       const ucpNameSearchWarn = (fields, msg) => {
         try { if (logger && typeof logger.warn === 'function') logger.warn(fields, msg); } catch { /* ignore */ }
       };
+      // Resolve only process-owned evidence, once per adapter. The primary route
+      // checks partner enrollment and privacy before any lookup.
+      const catalogProductEvidence = require('./services/reviewedSkuFeed').getReviewedSkuLookup(process.env);
+      const privacy = require('./services/retailInputPrivacy');
+      // The remote adapter sends withheld requests ONLY to this private capability.
+      // It has no commerce surface, recovery ticket, shared cache or supplier path.
+      const localSearch = catalogProductEvidence && partnerNameSearchSurface({
+        callTool() { throw new Error('No external fallback for local search'); },
+      }, { catalogProductEvidence, invokeContext: getInvokeAuthContext, isSynthetic: isSyntheticCall });
       const ucpNameSearchSurface = Object.freeze({
+        async [privacy.LOCAL_MODEL_SEARCH](args) {
+          if (!localSearch || !args?.catalog || typeof args.catalog.query !== 'string' ||
+              require('./services/reviewedSkuFeed').getReviewedSkuLookup(process.env) !== catalogProductEvidence ||
+              Object.keys(args).some(k => k !== 'catalog' && k !== 'meta')) return null;
+          const screened = { ...args.catalog, query: 'catalog item' };
+          // Projection must be lossless. Never drop a private field, signal or
+          // unsupported constraint to make a request eligible for local search.
+          if (!require('node:util').isDeepStrictEqual(screened, privacy.projectCatalog(screened)) ||
+              screened.filters?.categories !== undefined ||
+              privacy.privateRetailArgs('search_catalog', { ...args, catalog: screened })) return null;
+          const native = ucpToNativeToolArgs({ id: 'search_catalog' }, args);
+          if (!native || !privacy.privateRetailArgs('search_catalog', native)) return null;
+          const answer = await localSearch[privacy.LOCAL_MODEL_SEARCH](native);
+          if (!Array.isArray(answer?.products) || answer.success === false) return null;
+          return shapeUcpSearchResponse(answer, {
+            params: { payload: { search: native } }, ucpArgs: args,
+          });
+        },
         get tools() { return federated.tools; },
         async callTool(toolName, toolArgs, ...rest) {
           if (toolName !== 'search_catalog') return federated.callTool(toolName, toolArgs, ...rest);
@@ -36898,12 +36929,13 @@ async function getCommerceUcpMcpAdapter() {
             callTool: (_name, _args, ...innerRest) => federated.callTool(toolName, toolArgs, ...innerRest),
           };
           const withNameSearch = partnerNameSearchSurface(innerBridge, {
+            catalogProductEvidence,
             invokeContext: getInvokeAuthContext,
             isSynthetic: isSyntheticCall,
             log: logger,
-            searchByName: async (params) => {
+            searchByName: async (params, deps) => {
               const { searchCatalogByName } = require('./services/catalogNameSearch');
-              const nativeRes = await searchCatalogByName(params);
+              const nativeRes = await searchCatalogByName(params, deps);
               capturedNative = nativeRes;
               return nativeRes;
             },
@@ -58329,6 +58361,13 @@ if (require.main === module) {
     // The shared verified-price cache, when its flags are on: the Firestore client is loaded and its first read made
     // NOW, before traffic, not inside a request's flush timer (src/services/priceCache.js). Off: nothing. At most ~5 s.
     await priceCacheHooks.warmPriceCache();
+
+    // Build the optional synchronous index before accepting traffic. Each
+    // adapter still checks the pinned generation and its revocation state.
+    if (process.env.MERCHPAZ_REVIEWED_SKU_MODE) {
+      const ready = Boolean(require('./services/reviewedSkuFeed').getReviewedSkuLookup(process.env));
+      logger.info({ ready }, 'Reviewed catalog SKU lookup startup');
+    }
 
     const server = app.listen(PORT, () => {
       const auroraChatContract = resolveAuroraChatContractConfig();

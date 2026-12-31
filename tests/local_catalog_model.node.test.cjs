@@ -49,7 +49,7 @@ test('the model can match a proof-bearing local result without entering SQL or a
   const value = await l.read(args);
   assert.equal(value.products[0].source_variant_id,'411');
   assert.equal(l.calls.length,1);
-  assert.doesNotMatch(JSON.stringify(l.calls),/453/);
+  assert.doesNotMatch(JSON.stringify(l.calls),/453|exact_names/);
   assert.deepEqual(l.sent,[]);
   assert.equal(hasSensitiveCatalogText(query),true);
   assert.equal(prepareShopifyQuery(query),null);
@@ -140,6 +140,7 @@ test('a private shopping prefix binds only a recognized noun and a required meas
   const value=await (await remote(l))({...args,query:input});
   assert.equal(JSON.parse(value.content[0].text).products?.length,1);
   assert.equal(l.calls.length,1);
+  assert.doesNotMatch(l.calls[0].sql, /exact_names/);
   assert.deepEqual(l.calls[0].params,['%speaker%', ['US'], 'USD', 40, '12']);
   assert.deepEqual(l.sent,[]);
   for(const title of ['Uplink portable speaker 120 W striped','Uplink portable speaker 12 W solid','Uplink desktop speaker 12 W striped']) {

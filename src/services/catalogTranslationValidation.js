@@ -36,11 +36,11 @@ const validId = s => typeof s==='string' && /^[a-z0-9][a-z0-9:_.-]{0,254}$/i.tes
 const digest = s => typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
 const key = (id,locale) => id+'|'+locale;
 
-function translationGate({review,built,readValidation,readSkuFacts,now}) {
+function translationGate({review,built,readValidation,readSkuFacts,serving=false,now}) {
   check(typeof readValidation==='function');
   const source=readValidation();
   shape(source,[...SCOPE,'purpose','validation_id','active','valid_from','expires_at','model_revision','aliases','rows']);
-  check(source.active===true && source.purpose==='offline_translation_validation' &&
+  check(source.active===true && source.purpose===(serving ? 'search_translation_validation_v1' : 'offline_translation_validation') &&
     validId(source.validation_id) && source.validation_id!==review.review_id &&
     SCOPE.every(k=>source[k]===review.authority[k]) && source.model_revision===MODEL &&
     Number.isSafeInteger(source.valid_from) && source.valid_from>=0 && Number.isSafeInteger(source.expires_at));
@@ -54,7 +54,7 @@ function translationGate({review,built,readValidation,readSkuFacts,now}) {
   }
   const brandOk=createBrandValidator({...Object.fromEntries(SCOPE.map(k=>[k,source[k]])),aliases:source.aliases});
   const facts=readSkuFacts===undefined ? null :
-    structuredSkuFacts({readSkuFacts,review,validation:source,built,now});
+    structuredSkuFacts({readSkuFacts,review,validation:source,built,serving,now});
   list(source.rows);
   const scores=new Map();
   for(const row of source.rows) {
@@ -91,7 +91,7 @@ function translationGate({review,built,readValidation,readSkuFacts,now}) {
         // conflicting class can never be overridden by a high model score.
         // The unknown-class score experiment is for offline replay only.
         if (proof.category==='conflict' || (proof.category==='unknown' && !structured?.class_confirmed &&
-            (!proof.pass || proof.score<MIN_NOUN_SCORE))) reasons.push('noun');
+            (serving || !proof.pass || proof.score<MIN_NOUN_SCORE))) reasons.push('noun');
       }
       if (!brandOk(record,locale,native_title)) reasons.push('brand');
       const titlesToCheck={title:record.title,native_title,locale};
