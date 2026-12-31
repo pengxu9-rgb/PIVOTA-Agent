@@ -144,9 +144,9 @@ function linkOf(item, market) {
   };
 }
 
-const { SHOPLINE_SCOPED, SHOPLINE_META } = shoplineSourceMod;
+const { SHOPLINE_SCOPED, SHOPLINE_META, resolveShoplineAgentBinding } = shoplineSourceMod;
 const { canonicalDestinationKey, hasOptionSelector, renderAttributedShoplineUrl } = shoplineAttribution;
-const { verifyShoplineCandidates } = shoplineLookupMod;
+const { authorizedShoplineRows, verifyShoplineCandidates } = shoplineLookupMod;
 
 // A fixed source registry shared by both partner doors. Only these two internal projections
 // see the per-call search promise. External sources receive query, market and abort signal;
@@ -203,8 +203,8 @@ function brokerFor(extraSources, budgetMs, now) {
 
 // Current, unambiguous caller check applied ONLY to new Agent-scoped SHOPLINE grants.
 // Unrelated legacy recall authentication semantics remain untouched.
-function shoplineScopedAgentIdOf(ctx, { agentId, dialect, synthetic }) {
-  if (!agentId || synthetic || !isObj(ctx)) return null;
+function shoplineScopedAgentIdOf(ctx, { agentId, dialect }) {
+  if (!agentId || !isObj(ctx)) return null;
   if (ctx.synthetic === true || ctx.auth_degraded === true || ctx.auth_replayed === true
       || ctx.ambiguous_credentials === true || ctx.dual_credentials === true) return null;
   if (ctx.auth_mode === "mcp_oauth" && dialect !== "mcp") return null;
@@ -272,7 +272,7 @@ function failAsBefore(failure) {
   return failure;
 }
 
-export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId,
+export async function serveRecall({ callInner, args, query, market, extraSources = NO_EXTRAS, log, agentId, readShoplineBinding,
   shoplineAgentId = agentId, searchRows, projection, requirePrimary = false, getSellerProof, shoplineLookup, budgetMs = BUDGET_MS, now = Date.now, newTraceId = randomUUID }) {
   const started = now();
   let inner, failure;
@@ -337,16 +337,20 @@ export async function serveRecall({ callInner, args, query, market, extraSources
     // including partial search paths (a primary outage must never bypass enabled Lookup).
     const [, shoplineChecked] = await Promise.all([
       partial ? Promise.resolve() : verifyShortlist(rows, { broker, market, now, deadline: started + budgetMs, reader }),
-      verifyShoplineCandidates(rows, { agentId: shoplineAgentId, market, now, deadline: started + budgetMs, lookup: shoplineLookup, broker }),
+      verifyShoplineCandidates(rows, { agentId: shoplineAgentId, market, now, deadline: started + budgetMs,
+        lookup: shoplineLookup, broker, readBinding: readShoplineBinding }),
     ]);
     const suppressedShopline = shoplineChecked.suppressed;
     const liveShoplineUrls = shoplineChecked.liveUrls;
-    const survivingRows = rows.filter((row) => !suppressedShopline.has(row) && renderShoplineRowAttribution(row, liveShoplineUrls.get(row)));
+    // Lookup, an unrelated live read, or the feed-only path may have outlived authorization.
+    const survivingRows = authorizedShoplineRows(rows, readShoplineBinding, market, now)
+      .filter((row) => !suppressedShopline.has(row) && renderShoplineRowAttribution(row, liveShoplineUrls.get(row)));
     // Stable sort preserves cross-source relevance within each group.
     const byGroup = (a, b) => groupOf(a) - groupOf(b);
     let selected = survivingRows.slice().sort(byGroup).slice(0, MAX_RESULTS);
     if (getSellerProof) {
       moved = await checkSearch(selected, market, { getSellerProof, deadline: started + budgetMs, now });
+      selected = authorizedShoplineRows(selected, readShoplineBinding, market, now);
       // Regroup only the selected page, preserving relevance within each group.
       if (moved) {
         const pageRows = new Set(selected);
@@ -418,6 +422,14 @@ export async function serveRecall({ callInner, args, query, market, extraSources
  */
 export function recallServeSurface(surface, { dialect = "mcp", log, invokeContext, isSynthetic, extraSources, getLiveReader, requirePrimary = false, getSellerProof, shoplineLookup, env = process.env, now = Date.now, newTraceId } = {}) {
   if (!surface || typeof surface.callTool !== "function") throw new Error("recallServeSurface requires a surface with callTool");
+  function currentCaller() {
+    const listed = recallAgentIds(env);
+    if (!listed.size || isSynthetic?.() === true) return null;
+    const ctx = invokeContext?.();
+    const id = servedAgentIdOf(ctx);
+    if (!id || !listed.has(id)) return null;
+    return { id, mode: ctx.auth_mode, shoplineId: shoplineScopedAgentIdOf(ctx, { agentId: id, dialect }) };
+  }
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
   delete descriptors.callTool;
@@ -427,28 +439,18 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
   Object.defineProperty(view, "callTool", {
     enumerable: true,
     value: async function callTool(toolName, toolArgs, ...rest) {
-      let agentId = null;
-      let shoplineAgentId = null;
+      let caller;
       let proof;
       try {
         if (env?.RECALL_SELLER_PROOF === "on" && typeof getSellerProof === "function" && !platform.isSandbox(env)) proof = getSellerProof;
         if (toolName === SERVED_TOOL || (toolName === "get_offers" && proof)) {
-          const listed = recallAgentIds(env);
-          if (listed.size) {
-            const synthetic = (() => { try { return typeof isSynthetic === "function" && isSynthetic() === true; } catch { return true; } })();
-            const rawCtx = typeof invokeContext === "function" ? invokeContext() : null;
-            const id = servedAgentIdOf(rawCtx);
-            if (!synthetic && id && listed.has(id)) {
-              agentId = id;
-              shoplineAgentId = shoplineScopedAgentIdOf(rawCtx, { agentId: id, dialect, synthetic });
-            }
-          }
+          caller = currentCaller();
         }
       } catch {
-        agentId = null;
-        shoplineAgentId = null;
+        caller = null;
       }
-      if (!agentId) return surface.callTool(toolName, toolArgs, ...rest);
+      if (!caller) return surface.callTool(toolName, toolArgs, ...rest);
+      const { id: agentId, shoplineId: shoplineAgentId } = caller;
       if (toolName === "get_offers") {
         const deadline = now() + BUDGET_MS;
         rest[1] = { ...rest[1], checkSellerOffers: (offers, market) =>
@@ -482,6 +484,20 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
       }
       rest[1] = { ...rest[1], searchRows };
       const callInner = () => surface.callTool(toolName, toolArgs, ...rest);
+      // Keep this reader on the request, never on the cached broker. A changed
+      // Lookup policy must not silently turn a verified search into feed-only delivery.
+      const lookupEnabled = env.RECALL_SHOPLINE_LOOKUP_ENABLED === "on";
+      const liveDispatch = env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED === "on";
+      const fallbackEndpoint = env.RECALL_SHOPLINE_LOOKUP_ENDPOINT;
+      const readShoplineBinding = (market) => {
+        const current = currentCaller();
+        if (!shoplineAgentId || !current || current.shoplineId !== shoplineAgentId || current.mode !== caller.mode
+            || (env.RECALL_SHOPLINE_LOOKUP_ENABLED === "on") !== lookupEnabled
+            || (env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED === "on") !== liveDispatch) return null;
+        const binding = resolveShoplineAgentBinding(env, shoplineAgentId, market);
+        if (!binding?.lookup_endpoint && env.RECALL_SHOPLINE_LOOKUP_ENDPOINT !== fallbackEndpoint) return null;
+        return binding;
+      };
       const { innerCall, served } = await serveRecall({
         callInner, args, requirePrimary, searchRows: dialect === "ucp" ? searchRows : undefined, projection,
         query: typeof args.query === "string" ? args.query : "",
@@ -490,6 +506,7 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
         log,
         agentId,
         shoplineAgentId,
+        readShoplineBinding,
         getSellerProof: proof,
         shoplineLookup,
         now,

@@ -3,6 +3,7 @@
 // and outbound UTM attribution across both MCP and UCP doors.
 
 import { test } from "node:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
@@ -207,7 +208,8 @@ test("two agents with overlapping merchant IDs and different grants stay isolate
   };
 
   for (const dialect of ["mcp", "ucp"]) {
-    let activeAgent = null;
+    // Match the gateway's per-invocation context, including reads after an await.
+    const caller = new AsyncLocalStorage();
     const inner = {
       tools: [{ name: "search_catalog" }],
       callTool: async () => ({ status: "success", products: [] }),
@@ -217,7 +219,7 @@ test("two agents with overlapping merchant IDs and different grants stay isolate
       dialect,
       env,
       extraSources,
-      invokeContext: () => ({ auth_mode: "api_key", agent_id: activeAgent }),
+      invokeContext: () => caller.getStore(),
       now: () => NOW_MS,
     });
 
@@ -226,10 +228,10 @@ test("two agents with overlapping merchant IDs and different grants stay isolate
       : { query: q, market: "US" });
 
     // Launch two concurrent searches through ONE shared surface & cached broker.
-    activeAgent = AGENT_CHANCE;
-    const p1 = surface.callTool("search_catalog", argsFor("cotton shirt"));
-    activeAgent = AGENT_OTHER;
-    const p2 = surface.callTool("search_catalog", argsFor("cotton shirt"));
+    const searchAs = (agent_id) => caller.run({ auth_mode: "api_key", agent_id },
+      () => surface.callTool("search_catalog", argsFor("cotton shirt")));
+    const p1 = searchAs(AGENT_CHANCE);
+    const p2 = searchAs(AGENT_OTHER);
     const [r1, r2] = await Promise.all([p1, p2]);
 
     assert.equal(r1.results.length, 1);
@@ -246,8 +248,7 @@ test("two agents with overlapping merchant IDs and different grants stay isolate
 
     // Simulate revocation: remove chanceai's row from DB -> next search immediately sees 0 rows (no stale cache).
     bySource.set("shopline-us:chanceai:sandbox", []);
-    activeAgent = AGENT_CHANCE;
-    const r3 = await surface.callTool("search_catalog", argsFor("cotton shirt"));
+    const r3 = await searchAs(AGENT_CHANCE);
     assert.equal(r3.results.length, 0);
     // Restore for second dialect pass.
     bySource.set("shopline-us:chanceai:sandbox", [dbRow({
@@ -1324,3 +1325,129 @@ test("Recheck 3: neutral rendered parent, positive option proof, cross-option SK
     ],
   );
 });
+
+// The authorization window closes 10 ms after search starts. Move the clock
+// explicitly at each async boundary so the tests do not depend on wall time.
+for (const dialect of ["mcp", "ucp"]) {
+  const cases = [
+    // phase, expected SQL calls, Lookup calls, visible scoped results
+    ["all-off", 0, 0, 0],
+    ["source-off", 0, 0, 0],
+    ["control", 1, 1, 1],
+    ["expiry-db", 1, 0, 0],
+    ["expiry-lookup", 1, 1, 0],
+    ["expiry-roster-only", 1, 0, 0],
+    ["expiry-store-only", 1, 0, 0],
+    ["pg-timestamp-control", 1, 1, 1],
+    ["revoke-binding", 1, 0, 0],
+    ["revoke-caller", 1, 0, 0],
+    ["revoke-allowlist", 1, 0, 0],
+    ["disable-source", 1, 0, 0],
+    ["change-profile", 1, 0, 0],
+    ["change-endpoint", 1, 0, 0],
+    ["disable-lookup", 1, 0, 0],
+    ["disable-dispatch", 1, 1, 0],
+    ["missing-context", 1, 0, 0],
+    ["change-caller-during-lookup", 1, 1, 0],
+    ["change-source-during-lookup", 1, 1, 0],
+    ["synthetic-during-lookup", 1, 1, 0],
+    ["timeout-revoked", 1, 1, 0],
+    ["feed-only-expired", 1, 0, 0],
+    ["feed-only-control", 1, 0, 1],
+    ["seller-proof-expiry", 1, 1, 0],
+    ["seller-proof-control", 1, 1, 1],
+  ];
+  for (const [phase, queries, lookups, shown] of cases) {
+    test("SHOPLINE in-flight authorization / " + dialect + " / " + phase, async () => {
+      let clock = NOW_MS + 100;
+      const nearExpiry = new Date(clock - 86400000 + 10).toISOString();
+      const row = dbRow({ authVerifiedAt: nearExpiry, rosterVerifiedAt: nearExpiry });
+      if (phase === "expiry-roster-only") row.auth_verified_at = FRESH_AUTH_ISO;
+      if (phase === "expiry-store-only") row.roster_verified_at = FRESH_AUTH_ISO;
+      if (phase === "pg-timestamp-control") {
+        row.auth_verified_at = new Date(nearExpiry);
+        row.roster_verified_at = new Date(nearExpiry);
+      }
+      const env = phase === "all-off" ? {} : makeEnv({
+        keyPair: makeKeyPair("auth-test"),
+        lookupEnabled: phase.startsWith("feed-only") ? "off" : "on",
+        liveDispatch: phase === "disable-dispatch" ? "on" : "off",
+        allowTimeoutLink: "on",
+      });
+      if (phase === "source-off") env.RECALL_SOURCE_SHOPLINE = "off";
+      if (phase.startsWith("seller-proof")) env.RECALL_SELLER_PROOF = "on";
+      const rebind = (changes) => {
+        const bindings = JSON.parse(env.RECALL_SHOPLINE_AGENT_SOURCES_JSON);
+        Object.assign(bindings[0], changes);
+        env.RECALL_SHOPLINE_AGENT_SOURCES_JSON = JSON.stringify(bindings);
+      };
+      let caller = { auth_mode: "api_key", agent_id: AGENT_CHANCE };
+      let synthetic = false;
+      const calls = { queries: 0, lookups: 0, proofs: 0 };
+      const source = createShoplineSource(async () => {
+        calls.queries++;
+        if (["expiry-db", "expiry-roster-only", "expiry-store-only", "feed-only-expired"].includes(phase)) clock += 25;
+        if (phase === "missing-context") caller = null;
+        if (phase === "revoke-binding") env.RECALL_SHOPLINE_AGENT_SOURCES_JSON = "[]";
+        if (phase === "revoke-caller") caller.auth_degraded = true;
+        if (phase === "revoke-allowlist") env.RECALL_SERVE_AGENT_IDS = AGENT_OTHER;
+        if (phase === "disable-source") env.RECALL_SOURCE_SHOPLINE = "off";
+        if (phase === "disable-lookup") env.RECALL_SHOPLINE_LOOKUP_ENABLED = "off";
+        if (phase === "change-profile") rebind({ profile_url: "https://new.example/.well-known/ucp-agent-feed/chanceai" });
+        if (phase === "change-endpoint") rebind({ lookup_endpoint: LOOKUP_ENDPOINT + "/changed" });
+        return { rows: [row] };
+      }, env);
+      const surface = recallServeSurface({ callTool: async () => ({ products: [] }) }, {
+        env, dialect, now: () => clock, invokeContext: () => caller, isSynthetic: () => synthetic,
+        extraSources: [source, {
+          name: "affiliate", kind: "stored",
+          search: async () => [{ title: "Other shirt", merchant_domain: "other.example", product_url: "https://other.example/products/a" }],
+        }],
+        shoplineLookup: {
+          enabled: () => env.RECALL_SHOPLINE_LOOKUP_ENABLED === "on",
+          allowTimeoutLink: () => true,
+          lookupBatch: async () => {
+            calls.lookups++;
+            if (phase === "expiry-lookup") clock += 25;
+            if (phase === "disable-dispatch") env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED = "off";
+            if (phase === "change-caller-during-lookup") caller = { ...caller, agent_id: AGENT_OTHER };
+            if (phase === "change-source-during-lookup") rebind({ source: "shopline-us:chanceai:new" });
+            if (phase === "synthetic-during-lookup") synthetic = true;
+            if (phase === "timeout-revoked") {
+              env.RECALL_SOURCE_SHOPLINE = "off";
+              throw Object.assign(new Error("timeout"), { code: "SHOPLINE_LOOKUP_TIMEOUT" });
+            }
+            return { items: [{
+              status: "ok", merchant_id: row.merchant_id, product_id: row.product_id, market: "US", currency: "USD",
+              variants: [{ ...row.shopline_variants[0], price: { amount: 2499, currency: "USD" }, availability: { available: true } }],
+            }] };
+          },
+        },
+        getSellerProof: () => ({
+          baseUrl: "https://backend.example", opsIdentity: { getToken: () => "test.only.offline" },
+          fetchImpl: async (_, opts) => {
+            calls.proofs++;
+            if (phase === "seller-proof-expiry") clock += 25;
+            return { ok: true, json: async () => JSON.parse(opts.body).map((entry) => ({ ...entry, allowed: true, reason: "ok" })) };
+          },
+        }),
+      });
+      const query = "red cotton shirt";
+      const args = dialect === "mcp" ? { query, market: "US" } : {
+        meta: { "ucp-agent": { profile: "https://caller.example/p" } },
+        catalog: { query, context: { address_country: "US" } },
+      };
+      const out = await surface.callTool("search_catalog", args);
+      const cards = out.results ?? out.products;
+      const scoped = cards.filter((r) => r.source === "shopline");
+      assert.deepEqual(calls, { queries, lookups, proofs: phase.startsWith("seller-proof") ? 1 : 0 });
+      assert.equal(scoped.length, shown);
+      if (shown) assert.equal(scoped[0].check, lookups ? "live_verified" : "not_checked");
+      if (phase !== "all-off") {
+        assert.equal(cards.filter((r) => r.source === "affiliate").length, 1);
+        assert.equal(out.counts.total, cards.length);
+        assert.deepEqual(cards.map((r) => r.rank), cards.map((_, i) => i + 1));
+      }
+    });
+  }
+}

@@ -65,10 +65,32 @@ function publicJwkMatchesKey(keyObject, kid, publicKeys) {
 function isAuthCurrent(meta, nowMs) {
   const maxAgeMs = Number(meta?.max_auth_age_seconds) * 1000;
   if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
-  const authMs = Date.parse(meta?.auth_verified_at);
-  const rosterMs = Date.parse(meta?.roster_verified_at);
+  // pg returns Date objects. Date.parse(Date) loses the sub-second part at the age boundary.
+  const timestamp = (v) => v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) : NaN;
+  const authMs = timestamp(meta?.auth_verified_at);
+  const rosterMs = timestamp(meta?.roster_verified_at);
   if (!Number.isFinite(authMs) || !Number.isFinite(rosterMs)) return false;
   return authMs <= nowMs && rosterMs <= nowMs && (nowMs - authMs) <= maxAgeMs && (nowMs - rosterMs) <= maxAgeMs;
+}
+
+// Resolve the request's current grant once per boundary. Never reuse it across an
+// await or substitute a newly configured source for the one that supplied the row.
+function authorizedShoplineRows(rows, readBinding, market, now) {
+  if (!rows.some(row => row.item?.[SHOPLINE_META]?.scoped)) return rows;
+  let binding;
+  try { binding = readBinding?.(market); } catch { binding = null; }
+  const currency = resolveServingCurrency(market);
+  const at = now();
+  return rows.filter(({ item }) => {
+    const meta = item?.[SHOPLINE_META];
+    if (!meta?.scoped) return true;
+    return binding && binding.enabled && meta.agent_id === binding.agent_id
+      && meta.agent_slug === binding.slug && meta.agent_profile === binding.profile_url
+      && meta.source_id === binding.source && meta.lookup_endpoint === binding.lookup_endpoint
+      && meta.max_auth_age_seconds === binding.max_auth_age_seconds
+      && meta.market === market && binding.market === market && currency && meta.currency === currency
+      && isAuthCurrent(meta, at);
+  });
 }
 
 function minorToMajor(amountMinor, currency) {
@@ -528,7 +550,7 @@ function validateLiveItem(liveItem, meta, result, market, currency, checkedAt) {
  * exhausted deadlines, or request-wide denials as a Lookup timeout).
  * Returns { suppressed: Set<row>, liveUrls: Map<row, string> }.
  */
-async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now, deadline, lookup, broker }) {
+async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now, deadline, lookup, broker, readBinding }) {
   const suppressed = new Set();
   const liveUrls = new Map();
   if (!lookup || typeof lookup.enabled !== 'function' || !lookup.enabled()) {
@@ -545,10 +567,11 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
   }
 
   // Shortlist up to MAX_LOOKUP_CANDIDATES; rows beyond the cap are unverified (not timed out) and omitted.
+  const current = new Set(authorizedShoplineRows(scopedRows, readBinding, market, now));
   const eligible = [];
   for (const row of scopedRows) {
     const meta = row.item[SHOPLINE_META];
-    if (meta.agent_id !== agentId || meta.market !== market || meta.currency !== currency) {
+    if (!current.has(row) || meta.agent_id !== agentId) {
       suppressed.add(row);
       continue;
     }
@@ -678,6 +701,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
 
 module.exports = {
   createShoplineLookup,
+  authorizedShoplineRows,
   verifyShoplineCandidates,
   isAuthCurrent,
   MOCK_CONTRACT_ASSUMPTIONS,
