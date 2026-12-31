@@ -736,6 +736,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.canonical_url,
           ranked.catalog_track,
           ranked.product_payload,
+          ranked.product_description,
           listing_offer.price_amount,
           listing_offer.price_currency,
           listing_offer.availability,
@@ -810,7 +811,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.merchant_name,
           ranked.content_key,
           best_offer.catalog_track,
-          ranked.product_description,
+          -- Copy carries seller-specific stock, delivery and lot deadlines.
+          best_offer.product_description,
           ranked.elected_canonical_sig_id,
           ranked.internal_product_group_id,
           stats.seller_count,

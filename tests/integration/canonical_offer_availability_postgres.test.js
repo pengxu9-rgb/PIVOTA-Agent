@@ -416,9 +416,12 @@ suite('the served listing is the product\'s best offer across its listings', () 
 
   test('ACCEPT flagship on the index feed: the entry sells from sokoglam', async () => {
     await seed([{ ...OHLOLLY, age: 0 }, { ...SOKOGLAM, age: 5 }]);
+    await db.query(`UPDATE catalog_products SET description =
+      CASE WHEN product_key = 'ohlolly' THEN 'Ready stock in Singapore' ELSE 'Ships from US' END`);
     const rows = await feed();
     expect(rows).toHaveLength(1);
     const [entry] = rows;
+    expect(entry.product_description).toBe('Ships from US');
     // Identity stays with the representative (newest, ohlolly): the entity id and its Pivota PDP.
     expect(entry.product_entity_id).toBe('sig_ohlolly');
     expect(entry.canonical_url).toBe('https://agent.example/products/sig_ohlolly');
