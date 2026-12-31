@@ -513,6 +513,96 @@ test("live Lookup: denials, withdrawals, mismatches, wrong key, and disabled liv
   }
 });
 
+// Exercise the real signed client and timer, injecting only the offline transport.
+// A cancelled fetch or body reader can throw AbortError without the deadline firing.
+for (const dialect of ["mcp", "ucp"]) {
+  const keyPair = makeKeyPair("lookup-deadline");
+  for (const [phase, expectedCode, showLink] of [
+    ["request cancelled", "ABORT_ERR", false],
+    ["body cancelled", "ABORT_ERR", false],
+    ["request stalled", "SHOPLINE_LOOKUP_TIMEOUT", true],
+    ["body stalled", "SHOPLINE_LOOKUP_TIMEOUT", true],
+    ["transport rejects on abort", "SHOPLINE_LOOKUP_TIMEOUT", true],
+    ["HTTP denial", undefined, false],
+    ["fallback disabled", "SHOPLINE_LOOKUP_TIMEOUT", false],
+    ["withdrawn during query", "SHOPLINE_LOOKUP_TIMEOUT", false],
+    ["withdrawn during logging", "SHOPLINE_LOOKUP_TIMEOUT", false],
+    ["enabled during request", "SHOPLINE_LOOKUP_TIMEOUT", false],
+  ]) {
+    test("signed SHOPLINE Lookup / " + dialect + " / " + phase, { timeout: 3000 }, async () => {
+      const env = makeEnv({
+        keyPair, lookupEnabled: "on", liveDispatch: "on",
+        allowTimeoutLink: ["fallback disabled", "enabled during request"].includes(phase) ? "off" : "on",
+      });
+      const now = () => NOW_MS;
+      const cancel = () => Object.assign(new Error("cancelled"), { name: "AbortError", code: "ABORT_ERR" });
+      const requests = [];
+      let reads = 0;
+      let lookupError;
+      const client = createShoplineLookup({
+        env, now,
+        fetchImpl: (endpoint, init) => {
+          requests.push({ endpoint, init });
+          if (phase === "enabled during request") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "on";
+          if (phase === "request cancelled") return Promise.reject(cancel());
+          if (phase === "HTTP denial") return Promise.resolve({ status: 403, ok: false });
+          if (phase === "body cancelled" || phase === "body stalled") {
+            return Promise.resolve({ status: 200, ok: true, json: () => {
+              reads++;
+              return phase === "body cancelled" ? Promise.reject(cancel()) : new Promise(() => {});
+            } });
+          }
+          if (phase === "transport rejects on abort") {
+            // Reject synchronously from the listener to race the client's deadline.
+            return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(cancel()), { once: true }));
+          }
+          return new Promise(() => {});
+        },
+      });
+      const source = createShoplineSource(async () => {
+        if (phase === "withdrawn during query") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off";
+        return { rows: [dbRow()] };
+      }, env);
+      const surface = recallServeSurface({ callTool: async () => ({ status: "success", products: [] }) }, {
+        dialect, env, now, extraSources: [source],
+        invokeContext: () => ({ auth_mode: "api_key", agent_id: AGENT_CHANCE }),
+        log: { info() {
+          if (phase === "withdrawn during logging") env.RECALL_SHOPLINE_LOOKUP_ALLOW_TIMEOUT_LINK = "off";
+        } },
+        shoplineLookup: {
+          ...client,
+          async lookupBatch(args) {
+            try { return await client.lookupBatch({ ...args, timeoutMs: 20 }); }
+            catch (error) { lookupError = error; throw error; }
+          },
+        },
+      });
+      const query = "red cotton shirt";
+      const args = dialect === "mcp" ? { query, market: "US" } : {
+        meta: { "ucp-agent": { profile: "https://caller.example/p" } },
+        catalog: { query, context: { address_country: "US" } },
+      };
+      const out = await surface.callTool("search_catalog", args);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].endpoint, LOOKUP_ENDPOINT);
+      assert.ok(requests[0].init.headers.signature);
+      assert.equal(requests[0].init.signal.aborted, expectedCode === "SHOPLINE_LOOKUP_TIMEOUT");
+      assert.equal(reads, phase.startsWith("body ") ? 1 : 0);
+      assert.equal(lookupError?.code, expectedCode);
+      assert.equal(out.results.length, showLink ? 1 : 0);
+      assert.equal(out.counts.total, out.results.length);
+      if (showLink) {
+        const [item] = out.results;
+        assert.deepEqual(item.reasons, ["live_lookup_timeout"]);
+        assert.equal(item.buy_status, "link_only");
+        assert.equal(item.check, "not_checked");
+        assert.equal(item.price, null);
+        assert.equal(item.availability, null);
+      }
+    });
+  }
+}
+
 test("live Lookup timeout: allows unpriced link only when auth is independently current AND policy allows it", async () => {
   const keyPair = makeKeyPair("chanceai-key-1");
   const timeoutDispatch = async () => {

@@ -100,7 +100,7 @@ RECALL_SHOPLINE_LOOKUP_ENDPOINT=""
   - Route template: `/v1/markets/{market}/lookup`
   - Request body: `{ market, currency, items: [{ merchant_id, product_id, variant_ids }] }`
   - Response body: `{ items: [{ status, merchant_id, product_id, market, currency, product_url?, variants: [{ id, sku?, title?, url?, price: { amount, currency }, availability: { available } }] }] }`
-  - Local bounds: up to 10 candidates per search, 1200 ms timeout.
+  - Lookup checks up to 10 candidates per search. The request and response body share one deadline of at most 1200 ms. Only `SHOPLINE_LOOKUP_TIMEOUT` qualifies for timeout fallback. An ordinary `AbortError` during either stage suppresses the candidate.
 - **Serving Rules**:
   - Live network dispatch remains disabled unless `RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED=on`.
   - Applies one explicit serving decision to every scoped row, including partial search paths (a primary outage never bypasses enabled Lookup). Request-wide denials suppress every scoped row for that binding (including candidates beyond the 10-item shortlist cap). Shortlist caps and exhausted deadlines are treated as missing verification (omitted), never as Lookup timeouts.

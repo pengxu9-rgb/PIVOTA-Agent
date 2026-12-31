@@ -208,11 +208,11 @@ function createShoplineLookup({
     const ms = Math.max(1, Math.min(Number(timeoutMs) || DEFAULT_LOOKUP_TIMEOUT_MS, DEFAULT_LOOKUP_TIMEOUT_MS));
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        controller.abort();
         const err = new Error('shopline lookup timed out');
         err.code = 'SHOPLINE_LOOKUP_TIMEOUT';
         err.name = 'AbortError';
         reject(err);
+        controller.abort();
       }, ms);
     });
 
@@ -268,7 +268,7 @@ function createShoplineLookup({
         err.status = response.status;
         throw err;
       }
-      const json = await response.json();
+      const json = await Promise.race([response.json(), timeoutPromise]);
       return { status: response.status, ...json };
     } finally {
       clearTimeout(timer);
@@ -621,7 +621,7 @@ async function verifyShoplineCandidates(rows, { agentId, market, now = Date.now,
       timeoutMs: Math.min(remainingMs, DEFAULT_LOOKUP_TIMEOUT_MS),
     });
   } catch (err) {
-    const timedOut = err?.code === 'SHOPLINE_LOOKUP_TIMEOUT' || err?.name === 'AbortError';
+    const timedOut = err?.code === 'SHOPLINE_LOOKUP_TIMEOUT';
     let allowLink = false;
     if (timedOut) {
       try { allowLink = readBinding?.(market)?.timeoutLinkAllowed === true; }
