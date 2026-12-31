@@ -33,7 +33,7 @@ function currentListingSql(title, description) {
   const marker = '(^|[^a-z])exp(ir(y|ation)([[:space:]]+date)?|[.]?[[:space:]]+date|[.:]|ires?)';
   const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)';
   const pattern = `(?:^|[^a-z])exp(?:ir(?:y|ation)(?: +date)?|[.]? +date|[.:]|ires?) *[:-]? *(?:([0-9]{4})-([0-9]{2})-([0-9]{2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4}))(?![0-9])`;
-  return `(CASE WHEN ${copy} ILIKE '%exp%' AND ${copy} ~* '${marker}' THEN NOT EXISTS (
+  return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0 AND ${copy} ~* '${marker}' THEN NOT EXISTS (
     SELECT 1 FROM regexp_matches(
       regexp_replace(${copy}, '<[^>]*>|&nbsp;|[[:space:]]+', ' ', 'gi'), '${pattern}', 'gi') AS labels(parts)
     CROSS JOIN LATERAL (SELECT coalesce(parts[1],parts[6],parts[9])::int AS yr,

@@ -87,7 +87,7 @@ suite('name-evidence admission over the acceptance fixture, real PostgreSQL', ()
         r.image_url || `https://cdn.example/${key}.jpg`, String(i)]);
       await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [key]);
       await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [key, `v_${key}`]);
-      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,product_key,merchant_effective_price,currency,availability) VALUES ($1,$1,$1,$2,$3,'in_stock')",
+      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,product_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,$1,$2,$3,'in_stock','US')",
         [key, Number(r.price) > 0 ? Number(r.price) : 20, r.currency || 'USD']);
     }
   });

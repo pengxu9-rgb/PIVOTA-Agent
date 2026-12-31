@@ -119,7 +119,7 @@ suite('name-evidence admission with real PostgreSQL', () => {
         `https://cdn.example/${id}.jpg`, payload]);
       await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [id]);
       await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [id, `variant_${id}`]);
-      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability) VALUES ($1,$1,20,'USD','in_stock')", [id]);
+      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,'USD','in_stock','US')", [id]);
     }
   });
   afterAll(async () => { if (db) { await db.query(`DROP SCHEMA ${schema} CASCADE`); await db.end(); } });
