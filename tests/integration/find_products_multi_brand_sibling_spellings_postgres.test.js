@@ -326,7 +326,7 @@ suite('brand sibling spellings: route, both lanes and plan on real PostgreSQL', 
         const seedParams = [];
         const seed = buildSeedSearchOfferScope({ brand }, seedParams);
         seedParams.push(stored);
-        const seeds = await db.query(`SELECT seed.seed_data->>'brand' AS brand FROM (SELECT jsonb_build_object('brand', b) AS seed_data, 20::numeric AS price_amount FROM unnest($${seedParams.length}::text[]) b) seed WHERE TRUE ${seed} ORDER BY 1`, seedParams);
+        const seeds = await db.query(`SELECT seed.seed_data->>'brand' AS brand FROM (SELECT jsonb_build_object('brand', b) AS seed_data, 20::numeric AS price_amount, NULL::text AS title FROM unnest($${seedParams.length}::text[]) b) seed WHERE TRUE ${seed} ORDER BY 1`, seedParams);
         expect(seeds.rows).toEqual(own.rows);
         return own.rows.map((row) => row.brand);
       };
