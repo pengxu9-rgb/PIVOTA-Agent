@@ -211,20 +211,33 @@ function sanitizeTextForPostgres(value) {
   return stripNullBytesFromUtf8String(value);
 }
 
+// PostgreSQL JSONB rejects lone UTF-16 surrogates even though JSON.stringify
+// legally emits them as escapes. Under /u a valid pair is a single code point.
+// Normalize before encoding. Editing the serialized bytes can turn a literal
+// backslash into a dangling escape and invalidate the entire batch.
+function postgresJsonString(value) {
+  return String(value).replace(/\u0000/g, '').replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
+}
+
 function sanitizeJsonForPostgres(value) {
-  if (typeof value === 'string' || value instanceof String) return stripNullBytesFromUtf8String(value);
-  if (Array.isArray(value)) return value.map((item) => sanitizeJsonForPostgres(item));
+  if (typeof value === 'string' || value instanceof String) return postgresJsonString(value);
+  if (Array.isArray(value)) return value.map(sanitizeJsonForPostgres);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, candidate]) => [
-      stripNullBytesFromUtf8String(key),
-      sanitizeJsonForPostgres(candidate),
-    ]),
-  );
+  const entries = Object.entries(value);
+  const result = Object.fromEntries(entries.map(([key, candidate]) => [
+    postgresJsonString(key), sanitizeJsonForPostgres(candidate),
+  ]));
+  // Never overwrite another option's evidence when two keys normalize alike.
+  if (Object.keys(result).length !== entries.length) {
+    const error = new Error('Identity JSON key collision after normalization');
+    error.code = 'PDP_IDENTITY_JSON_KEY_COLLISION';
+    throw error;
+  }
+  return result;
 }
 
 function stringifyPostgresJsonb(value) {
-  return stripNullBytesFromUtf8String(JSON.stringify(sanitizeJsonForPostgres(value || {})));
+  return JSON.stringify(sanitizeJsonForPostgres(value || {}));
 }
 
 function cloneJsonSafe(value) {
@@ -5525,9 +5538,13 @@ async function writeIdentityRows({ listings, reviewQueueEntries, dryRun = false,
 
   return withClientFn(async (client) => {
     await client.query('BEGIN');
+    let stage = 'setup';
+    let row = 0;
     try {
       await setIdentityWriteTransactionTimeouts(client);
+      stage = 'listing';
       for (const listing of safeListings) {
+        row += 1;
         await client.query(
           `
             INSERT INTO pdp_identity_listing (
@@ -5653,7 +5670,10 @@ async function writeIdentityRows({ listings, reviewQueueEntries, dryRun = false,
         );
       }
 
+      stage = 'review_queue';
+      row = 0;
       for (const entry of safeQueue) {
+        row += 1;
         await client.query(
           `
             INSERT INTO pdp_identity_review_queue (
@@ -5690,6 +5710,7 @@ async function writeIdentityRows({ listings, reviewQueueEntries, dryRun = false,
         );
       }
 
+      stage = 'commit';
       await client.query('COMMIT');
       return {
         written_rows: safeListings.length,
@@ -5697,6 +5718,12 @@ async function writeIdentityRows({ listings, reviewQueueEntries, dryRun = false,
       };
     } catch (err) {
       await client.query('ROLLBACK');
+      if (['listing', 'review_queue'].includes(stage) && ['22P02', '22P05', 'PDP_IDENTITY_JSON_KEY_COLLISION'].includes(err?.code)) {
+        // The CLI prints the message. Never include the customer payload or pg detail.
+        const failure = new Error(`Identity write rejected (${err.code}, ${stage} row ${row}); batch rolled back`);
+        failure.code = err.code;
+        throw failure;
+      }
       throw err;
     }
   });
