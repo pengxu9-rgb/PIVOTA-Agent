@@ -35095,6 +35095,19 @@ async function getCommerceRemoteMcpAdapter() {
       // lazily, so that instance is built exactly when the door view would build it).
       const { defaultGlobalCatalogLane } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const getOffersLiveLane = buildGetOffersLiveLane(logger, { catalogLane: () => defaultGlobalCatalogLane(logger) });
+      const resolveGetOffersProductAnchor = async ({ productId }) => {
+        if (!isPivotaSignatureProductId(productId)) return null;
+        try {
+          const ref = await resolveCatalogProductRefFromPivotaSignature(productId, {
+            hydrateIdentityListing: false,
+            hydrateIdentityGroupMembers: false,
+          });
+          if (!ref || ref.suppression_reason || ref.sync_status === 'archived') return null;
+          return ref;
+        } catch {
+          return null;
+        }
+      };
       const { makeRecommendProducts, classifyVerifyPriceResponse, withheldPriceOfVerifyResponse } = require('./agentSignals/recommendProducts');
       const { verifyPriceAnswerOfPdpProduct } = require('./agentSignals/recommendProducts');
       const {
@@ -35248,6 +35261,7 @@ async function getCommerceRemoteMcpAdapter() {
               // Absent off the reason door: the mapped result is then the shape it always was.
               ...(getOffersEmptyReason.emptyReasonDoorActive() ? [{ emptyReason: true }] : []),
             ),
+          resolveProductAnchor: resolveGetOffersProductAnchor,
         }),
         // Why/fit/evidence from the product-intelligence KB (chat-only until now) → decision Signal.
         // resolveKbKeys builds the candidate `product:<identity>` keys from the request identity so the

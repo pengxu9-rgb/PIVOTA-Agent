@@ -309,11 +309,113 @@ function sameServeVariantId(a, b) {
   return Boolean(ka && kb && ka === kb);
 }
 
+const VOLUME_RE = /\b(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|ml|l|liter|litre)\b/gi;
+const WEIGHT_RE = /\b(\d+(?:\.\d+)?)\s*(kg|g|grams?|oz)\b/gi;
+const MULTI_PACK_RE = /\b(?:(\d+)\s*[- ]?pack|pack\s+of\s+(\d+)|(\d+)\s*\+\s*(\d+))\b/i;
+const EXPIRY_FIELD_KEYS = Object.freeze(['expires_at', 'price_valid_until', 'priceValidUntil', 'expiry_date', 'expiration_date']);
+const ISO_DATE_RE = /^(\d{4})[-./](\d{2})[-./](\d{2})$/;
+
+function extractSingleMeasure(text) {
+  const s = str(text);
+  if (!s) return null;
+  const volMatches = [];
+  for (const m of s.matchAll(VOLUME_RE)) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const unit = m[2].toLowerCase().replace(/[^a-z]/g, '');
+    const ml = unit === 'floz' ? n * 29.5735 : (unit === 'l' || unit === 'liter' || unit === 'litre') ? n * 1000 : n;
+    volMatches.push(ml);
+  }
+  const uniqueVol = [...new Set(volMatches.map((v) => Math.round(v * 10) / 10))];
+  if (uniqueVol.length === 1) return { kind: 'vol', amount: uniqueVol[0] };
+  if (uniqueVol.length > 1) return null;
+  const wtMatches = [];
+  for (const m of s.matchAll(WEIGHT_RE)) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const unit = m[2].toLowerCase();
+    const g = unit === 'kg' ? n * 1000 : unit === 'oz' ? n * 28.3495 : n;
+    wtMatches.push(g);
+  }
+  const uniqueWt = [...new Set(wtMatches.map((v) => Math.round(v * 10) / 10))];
+  if (uniqueWt.length === 1) return { kind: 'wt', amount: uniqueWt[0] };
+  return null;
+}
+
+function extractPackAndForm(text) {
+  const s = str(text).toLowerCase();
+  if (!s) return { packCount: null, isRefill: false, isFullSize: false };
+  let packCount = null;
+  const m = MULTI_PACK_RE.exec(s);
+  if (m) {
+    if (m[1]) packCount = Number(m[1]);
+    else if (m[2]) packCount = Number(m[2]);
+    else if (m[3] && m[4]) packCount = Number(m[3]) + Number(m[4]);
+  } else if (/\bduo\b/i.test(s)) {
+    packCount = 2;
+  } else if (/\btrio\b/i.test(s)) {
+    packCount = 3;
+  }
+  const isRefill = /\brefills?\b/i.test(s);
+  const isFullSize = /\bfull[\s-]?size\b/i.test(s);
+  return { packCount: Number.isFinite(packCount) && packCount > 0 ? packCount : null, isRefill, isFullSize };
+}
+
+function hasSizeOrPackConflict(anchor, product, variant) {
+  const anchorText = [anchor.title, anchor.variant_title].filter(Boolean).join(' ');
+  const candText = [product && product.title, variant && variant.title].filter(Boolean).join(' ');
+  const am = extractSingleMeasure(anchorText);
+  const cm = extractSingleMeasure(candText);
+  if (am && cm && am.kind === cm.kind) {
+    const hi = Math.max(am.amount, cm.amount);
+    const lo = Math.min(am.amount, cm.amount);
+    if (lo > 0 && hi / lo > 1.15) return true;
+  }
+  const ap = extractPackAndForm(anchorText);
+  const cp = extractPackAndForm(candText);
+  if (ap.isRefill !== cp.isRefill) return true;
+  if (ap.packCount !== null && cp.packCount !== null && ap.packCount !== cp.packCount) return true;
+  if ((ap.packCount !== null && ap.packCount >= 2 && cp.packCount === null)
+    || (cp.packCount !== null && cp.packCount >= 2 && ap.packCount === null)) {
+    return true;
+  }
+  return false;
+}
+
+function isDateValueExpired(raw, nowMs) {
+  const s = str(raw);
+  if (!s) return false;
+  const dateOnly = ISO_DATE_RE.exec(s);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const mo = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    const parsed = Date.UTC(y, mo - 1, d);
+    const check = new Date(parsed);
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return true;
+    const nowDate = new Date(nowMs);
+    const todayUtc = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+    return parsed < todayUtc;
+  }
+  const ts = Date.parse(s);
+  if (!Number.isFinite(ts)) return true;
+  return ts <= nowMs;
+}
+
+function isOfferOrVariantExpired(obj, nowMs = Date.now()) {
+  if (!isObj(obj)) return false;
+  for (const key of EXPIRY_FIELD_KEYS) {
+    if (obj[key] != null && str(obj[key]) !== '' && isDateValueExpired(obj[key], nowMs)) return true;
+  }
+  return false;
+}
+
 /**
- * In serve mode, filter a multi-variant product's variants so a cheap sibling variant (e.g. a $5 cap/sample)
- * is never substituted when the anchor names a specific variant_id, gtin, variant_title, or higher price tier.
+ * In serve mode, filter a product's variants so a cheap sibling, wrong shade, wrong size, wrong pack/refill,
+ * or conflicting GTIN is never substituted when the anchor names a specific variant_id, gtin, variant_title,
+ * size/pack, or same-currency price tier.
  */
-function filterServeProductVariants(product, variants, anchor) {
+function filterServeProductVariants(product, variants, anchor, stats = null) {
   if (!isObj(anchor) || !variants.length) return variants;
   const anchorHost = normalHost(anchor.host);
   const anchorHandle = anchor.url ? productHandleKeyOfUrl(anchor.url) : null;
@@ -321,9 +423,15 @@ function filterServeProductVariants(product, variants, anchor) {
   const anchorGtin = normalizeGtinDigits(anchor.gtin);
   const anchorOptTokens = normalizeOptionTokens(anchor.variant_title);
   const anchorPrice = typeof anchor.price === 'number' && Number.isFinite(anchor.price) && anchor.price > 0 ? anchor.price : null;
+  const anchorCurrency = typeof anchor.currency === 'string' && /^[A-Z]{3}$/.test(anchor.currency.trim().toUpperCase())
+    ? anchor.currency.trim().toUpperCase()
+    : null;
+  const noteMismatch = (n) => {
+    if (stats && n > 0) stats.variants_dropped_variant_mismatch = (stats.variants_dropped_variant_mismatch || 0) + n;
+  };
 
   // 1. Same-store guard: if candidate belongs to anchorHost, enforce exact handle (when known) and exact variant_id (when pinned).
-  const filteredSameHost = variants.filter((variant) => {
+  let kept = variants.filter((variant) => {
     const seller = sellerOf(product, variant);
     const hosts = [
       normalHost(seller && seller.domain),
@@ -341,41 +449,73 @@ function filterServeProductVariants(product, variants, anchor) {
     }
     return true;
   });
-  if (filteredSameHost.length <= 1) return filteredSameHost;
+  if (!kept.length) return kept;
 
-  // 2. If anchor carries a GTIN and any variant on this product matches it, keep only GTIN-matching variants.
+  // 2. GTIN guard (applies to single- and multi-variant products): drop variants with a conflicting valid GTIN;
+  // if any variant matches the anchor GTIN, keep only GTIN-matching variants.
   if (anchorGtin) {
-    const gtinMatched = filteredSameHost.filter((v) => {
+    const nonConflicting = kept.filter((v) => {
+      const vg = normalizeGtinDigits(firstString(v.barcode, v.gtin));
+      return !vg || vg === anchorGtin;
+    });
+    noteMismatch(kept.length - nonConflicting.length);
+    kept = nonConflicting;
+    if (!kept.length) return kept;
+    const gtinMatched = kept.filter((v) => {
       const vg = normalizeGtinDigits(firstString(v.barcode, v.gtin));
       return vg && vg === anchorGtin;
     });
-    if (gtinMatched.length > 0) return gtinMatched;
+    if (gtinMatched.length > 0) kept = gtinMatched;
   }
 
-  // 3. If anchor carries a non-default variant_title and any variant on this product matches those option words,
-  // keep only matching variants (never falling back to an in-stock sibling when the matching variant is sold out).
+  // 3. Explicit size / pack / refill conflict guard (applies to single- and multi-variant products).
+  const sizePackOk = kept.filter((v) => !hasSizeOrPackConflict(anchor, product, v));
+  noteMismatch(kept.length - sizePackOk.length);
+  kept = sizePackOk;
+  if (!kept.length) return kept;
+
+  // 4. Explicit variant_title / shade guard (applies to single- and multi-variant products):
+  // if anchor names explicit option words, prefer variants matching them; if every candidate variant carries
+  // explicit non-default option words and none match (nor does product.title), fail closed instead of admitting a wrong shade.
   if (anchorOptTokens.length > 0) {
-    const optMatched = filteredSameHost.filter((v) => variantMatchesOptionTokens(v.title, anchorOptTokens));
-    if (optMatched.length > 0) return optMatched;
+    const productTitleMatches = variantMatchesOptionTokens(product && product.title, anchorOptTokens);
+    const optMatched = kept.filter((v) => {
+      const vTokens = normalizeOptionTokens(v.title);
+      if (vTokens.length > 0) return variantMatchesOptionTokens(v.title, anchorOptTokens);
+      return productTitleMatches;
+    });
+    if (optMatched.length > 0) {
+      noteMismatch(kept.length - optMatched.length);
+      kept = optMatched;
+    } else if (!productTitleMatches && kept.every((v) => normalizeOptionTokens(v.title).length > 0)) {
+      noteMismatch(kept.length);
+      return [];
+    }
   }
 
-  // 4. Multi-variant price-cliff sibling guard: if the product has a variant in the anchor's price tier (0.5x..2.0x)
-  // alongside a tiny-fraction sibling (<= 0.35x, e.g. $5 sibling on a sold-out $199 product), drop the fractional sibling.
+  if (kept.length <= 1) return kept;
+
+  // 5. Multi-variant price-cliff sibling guard (same-currency only): if the product has a variant in the anchor's
+  // price tier (0.5x..2.0x) alongside a tiny-fraction sibling (<= 0.35x, e.g. $5 sibling on a sold-out $199 product),
+  // drop the fractional sibling.
   if (anchorPrice !== null && anchorPrice >= 20) {
-    const mappedPrices = filteredSameHost.map((v) => {
+    const mappedPrices = kept.map((v) => {
       const mapped = catalogVariantToOffer(product, v);
-      return mapped && typeof mapped.price === 'number' && Number.isFinite(mapped.price) && mapped.price > 0 ? mapped.price : null;
+      if (!mapped || typeof mapped.price !== 'number' || !Number.isFinite(mapped.price) || mapped.price <= 0) return null;
+      const mappedCurrency = typeof mapped.currency === 'string' ? mapped.currency.trim().toUpperCase() : null;
+      if (anchorCurrency && mappedCurrency && mappedCurrency !== anchorCurrency) return null;
+      return mapped.price;
     });
     const hasPeerInAnchorTier = mappedPrices.some((p) => p !== null && p >= anchorPrice * 0.5 && p <= anchorPrice * 2.0);
     if (hasPeerInAnchorTier) {
-      return filteredSameHost.filter((_, idx) => {
+      return kept.filter((_, idx) => {
         const p = mappedPrices[idx];
         return p !== null && p > anchorPrice * 0.35;
       });
     }
   }
 
-  return filteredSameHost;
+  return kept;
 }
 
 /**
@@ -384,7 +524,7 @@ function filterServeProductVariants(product, variants, anchor) {
  * `resultOf` (the five-stage shadow only): each variant's MARKED catalog result; they are answered beside the Listings.
  * `includeOffers` (serve mode only): aligned candidate offer metadata `{ offer, host, brand, image_url }` per listing.
  */
-function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null, includeOffers = false, anchor = null } = {}) {
+function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES, resultOf = null, includeOffers = false, anchor = null, nowMs = Date.now() } = {}) {
   const counts = {
     result_count: 0,
     variant_count: 0,
@@ -392,6 +532,7 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
     new_seller_count: 0,
     variants_dropped_served: 0,
     variants_dropped_unmapped: 0,
+    ...(includeOffers ? { variants_dropped_variant_mismatch: 0, variants_dropped_expired: 0 } : {}),
     variants_dropped_no_seller: 0,
     variants_dropped_store_cap: 0,
     variants_dropped_candidate_cap: 0,
@@ -406,11 +547,20 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
     if (!isObj(product)) continue;
     counts.result_count += 1;
     const rawVariants = (Array.isArray(product.variants) ? product.variants : []).filter(isObj);
-    const variants = includeOffers ? filterServeProductVariants(product, rawVariants, anchor) : rawVariants;
+    if (includeOffers && isOfferOrVariantExpired(product, nowMs)) {
+      counts.variant_count += rawVariants.length;
+      counts.variants_dropped_expired += rawVariants.length;
+      continue;
+    }
+    const variants = includeOffers ? filterServeProductVariants(product, rawVariants, anchor, counts) : rawVariants;
     counts.variant_count += rawVariants.length - variants.length;
     counts.variants_dropped_unmapped += rawVariants.length - variants.length;
     for (const variant of variants) {
       counts.variant_count += 1;
+      if (includeOffers && isOfferOrVariantExpired(variant, nowMs)) {
+        counts.variants_dropped_expired += 1;
+        continue;
+      }
       const seller = sellerOf(product, variant);
       const sellerHost = normalHost(seller && seller.domain);
       const hosts = [sellerHost, normalHost(variant.url), normalHost(variant.checkout_url), normalHost(product.url)].filter(Boolean);
@@ -432,6 +582,7 @@ function selectCandidates(products, servedHosts, { storeCap = DEFAULT_MAX_STORES
           host: key,
           brand: capText(firstString(product.brand, product.vendor)),
           image_url: capUrl(firstString(imageOf(product, variant))),
+          expires_at: firstString(variant.expires_at, variant.price_valid_until, variant.priceValidUntil, variant.expiry_date, variant.expiration_date, product.expires_at, product.expiry_date, product.expiration_date),
         });
       }
     }
@@ -467,9 +618,10 @@ function boundedAnchor(anchor) {
  * Map a single judge-confirmed Shopify Global Catalog candidate into an honest unverified informational offer.
  * Never sets a sentinel `external_seed` merchant_id (ADR-009): `merchant_id` stays null and `merchant_domain` names the store.
  */
-function mapConfirmedOffer(candidate, { marketCurrency }) {
+function mapConfirmedOffer(candidate, { marketCurrency, nowMs = Date.now() }) {
   if (!isObj(candidate) || !isObj(candidate.offer)) return null;
   const { offer, host, brand } = candidate;
+  if (isOfferOrVariantExpired(candidate, nowMs) || isOfferOrVariantExpired(offer, nowMs)) return null;
   const currency = typeof offer.currency === 'string' ? offer.currency.trim().toUpperCase() : '';
   if (!marketCurrency || currency !== marketCurrency) return null;
   if (typeof offer.price !== 'number' || !Number.isFinite(offer.price) || offer.price <= 0) return null;
@@ -1080,12 +1232,26 @@ function createGetOffersLiveLane(options = {}) {
     const marketCurrency = (typeof input.marketCurrency === 'string' && /^[A-Z]{3}$/.test(input.marketCurrency.trim().toUpperCase()))
       ? input.marketCurrency.trim().toUpperCase()
       : (market ? currencyForBuyerRegion(market) || null : null);
+    const allowedAnchorSources = new Set([
+      'served',
+      'catalog_identity',
+      'withheld_unverified',
+      'withheld_currency',
+      'withheld_seller_refused',
+      'partner_input',
+      'none',
+    ]);
+    const anchorSource = allowedAnchorSources.has(input.anchorSource)
+      ? input.anchorSource
+      : (input.partnerAnchor === true ? 'partner_input' : (isObj(input.anchor) ? 'served' : 'none'));
     const fields = {
       event: 'get_offers_live_lane_serve',
       request_id: typeof rid === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(rid) ? rid : null,
       market,
       mode: 'serve',
       status: null,
+      skip_reason: null,
+      anchor_source: anchorSource,
       search_reason: null,
       judge_reason: null,
       partner_anchor: input.partnerAnchor === true,
@@ -1098,8 +1264,9 @@ function createGetOffersLiveLane(options = {}) {
       judge_ms: null,
       total_ms: null,
     };
-    const finish = (status, offers = []) => {
+    const finish = (status, offers = [], skipReason = null) => {
       fields.status = status;
+      if (skipReason) fields.skip_reason = skipReason;
       fields.added_offers_count = offers.length;
       fields.total_ms = Math.max(0, now() - t0);
       count(`serve:${status}`);
@@ -1110,30 +1277,32 @@ function createGetOffersLiveLane(options = {}) {
       };
     };
     try {
-      if (stopDialOn(env)) return finish('stopped');
+      if (stopDialOn(env)) return finish('stopped', [], 'stopped');
       let sandboxed = true;
       try { sandboxed = isSandbox(env); } catch { sandboxed = true; }
-      if (sandboxed) return finish('skipped');
-      if (!market || !marketCurrency) return finish('skipped');
+      if (sandboxed) return finish('skipped', [], 'sandbox');
+      if (!market || !marketCurrency) return finish('skipped', [], 'no_market');
       const memo = input.memo instanceof Map ? input.memo : null;
-      if (memo && memo.get(MEMO_SERVE_RAN) === true) return finish('skipped');
+      if (memo && memo.get(MEMO_SERVE_RAN) === true) return finish('skipped', [], 'memo_already_ran');
       const resolvedAnchor = resolveServeAnchor(input);
-      if (!resolvedAnchor) return finish('skipped');
+      if (!resolvedAnchor) return finish('skipped', [], 'no_anchor');
       const query = buildAnchorQuery(resolvedAnchor);
-      if (!query) return finish('skipped');
+      if (!query) return finish('skipped', [], 'no_query');
       const lane = laneOf();
-      if (!lane || typeof lane.searchForLiveLane !== 'function') return finish('search_failed');
-      if (remaining() - JUDGE_MARGIN_MS < MIN_STAGE_MS) return finish('budget_spent');
+      if (!lane || typeof lane.searchForLiveLane !== 'function') return finish('search_failed', [], 'no_catalog_lane');
+      if (remaining() - JUDGE_MARGIN_MS < MIN_STAGE_MS) return finish('budget_spent', [], 'budget_spent');
       if (!judge || typeof judge.judge !== 'function' || (typeof judge.configured === 'function' && !judge.configured())) {
         fields.judge_reason = 'judge_not_configured';
-        return finish('judge_unavailable');
+        return finish('judge_unavailable', [], 'judge_unavailable');
       }
       if (memo) memo.set(MEMO_SERVE_RAN, true);
 
       const served = servedHosts({
         servedOffers: input.servedOffers,
         anchor: resolvedAnchor,
-        includeAnchorHost: input.partnerAnchor !== true,
+        includeAnchorHost: input.includeAnchorHost !== undefined
+          ? input.includeAnchorHost === true
+          : (input.partnerAnchor !== true && anchorSource !== 'catalog_identity'),
       });
 
       const s0 = now();
@@ -1158,6 +1327,7 @@ function createGetOffersLiveLane(options = {}) {
         storeCap: maxStores(env),
         includeOffers: true,
         anchor: resolvedAnchor,
+        nowMs: now(),
       });
       Object.assign(fields, {
         result_count: counts.result_count,
@@ -1165,6 +1335,8 @@ function createGetOffersLiveLane(options = {}) {
         seller_count: counts.seller_count,
         new_seller_count: counts.new_seller_count,
         variants_dropped_served: counts.variants_dropped_served,
+        variants_dropped_variant_mismatch: counts.variants_dropped_variant_mismatch,
+        variants_dropped_expired: counts.variants_dropped_expired,
         stores_kept: counts.stores_kept,
       });
       if (!listings.length) return finish('no_candidates');
@@ -1209,13 +1381,29 @@ function createGetOffersLiveLane(options = {}) {
 
       const mapped = [];
       const seenVariants = new Set();
+      let droppedCurrency = 0;
+      let droppedExpired = 0;
       for (const idx of [...confirmed].sort((a, b) => a - b)) {
-        const offer = mapConfirmedOffer(candidateOffers[idx], { marketCurrency });
+        const cand = candidateOffers[idx];
+        if (isOfferOrVariantExpired(cand, now()) || isOfferOrVariantExpired(cand && cand.offer, now())) {
+          droppedExpired += 1;
+          continue;
+        }
+        const candCurrency = cand && cand.offer && typeof cand.offer.currency === 'string'
+          ? cand.offer.currency.trim().toUpperCase()
+          : '';
+        if (candCurrency && candCurrency !== marketCurrency) {
+          droppedCurrency += 1;
+          continue;
+        }
+        const offer = mapConfirmedOffer(cand, { marketCurrency, nowMs: now() });
         if (!offer) continue;
         if (seenVariants.has(offer.variant_id)) continue;
         seenVariants.add(offer.variant_id);
         mapped.push(offer);
       }
+      fields.variants_dropped_currency = droppedCurrency;
+      fields.variants_dropped_expired = (fields.variants_dropped_expired || 0) + droppedExpired;
       if (!mapped.length) return finish('no_candidates');
       const maxOffers = Number.isInteger(input.maxOffers) && input.maxOffers > 0 ? input.maxOffers : mapped.length;
       const admitted = mapped.slice(0, maxOffers);
@@ -1223,6 +1411,23 @@ function createGetOffersLiveLane(options = {}) {
     } catch {
       return finish('error');
     }
+  }
+
+  function logVerifyStats(stats = {}) {
+    if (!isObj(stats)) return;
+    const rid = requestId();
+    info({
+      event: 'get_offers_live_lane_verify',
+      request_id: typeof rid === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(rid) ? rid : null,
+      market: /^[A-Z]{2}$/.test(str(stats.market).toUpperCase()) ? str(stats.market).toUpperCase() : null,
+      verified: Number.isInteger(stats.verified) ? stats.verified : 0,
+      unverified: Number.isInteger(stats.unverified) ? stats.unverified : 0,
+      dropped_gone: Number.isInteger(stats.dropped_gone) ? stats.dropped_gone : 0,
+      dropped_currency: Number.isInteger(stats.dropped_currency) ? stats.dropped_currency : 0,
+      timed_out: stats.timed_out === true,
+      error: stats.error === true,
+      displaced_local_count: Number.isInteger(stats.displaced_local_count) ? stats.displaced_local_count : 0,
+    }, 'get_offers live lane verify');
   }
 
   function laneOutcomes() { return Object.fromEntries(outcomes); }
@@ -1239,6 +1444,7 @@ function createGetOffersLiveLane(options = {}) {
     observe,
     serve,
     run,
+    logVerifyStats,
     laneOutcomes,
   };
 }
