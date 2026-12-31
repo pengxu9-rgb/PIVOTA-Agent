@@ -629,6 +629,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.canonical_url,
       p.pivota_canonical_url,
       p.pivota_signature_id,
+      p.content_key,
       p.image_url,
       p.catalog_track,
       p.source_system,
@@ -1371,6 +1372,9 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,
     product_key: row.product_key || null,
+    // Internal only. Do not change the public product ID or mix seller fields.
+    resolvedFamily: !effectiveSourceVariantId && !hasPayloadVariants && !hasPayloadSeedVariants
+      && !skuConflictsWithPinnedUrl ? row.content_key : null,
     source_product_id: row.source_product_id || null,
     ...(effectiveSourceVariantId ? { source_variant_id: effectiveSourceVariantId } : {}),
     merchant_id: row.merchant_id || null,
@@ -1931,15 +1935,18 @@ async function searchCatalogByName(input = {}, deps = {}) {
   // Same-page deduplication ("the same page only once").
   const seenKeys = new Set();
   const seenPages = new Set();
+  const seenFamilies = new Set();
   const uniqueEntries = [];
   let dedupedCount = 0;
   for (const entry of survivingEntries) {
     const idKey = entry.row.product_key || entry.row.source_product_id || null;
     const pageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
-    if ((idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
+    const family = entry.row.resolvedFamily;
+    if ((family && seenFamilies.has(family)) || (idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
       dedupedCount += 1;
       continue;
     }
+    if (family) seenFamilies.add(family);
     if (idKey) seenKeys.add(idKey);
     if (pageKey) seenPages.add(pageKey);
     uniqueEntries.push(entry);

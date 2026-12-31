@@ -350,6 +350,27 @@ suite('the served listing is the product\'s best offer across its listings', () 
     }
   };
 
+  test('a repeated quoted storefront card cannot reappear beyond a content cursor', async () => {
+    const url = 'https://store.example/products/oat';
+    const card = { title: 'Oat Cream', offers: [{ price: 21 }], url };
+    await seed([
+      { ...card, key: 'a', contentKey: 'ck_a' },
+      { ...card, key: 'b', contentKey: 'ck_b' },
+      { ...card, key: 'c', contentKey: 'ck_c', title: 'Oat Cream 100ml' },
+      { ...card, key: 'd', contentKey: 'ck_d', url: url + '?variant=1' },
+      { ...card, key: 'e', contentKey: 'ck_e', url: url + '?variant=2' },
+      { ...card, key: 'f', contentKey: 'ck_f', offers: [{ price: 17 }] },
+    ]);
+    const rows = await feed();
+    expect(rows.map(r => r.content_key)).toEqual(['ck_a', 'ck_c', 'ck_d', 'ck_e', 'ck_f']);
+    expect(Number(rows[0].total_rows)).toBe(5);
+    const fetchPage = cursor => getProductEntityIndexFeed({ market: 'US', limit: 1, cursor },
+      { query: (sql, args) => db.query(sql, args) });
+    const first = await fetchPage();
+    const next = await fetchPage(first.cursor_info.next_cursor);
+    expect(next.products[0].content_key).toBe('ck_c');
+  });
+
   const OHLOLLY = { key: 'ohlolly', title: 'Oat Gel Cream', offers: [
     { price: 21, availability: 'out_of_stock' }, { price: 21, availability: 'out_of_stock' }] };
   // Not recalled: its title does not carry the query. Same content_key.
