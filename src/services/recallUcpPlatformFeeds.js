@@ -36,8 +36,12 @@ function createUcpPlatformFeedSource(name, sourceEnvKey, queryWithBudget, env = 
     queryWithBudget,
     env,
     scope: () => {
-      const source = env[sourceEnvKey]?.trim();
-      return source ? [source] : null;
+      // These unscoped readers cannot serve another platform's copy, in
+      // particular a SHOPLINE agent feed with independent authorization.
+      const value = env[sourceEnvKey];
+      const source = typeof value === 'string' ? value.trim() : '';
+      return source.startsWith(name + '-') && /^[a-z0-9]+-[a-z0-9][a-z0-9_-]*$/.test(source)
+        ? [source] : null;
     },
   });
 }

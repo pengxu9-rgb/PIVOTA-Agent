@@ -735,3 +735,69 @@ test('platform-direct offer binding works without merchant onboarding across Sho
     assert.deepEqual(calls[0][1], ['%usb hub%', 'US', 'USD', 'usb hub', srcVal]);
   }
 });
+
+test('live search applies price bounds after the exact merchant read', async () => {
+  for (const [options, amount, count] of [
+    [{ price_max: 6 }, 5, 1],
+    [{ price_min: 12 }, 15, 1],
+    [{ price_max: 11 }, 15, 0],
+  ]) {
+    let calls = 0;
+    const { res, sqlReads } = await searchLocalized({
+      options,
+      env: { [LIVE_PRICE_FLAG]: '1' },
+      deps: {
+        overlayLivePrices: async (payload, opts) => {
+          calls++;
+          assert.equal(opts.requireExactVariant, true);
+          return { products: payload.products.map(p => ({
+            ...p, price: amount, price_source: 'merchant_live',
+            live_read: { status: 'verified', variant_id: '411', available: true, checked_at: FRESH_ISO },
+          })) };
+        },
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(sqlReads.some(r => r.binds.includes(options.price_min ?? options.price_max)), false);
+    assert.equal(res.products.length, count);
+    if (count) assert.equal(res.products[0].price, amount);
+  }
+});
+
+test('stale card identity cannot hide a conflicting or negative exact offer answer', async () => {
+  for (const [card, answer] of [
+    [{}, { variant_id: '416' }],
+    [{}, { available: false }],
+    [{}, { status: 'variant_gone' }],
+    [{}, { variant_in_stock: false }],
+    [{}, { market: 'CA' }],
+    [{}, { currency: 'CAD' }],
+    [{}, { host: 'other.example' }],
+    [{ merchant_id: 'other' }, {}],
+    [{ stock_variant_id: '416' }, {}],
+    [{ price_variant_id: '416' }, {}],
+    [{ sku_key: 'other' }, {}],
+    [{ offer_id: 'other' }, {}],
+    [{ canonical_url: 'https://panel.example/products/other?variant=411' }, {}],
+  ]) {
+    const { res } = await searchLocalized({
+      options: { in_stock_only: true, price_max: 11 },
+      env: { [LIVE_PRICE_FLAG]: '1' },
+      deps: {
+        overlayLivePrices: async ({ products }) => ({ products: products.map(p => ({
+          ...p, price_source: 'merchant_live', price: 5, ...card,
+          live_read: { status: 'verified', variant_id: '411', available: true, checked_at: FRESH_ISO,
+            fresh_until: FUTURE_ISO, ...answer },
+        })) }),
+      },
+    });
+    assert.deepEqual(res.products, [], JSON.stringify({ card, answer }));
+  }
+  const { res } = await searchLocalized();
+  const binding = getOfferBinding(res.products[0]);
+  const checked = reconcileOfferBindingAfterVerification(binding, {
+    ...res.products[0], price_source: 'merchant_live', price: 5, in_stock: true,
+    live_read: { status: 'verified', available: true, checked_at: FRESH_ISO, fresh_until: FUTURE_ISO },
+  }, { nowMs: NOW_MS });
+  assert.equal(evaluateOfferForAgenPazPreview(checked, { nowMs: NOW_MS }).eligible, false);
+});

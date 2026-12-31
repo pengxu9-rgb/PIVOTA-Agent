@@ -37,6 +37,8 @@ const { PRICE_READ_AT, oldPriceMode, withholdOldPrices } = require('./searchOldP
 const {
   OFFER_BINDING,
   buildOfferBinding,
+  conflictsWithOffer,
+  negativeStock,
   attachOfferBinding,
   getOfferBinding,
   reconcileOfferBindingAfterVerification,
@@ -63,6 +65,7 @@ const MIN_OVERLAY_REMAINING_MS = 50;
 const OVERLAY_BATCH_SIZE = 20;
 const MAX_BACKFILL_ROUNDS = 3;
 const PRICE_CHECKED_AT_RETRY_MS = 10 * 60 * 1000;
+const OVERLAY_CONFLICT = Symbol('offer evidence conflict');
 const OVERLAY_CARD_INDEX = Symbol('pivota.catalogNameSearch.overlayIndex');
 const CONNECTED_FIRST_PARTY = Symbol('pivota.catalogNameSearch.connectedFirstParty');
 
@@ -1630,6 +1633,7 @@ function isWithheldCard(card) {
 
 function cardViolatesConstraints(card, { priceMin, priceMax, inStockOnly, servingCurrency }) {
   if (!card || typeof card !== 'object') return 'dropped';
+  if (card[OVERLAY_CONFLICT]) return card[OVERLAY_CONFLICT];
   if (priceMin != null || priceMax != null) {
     if (isWithheldCard(card) && card.commerce_verification.price_trusted === false) return 'withheld_constraint';
     const cardCurrency = typeof card.currency === 'string' ? card.currency.trim().toUpperCase() : '';
@@ -1766,12 +1770,15 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
           restateIds,
         );
         // Never adopt a live price mutation that answered for a different sibling variant ID than the card's bound variant.
-        if (origVariant && retVariant && origVariant !== retVariant) {
-          next = { ...orig };
+        if ((origVariant && retVariant && origVariant !== retVariant)
+            || conflictsWithOffer(getOfferBinding(orig), next)) {
+          // Keep the original informational card only on unfiltered searches.
+          const currencyChanged = next.currency !== orig.currency;
+          next = { ...orig, [OVERLAY_CONFLICT]: currencyChanged ? 'currency' : 'dropped' };
           if (getOfferBinding(orig)) attachOfferBinding(next, getOfferBinding(orig));
         } else {
           if (orig.source_variant_id && !next.source_variant_id) next.source_variant_id = orig.source_variant_id;
-          if (next.live_read && next.live_read.variant_in_stock === false && origVariant) {
+          if (negativeStock(next)) {
             next.in_stock = false;
             next.availability = 'out_of_stock';
           }
@@ -1792,7 +1799,7 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
           next[CONNECTED_FIRST_PARTY] = true;
         }
       }
-      outCards.push(next);
+      if (orig) outCards.push(next);
     }
     const meta = res.metadata && res.metadata.live_merchant_price && typeof res.metadata.live_merchant_price === 'object'
       ? res.metadata.live_merchant_price
@@ -1979,9 +1986,12 @@ async function searchCatalogByName(input = {}, deps = {}) {
 
   const baseServed = servedMarkets(env);
   const markets = baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
+  // Stored bounds must not prevent a live answer from bringing an offer
+  // into range. Market, currency, identity and candidate limits still apply.
   const priceMin = finiteNonNegative(input.price_min ?? input.priceMin);
   const priceMax = finiteNonNegative(input.price_max ?? input.priceMax);
   const inStockOnly = input.in_stock_only === true || input.inStockOnly === true;
+  const candidateFilters = livePriceOn ? {} : { priceMin, priceMax, inStockOnly };
   const merchantId = typeof input.merchant_id === 'string' && input.merchant_id.trim()
     ? input.merchant_id.trim()
     : (typeof input.merchantId === 'string' && input.merchantId.trim() ? input.merchantId.trim() : null);
@@ -2078,9 +2088,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         markets,
         currency: servingCurrency,
         merchantId,
-        priceMin,
-        priceMax,
-        inStockOnly,
+        ...candidateFilters,
         candidateLimit,
         includePriceReadAt: trackPriceReadAt,
         includePriceCheckedAt: wantsPriceCheckedAt,
@@ -2097,9 +2105,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
           markets,
           currency: servingCurrency,
           merchantId,
-          priceMin,
-          priceMax,
-          inStockOnly,
+          ...candidateFilters,
           candidateLimit,
           includePriceReadAt: trackPriceReadAt,
           includePriceCheckedAt: false,
@@ -2124,9 +2130,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         const seedQuery = buildExternalSeedsQuery(parsed, {
           markets,
           currency: servingCurrency,
-          priceMin,
-          priceMax,
-          inStockOnly,
+          ...candidateFilters,
           candidateLimit,
           includePriceReadAt: trackPriceReadAt,
           includeEnglishProjection: seedTranslationOn,
@@ -2166,16 +2170,16 @@ async function searchCatalogByName(input = {}, deps = {}) {
       excludedCount += 1;
       continue;
     }
-    if (priceMin != null && Number(row.price) < priceMin) {
+    if (!livePriceOn && priceMin != null && Number(row.price) < priceMin) {
       excludedCount += 1;
       continue;
     }
-    if (priceMax != null && Number(row.price) > priceMax) {
+    if (!livePriceOn && priceMax != null && Number(row.price) > priceMax) {
       excludedCount += 1;
       continue;
     }
     const availTier = availabilityTierOf(row);
-    if (inStockOnly) {
+    if (!livePriceOn && inStockOnly) {
       const explicitInStock = availTier === 0 && (
         (row.inventory_quantity !== null && row.inventory_quantity !== undefined && Number(row.inventory_quantity) > 0)
         || (typeof row.availability === 'string' && /^(?:in[_\s-]?stock|available|true)$/i.test(row.availability.trim()))
@@ -2557,6 +2561,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
               env,
               market: resolvedMarket,
               nowMs: now(),
+              requireExactVariant: true,
               pageDeadlineMs: remainingOverlayMs,
               liveBudgetMs: remainingOverlayMs,
               timeoutMs: Math.min(remainingOverlayMs, 1800),

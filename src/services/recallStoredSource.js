@@ -36,8 +36,11 @@ function productLink(domain, page) {
   const validShoplazzaUuid = (v) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
   const validShoplineSku = (v) => /^[1-9]\d{20,31}$/.test(v);
   if (variants.length && !validShopifyVariant(variants[0]) && !validShoplazzaUuid(variants[0])) return null;
-  if (skus.length && !validShoplineSku(skus[0])) return null;
-  const sourceVariantId = variants[0] || skus[0] || null;
+  // Legacy short numeric SKU hints identify no native variant. Preserve
+  // the stripped informational URL without promoting the hint to proof.
+  const sku = skus[0];
+  if (skus.length && !validShoplineSku(sku) && !/^[1-9]\d{0,19}$/.test(sku)) return null;
+  const sourceVariantId = variants[0] || (validShoplineSku(sku) ? sku : null);
   url.search = listing.toString();
   url.hash = '';
   if (url.href.length > 2048) return null;

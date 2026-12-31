@@ -33144,6 +33144,7 @@ function recallServeOptions() {
     log: logger, isSynthetic: isSyntheticCall, invokeContext: getCatalogInvokeContext,
     getLiveReader: recallLiveReader,
     getSellerProof: getRecallSellerProof,
+    shoplineLookup: require('./services/shoplineLiveLookup').createShoplineLookup(),
     extraSources: [
       require('./services/recallShopline').createShoplineSource(dbModuleForLaneDeadlines.queryWithBudget),
       require('./services/recallUcpPlatformFeeds').createShoplazzaSource(dbModuleForLaneDeadlines.queryWithBudget),
@@ -37657,8 +37658,9 @@ function registerUcpBuyerAgentProfileRoute() {
   });
 
   // Feed uses the UCP draft. Keep the pinned store and Shop Pay profiles unchanged.
-  const { FEED_PATH, serveFeedProfile } = require('./services/ucpFeedProfile');
+  const { FEED_PATH, AGENT_FEED_PATH, serveFeedProfile, serveAgentFeedProfile } = require('./services/ucpFeedProfile');
   app.get(FEED_PATH, serveFeedProfile);
+  app.get(AGENT_FEED_PATH, serveAgentFeedProfile);
 
   // GET /.well-known/ucp-agent-catalog-draft — the DRAFT-version profile used only for Shopify Global Catalog
   // lookups that carry Promoted Placements attribution (mcp-server/src/shopifyCatalogAttribution.js). Catalog

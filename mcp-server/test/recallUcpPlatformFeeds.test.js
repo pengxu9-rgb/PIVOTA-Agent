@@ -29,6 +29,12 @@ for (const [name, factory, flag, sourceEnvKey] of [
     await source.search({ query: "usb_hub%10", market: "US" });
     assert.equal(calls.length, 0);
 
+    for (const wrong of ['shopline-us:private', 'SHOPLINE-US:private', 'shopline-copy',
+      name === 'dhgate' ? 'shoplazza-copy' : 'dhgate-copy', {}, '']) {
+      env[sourceEnvKey] = wrong;
+      await source.search({ query: 'usb hub', market: 'US' });
+      assert.equal(calls.length, 0);
+    }
     env[sourceEnvKey] = `${name}-us-prod`;
     await source.search({ query: "usb_hub%10", market: "US" });
     assert.equal(calls.length, 1);

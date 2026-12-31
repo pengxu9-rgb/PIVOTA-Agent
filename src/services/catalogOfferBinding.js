@@ -280,6 +280,46 @@ function getOfferBinding(card) {
   return binding && typeof binding === 'object' ? binding : null;
 }
 
+// A catalog identifier copied into an overlay is not independent merchant
+// evidence. Check every supplied carrier before adopting any part of a reply.
+function conflictsWithOffer(binding, card) {
+  if (!binding || !card) return true;
+  for (const evidence of [card, card.live_read]) {
+    if (!evidence) continue;
+    for (const field of ['merchant_id', 'offer_id', 'product_key', 'sku_key', 'source_product_id']) {
+      if (evidence[field] != null && String(evidence[field]) !== binding[field]) return true;
+    }
+    for (const field of ['source_variant_id', 'variant_id', 'price_variant_id', 'stock_variant_id']) {
+      if (evidence[field] != null && normalizeVariantToken(evidence[field]) !== binding.source_variant_id) return true;
+    }
+    for (const field of ['market', 'market_country', 'offer_market']) {
+      if (evidence[field] != null && upperStr(evidence[field]) !== binding.market) return true;
+    }
+    for (const field of ['currency', 'price_currency']) {
+      if (evidence[field] != null && upperStr(evidence[field]) !== binding.currency) return true;
+    }
+    for (const field of ['host', 'store_domain', 'merchant_domain', 'source_domain']) {
+      if (evidence[field] != null && hostKey(evidence[field]) !== hostKey(binding.store_domain)) return true;
+    }
+    for (const field of ['canonical_url', 'product_url', 'destination_url', 'merchant_canonical_url']) {
+      const url = evidence[field];
+      if (url == null) continue;
+      const pin = urlPinnedVariant(url);
+      if (pin.conflict || (pin.variantId && pin.variantId !== binding.source_variant_id)) return true;
+      if (url !== binding.canonical_url && url !== binding.product_url) return true;
+    }
+  }
+  return false;
+}
+
+function negativeStock(card) {
+  const read = card.live_read;
+  return read?.status === 'variant_gone' || read?.available === false || read?.variant_in_stock === false
+    || card.in_stock === false || card.available === false
+    || (card.inventory_quantity != null && !(Number(card.inventory_quantity) > 0))
+    || /^(?:out[ _-]of[ _-]stock|unavailable|sold[ _-]out)$/i.test(String(card.availability || '').trim());
+}
+
 function reconcileOfferBindingAfterVerification(
   binding,
   card,
@@ -308,9 +348,10 @@ function reconcileOfferBindingAfterVerification(
   const answeredLive = card.price_source === 'merchant_live' || card.price_source === 'merchant_cache';
   const expectedVariant = binding.source_variant_id;
   const liveVariant = normalizeVariantToken(
-    liveRead?.variant_id ?? card.price_variant_id ?? card.stock_variant_id ?? card.source_variant_id,
+    liveRead?.variant_id,
   );
-  const variantMatches = Boolean(expectedVariant && liveVariant && expectedVariant === liveVariant);
+  const variantMatches = Boolean(expectedVariant && liveVariant && expectedVariant === liveVariant
+    && !conflictsWithOffer(binding, card));
 
   const nextPrice = validPositivePrice(card.price);
   const nextCurrency = upperStr(card.currency) || binding.currency;
@@ -344,7 +385,7 @@ function reconcileOfferBindingAfterVerification(
     ? liveRead.available
     : (typeof liveRead?.variant_in_stock === 'boolean'
         ? liveRead.variant_in_stock
-        : (typeof card.in_stock === 'boolean' ? card.in_stock : null));
+        : null);
   const nextQty = finiteQuantity(card.inventory_quantity);
 
   const explicitStockChecked = Boolean(
@@ -360,7 +401,7 @@ function reconcileOfferBindingAfterVerification(
     explicitStockChecked
     && !isVariantGone
     && liveAvailable === true
-    && card.in_stock !== false
+    && !negativeStock(card)
     && (nextQty === null || nextQty > 0),
   );
 
@@ -501,6 +542,8 @@ function evaluateOfferForAgenPazPreview(
 }
 
 module.exports = {
+  conflictsWithOffer,
+  negativeStock,
   OFFER_BINDING,
   PLATFORM_DIRECT_PLATFORMS,
   buildOfferBinding,
