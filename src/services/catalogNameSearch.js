@@ -1464,24 +1464,25 @@ function selectedOptionEvidence(row, parsed, normTitle) {
   const ids = siblings.map(v => extractVariantEntryIdentity(v, restate).token);
   if (ids.some(token => !token) || new Set(ids).size !== ids.length || !ids.includes(id)) return {};
   const option = siblings[ids.indexOf(id)];
-  if (option.suppressed_at || option.suppression_reason || option.held ||
-      (option.merchant_id != null && option.merchant_id !== row.merchant_id) ||
-      (option.product_id != null && option.product_id !== row.source_product_id)) return { conflict: true };
-  for (const source of sources) {
-    if (source.variants_incomplete || source.coherent === false || source.complete === false ||
-        (source.variant_count != null && source.variant_count !== siblings.length)) return {};
-    // Reconcile every identity and option source before either an exact
-    // option match or a combined title + option match can earn credit.
-    if (source.selected_options != null || source.selectedOptions != null ||
-        (source !== lists[0] && source.listed_options != null) ||
-        (source.merchant_id != null && source.merchant_id !== row.merchant_id) ||
-        (source.product_id != null && source.product_id !== row.source_product_id)) return { conflict: true };
+  if (option.suppressed_at || option.suppression_reason || option.held) return { conflict: true };
+  // Check every restatement independently in its own namespace, including
+  // the selected option. Vendor and brand are not merchant identities.
+  const contradicts = (canonical, ...values) => values.some(v => v != null && v !== canonical);
+  for (const source of [...sources, option]) {
+    if (contradicts(row.merchant_id, source.merchant_id, source.merchantId) ||
+        contradicts(row.source_product_id, source.product_id, source.productId, source.source_product_id, source.sourceProductId) ||
+        contradicts(row.product_key, source.product_key, source.productKey) ||
+        contradicts(row.sku_key, source.sku_key, source.skuKey)) return { conflict: true };
+    if (source !== option && (source.selected_options != null || source.selectedOptions != null ||
+        (source !== lists[0] && source.listed_options != null))) return { conflict: true };
     for (const pin of [source.selected_variant_id, source.selectedVariantId, source.attached_variant_id,
       source.variant_id, source.source_variant_id, source.variantId, source.sourceVariantId,
       source.attachedVariantId, source.shopify_variant_id, source.shopifyVariantId]) {
       if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return { conflict: true };
     }
   }
+  if (sources.some(source => source.variants_incomplete || source.coherent === false || source.complete === false ||
+      (source.variant_count != null && source.variant_count !== siblings.length))) return {};
   const selections = [option.variant_attributes?.selected_options, option.selected_options,
     option.options, option.selectedOptions, option.choices, option.variant_options, option.variantOptions,
     option.selections, option.option_name ?? option.option_value, option.option1 ?? option.option2 ?? option.option3,

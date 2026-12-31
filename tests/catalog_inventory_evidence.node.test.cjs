@@ -180,3 +180,22 @@ test('single-source exact option survives absent or consistent identity restatem
     assert.equal(card.price,14);
   }
 });
+
+test('identity aliases agree independently at every level, even beside a matching alias', async()=>{
+  const parents = [p => p, p => p.seed_data = {}, p => (p.seed_data = {snapshot:{}}).snapshot,
+    p => p.variants[0]];
+  const ids = {merchant_id:'seller',merchantId:'seller',product_id:'abc',productId:'abc',
+    source_product_id:'abc',sourceProductId:'abc',product_key:'abc',productKey:'abc',
+    sku_key:'sku411',skuKey:'sku411'};
+  for (const parent of parents) {
+    for (const key of Object.keys(ids)) {
+      const item = {...listing(),sku_key:'sku411'};
+      Object.assign(parent(item.product_payload),ids,{[key]:'different'});
+      assert.equal(match(item,'red lipstick'),null,key);
+      assert.deepEqual(await searchPinned(item),[],key);
+    }
+    const item = {...listing(),sku_key:'sku411'};
+    Object.assign(parent(item.product_payload),ids,{vendor:'brand',brand:'brand'});
+    assert.equal((await searchPinned(item))[0].name_match.tier,2);
+  }
+});
