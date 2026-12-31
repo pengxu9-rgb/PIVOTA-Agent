@@ -360,9 +360,10 @@ function recordJsonAnswer(priceCache, target, body, market, readAt) {
   }
 }
 
-function verifiedPrice(body, variantId) {
+function verifiedPrice(body, variantId, { requireVariantId = false } = {}) {
   const variants = body?.product?.variants;
   if (!Array.isArray(variants) || !variants.length) return null;
+  if (requireVariantId && !variantId) return null;
   const matching = variantId
     ? variants.filter((v) => String(v?.id || '') === variantId || String(v?.admin_graphql_api_id || '') === variantId)
     : variants;
@@ -656,7 +657,8 @@ async function overlayLiveMerchantSearchPrices(response, options = {}) {
         processed.add(index);
         if (fetched.cacheHit) cacheHits += 1;
         if (fetched.gone) goneIndexes.add(index);
-        let price = fetched.body && verifiedPrice(fetched.body, target.variant);
+        const requireExactVariant = options.requireExactVariant === true || recallLive;
+        let price = fetched.body && verifiedPrice(fetched.body, target.variant, { requireVariantId: requireExactVariant });
         const product = fetched.body?.product;
         const expectedHandle = handleOf(target.url);
         if (price && product?.handle != null && String(product.handle).trim() && expectedHandle) {

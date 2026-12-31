@@ -34,6 +34,14 @@ const { observeNameReads } = require('./nameSearchReadProof');
 const { servedMarkets } = require('./servedMarkets');
 const { extractExcludedStrictIngredientIds, excludeProductsNamingIngredients } = require('../findProductsMulti/strictIngredientQuery');
 const { PRICE_READ_AT, oldPriceMode, withholdOldPrices } = require('./searchOldPrice');
+const {
+  OFFER_BINDING,
+  buildOfferBinding,
+  attachOfferBinding,
+  getOfferBinding,
+  reconcileOfferBindingAfterVerification,
+  evaluateOfferForAgenPazPreview,
+} = require('./catalogOfferBinding');
 const { isoOrNull } = require('./listPriceTiers');
 const { namesSandbox } = require('../config/platform');
 
@@ -655,7 +663,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       AND bound_store.platform = 'shopify' AND lower(bound_store.domain) = ${storeBind}
   )) AS store_bound,` : '';
   const semanticOffer = supplemental ? `,
-             s.sku_key, upper(trim(o.market)) AS evidence_market,
+             upper(trim(o.market)) AS evidence_market,
              (s.sku_key NOT LIKE '%::canonical' AND s.product_key = p.product_key
               AND s.merchant_id = p.merchant_id AND o.merchant_id = p.merchant_id
               AND s.platform = p.platform AND s.source_product_id = p.source_product_id
@@ -673,6 +681,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.product_key,
       p.platform,
       p.source_product_id,
+      p.source_domain,
       p.title,
       p.brand,
       p.product_type,
@@ -686,6 +695,9 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.source_system,
       p.name_norm,
       p.product_payload,
+      offer.offer_id,
+      offer.sku_key,
+      offer.offer_market,
       offer.source_variant_id,
       offer.currency,
       COALESCE(offer.merchant_effective_price, offer.list_price) AS price,
@@ -693,7 +705,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       offer.inventory_quantity,
       offer.availability_tier,${offerOuterExtraSql}
       ${storeProof}
-      ${supplemental ? `offer.sku_key, offer.evidence_market, (offer.semantic_sku AND p.suppression_reason IS NULL
+      ${supplemental ? `offer.evidence_market, (offer.semantic_sku AND p.suppression_reason IS NULL
         AND m.status = 'active' AND m.indexable IS TRUE AND p.sync_status = 'live'
         AND p.platform <> 'external_seed' AND p.catalog_track = 'internal_merchant') AS semantic_bound,
         ${vectorOnly ? 'TRUE' : 'FALSE'} AS vector_only,` : ''}
@@ -704,7 +716,9 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
      AND ips.serving_eligible = TRUE
     LEFT JOIN catalog_merchants m ON m.merchant_id = p.merchant_id
     CROSS JOIN LATERAL (
-      SELECT s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
+      SELECT o.offer_id, coalesce(s.sku_key, o.sku_key) AS sku_key,
+             upper(trim(coalesce(o.market, ''))) AS offer_market,
+             s.source_variant_id, o.currency, o.list_price, o.merchant_effective_price, o.availability,
              o.inventory_quantity,${offerInnerExtraSql} ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier${semanticOffer}
       FROM catalog_offers o
       LEFT JOIN catalog_skus s
@@ -1480,7 +1494,11 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
     is_first_party: row.is_first_party === true,
     _variant_conflict: skuConflictsWithPinnedUrl,
     _semantic_bound: row.semantic_bound === true && !!rawSkuVariant && rawSkuVariant === anyPinnedUrlVariant,
+    offer_id: typeof row.offer_id === 'string' && row.offer_id.trim() ? row.offer_id.trim() : null,
     sku_key: row.sku_key || null,
+    source_domain: typeof row.source_domain === 'string' && row.source_domain.trim() ? row.source_domain.trim() : null,
+    offer_market: typeof row.offer_market === 'string' && row.offer_market.trim() ? row.offer_market.trim().toUpperCase() : null,
+    price_checked_at: row.price_checked_at || null,
     store_bound: row.store_bound === true,
     _evidence_market: row.evidence_market || null,
     _vector_only: row.vector_only === true,
@@ -1499,7 +1517,7 @@ function availabilityTierOf(row) {
   return 0;
 }
 
-function toServedCard(entry) {
+function toServedCard(entry, { servingMarket = null, servingCurrency = null } = {}) {
   const { row, match, isConnected } = entry;
   const inStock = availabilityTierOf(row) === 1
     ? false
@@ -1511,6 +1529,9 @@ function toServedCard(entry) {
     : (row.source_table === 'external_product_seeds' || String(row.platform || '').toLowerCase() === 'external_seed'
         ? 'external_seed'
         : 'catalog');
+  const matchMethod = entry.localized
+    ? 'localized_sku'
+    : (entry.semantic ? 'semantic' : (entry.translated ? 'translated' : 'literal'));
   const card = {
     product_id: row.product_id,
     ...(row.product_key ? { product_key: row.product_key } : {}),
@@ -1553,6 +1574,10 @@ function toServedCard(entry) {
   if (isConnectedFirstPartyRow(row)) {
     card[CONNECTED_FIRST_PARTY] = true;
   }
+  attachOfferBinding(
+    card,
+    buildOfferBinding(row, { servingMarket, servingCurrency, matchMethod }),
+  );
   return card;
 }
 
@@ -1582,6 +1607,7 @@ function cardViolatesConstraints(card, { priceMin, priceMax, inStockOnly, servin
     if (card.in_stock === false || card.available === false) return 'stock';
     if (typeof card.availability === 'string' && isUnavailableAvailabilityText(card.availability)) return 'stock';
     if (card.inventory_quantity !== null && card.inventory_quantity !== undefined && Number(card.inventory_quantity) <= 0) return 'stock';
+    if (card.in_stock !== true && card.available !== true) return 'stock';
   }
   return null;
 }
@@ -1631,7 +1657,16 @@ function runWithholdOnBatch(batchCards, { mode, nowMs }) {
   for (let j = 0; j < checkIndexes.length; j += 1) {
     const nextCard = checkedRows[j];
     const origCard = checkCards[j];
-    if (nextCard !== origCard && isWithheldCard(nextCard)) counts.withheld_count += 1;
+    if (nextCard !== origCard && isWithheldCard(nextCard)) {
+      counts.withheld_count += 1;
+      const origBinding = getOfferBinding(origCard);
+      if (origBinding) {
+        attachOfferBinding(
+          nextCard,
+          reconcileOfferBindingAfterVerification(origBinding, nextCard, { nowMs, withheld: true }),
+        );
+      }
+    }
     out[checkIndexes[j]] = nextCard;
   }
   return { rows: out, counts };
@@ -1695,11 +1730,21 @@ async function runOverlayBatchWithBudget(overlayFn, inputCards, options, budgetM
         // Never adopt a live price mutation that answered for a different sibling variant ID than the card's bound variant.
         if (origVariant && retVariant && origVariant !== retVariant) {
           next = { ...orig };
+          if (getOfferBinding(orig)) attachOfferBinding(next, getOfferBinding(orig));
         } else {
           if (orig.source_variant_id && !next.source_variant_id) next.source_variant_id = orig.source_variant_id;
           if (next.live_read && next.live_read.variant_in_stock === false && origVariant) {
             next.in_stock = false;
             next.availability = 'out_of_stock';
+          }
+          const origBinding = getOfferBinding(orig);
+          if (origBinding) {
+            attachOfferBinding(
+              next,
+              reconcileOfferBindingAfterVerification(origBinding, next, {
+                nowMs: typeof options.nowMs === 'number' ? options.nowMs : Date.now(),
+              }),
+            );
           }
         }
         if (next[PRICE_READ_AT] === undefined && (Object.prototype.hasOwnProperty.call(orig, PRICE_READ_AT) || orig[PRICE_READ_AT] !== undefined)) {
@@ -1876,9 +1921,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return emptyResult({ reason: 'no_product_head', emptyReason: 'no_match', market: resolvedMarket, marketAssumed, page, startedAt, now });
   }
 
-  // This bridge is catalog-only. A live-price or recovery surface never
-  // receives a translated request, including when the primary result is empty.
-  if (parsed.intent && !livePriceOn && !ticket && !parsed.excludedPhrases.length &&
+  // Candidate generation is decoupled from downstream live verification and
+  // commerce filters. Recovery tickets still never receive a translated request.
+  if (parsed.intent && !ticket && !parsed.excludedPhrases.length &&
       !parsed.excludedIngredientIds.length) {
     const projection = englishProjection(scrubbed.text, parsed.intent.content, deps.translateCatalogIntent);
     if (projection) {
@@ -1917,11 +1962,19 @@ async function searchCatalogByName(input = {}, deps = {}) {
     }
     catalogParsed = { ...parsed, headTerms: [head], headAlternatives: [head] };
   }
-  if (parsed.intent && !original.redactions && !scrubbed.redactions && !localModel?.requiresProductHead &&
-      !livePriceOn && priceFreshnessMode === 'off' && !ticket && !marketAssumed &&
-      !merchantId && priceMin == null && priceMax == null && !inStockOnly &&
-      !parsed.excludedPhrases.length && !parsed.excludedIngredientIds.length) {
-    parsed.semantic = semanticCandidates(parsed.intent.content, deps.semanticCatalogCandidates, resolvedMarket, servingCurrency);
+  // Decouple multilingual candidate generation from commercial filters and
+  // downstream verification modes (priceMin, priceMax, inStockOnly, livePriceOn,
+  // priceFreshnessMode). Every requested constraint is enforced on the exact
+  // resolved offer in SQL, post-normalization, and after live/freshness checks.
+  const canGenerateSupplemental = Boolean(
+    parsed.intent && !original.redactions && !scrubbed.redactions && !localModel?.requiresProductHead &&
+    !ticket && !marketAssumed &&
+    !parsed.excludedPhrases.length && !parsed.excludedIngredientIds.length,
+  );
+  if (canGenerateSupplemental) {
+    if (!merchantId) {
+      parsed.semantic = semanticCandidates(parsed.intent.content, deps.semanticCatalogCandidates, resolvedMarket, servingCurrency);
+    }
     // An in-process catalog dependency, never a tool argument or supplier.
     // Use the redacted product parse only. Local model proof stays in memory.
     if (typeof deps.catalogProductEvidence === 'function' &&
@@ -1934,6 +1987,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
         });
         const hit = Array.isArray(hits) && hits.length === 1 ? hits[0] : null;
         if (hit && approvedStore(hit) && typeof hit.product_key === 'string' && /^[a-z0-9][a-z0-9:_.-]{0,254}$/iu.test(hit.product_key)
+            && (!merchantId || hit.merchant_id === merchantId)
             && hit.market === resolvedMarket && hit.currency === servingCurrency &&
             typeof hit.native_title === 'string' && hit.native_title.length <= 512 &&
             parsed.intent.matches(hit.native_title, hit.brand)) parsed.productEvidence = hit;
@@ -2251,9 +2305,16 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return answer;
   }
 
+  const cardContext = { servingMarket: resolvedMarket, servingCurrency };
+  const projectEntryCard = (entry) => toServedCard(entry, cardContext);
   const offset = (page - 1) * pageSize;
   if (!livePriceOn && priceFreshnessMode === 'off') {
-    const pagedProducts = deduped.slice(offset, offset + pageSize).map(toServedCard);
+    const pagedProducts = deduped.slice(offset, offset + pageSize).map(projectEntryCard);
+    if (pagedProducts.some(card => card.match_method === 'localized_sku') &&
+        !approvedStore(parsed.productEvidence)) {
+      return emptyResult({ reason: 'filtered_out', emptyReason: 'filtered_out', market: resolvedMarket,
+        marketAssumed, page, startedAt, now });
+    }
     return {
       status: 'success',
       success: true,
@@ -2283,7 +2344,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
   // in-memory evaluations. Evaluate across the full deduped candidate list before slicing pages so
   // withheld items dropped on page 1 never shift page 2's offset, repeat items, or change `total`.
   if (!livePriceOn && hasExplicitFilter) {
-    const allCards = deduped.map(toServedCard);
+    const allCards = deduped.map(projectEntryCard);
     const withheldAll = runWithholdOnBatch(allCards, { mode: priceFreshnessMode, nowMs: now() });
     const survivingCards = [];
     let droppedForConstraint = 0;
@@ -2296,6 +2357,11 @@ async function searchCatalogByName(input = {}, deps = {}) {
       survivingCards.push(card);
     }
     const pagedAccepted = survivingCards.slice(offset, offset + pageSize);
+    if (pagedAccepted.some(card => card.match_method === 'localized_sku') &&
+        !approvedStore(parsed.productEvidence)) {
+      return emptyResult({ reason: 'filtered_out', emptyReason: 'filtered_out', market: resolvedMarket,
+        marketAssumed, page, startedAt, now });
+    }
     for (const card of pagedAccepted) {
       if (card && card[CONNECTED_FIRST_PARTY] !== undefined) delete card[CONNECTED_FIRST_PARTY];
     }
@@ -2390,7 +2456,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
     const batchSize = livePriceOn ? Math.min(needed, OVERLAY_BATCH_SIZE) : needed;
     const batchEntries = deduped.slice(cursor, cursor + batchSize);
     cursor += batchEntries.length;
-    let batchCards = batchEntries.map(toServedCard);
+    let batchCards = batchEntries.map(projectEntryCard);
 
     if (livePriceOn && !overlayHalted) {
       if (roundsUsed >= maxChunks) {
@@ -2412,6 +2478,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
             {
               env,
               market: resolvedMarket,
+              nowMs: now(),
               pageDeadlineMs: remainingOverlayMs,
               liveBudgetMs: remainingOverlayMs,
               timeoutMs: Math.min(remainingOverlayMs, 1800),
@@ -2542,5 +2609,8 @@ module.exports = {
   LIVE_PRICE_FLAG,
   LIVE_PRICE_BUDGET_FLAG,
   DEFAULT_LIVE_PRICE_BUDGET_MS,
+  OFFER_BINDING,
+  getOfferBinding,
+  evaluateOfferForAgenPazPreview,
   _resetPriceCheckedAtStateForTest: resetPriceCheckedAtStateForTest,
 };

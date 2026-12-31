@@ -81,12 +81,34 @@ test('compatible near ties, weak scores and malformed rankings abstain',async()=
 });
 
 test('do not embed PII, itinerary, shopping negatives, explicit merchant filters or private guards',async()=>{
-  for(const args of [{...request,merchant_id:'m'}, {...request,price_min:1}, {...request,market:undefined},
+  for(const args of [{...request,merchant_id:'m'}, {...request,market:undefined},
     ...['保温杯 350毫升 passenger: Ada Example','保温杯 350毫升 旅客名: 李明','保温杯 350毫升 user@example.com',
       '保温杯 350毫升 不带吸管','保温杯 350毫升 JFK T4 flight BA-225','保温杯','旅行先のコンセントに合う変換プラグ'].map(query=>({...request,query}))]){
     const result=await read({args,rows:[]});
     assert.equal(result.calls.length,0,args.query);
   }
+});
+
+test('price and stock filters preserve semantic candidate retrieval and enforce constraints on the bound offer',async()=>{
+  const eligible = await read({args:{...request, price_min:5, price_max:11, in_stock_only:true}});
+  assert.equal(eligible.calls.length, 1);
+  assert.equal(eligible.answer.products.length, 1);
+  assert.equal(eligible.answer.products[0].product_key, 'p1');
+
+  const overBudget = await read({args:{...request, price_max:8}});
+  assert.equal(overBudget.calls.length, 1);
+  assert.equal(overBudget.answer.products.length, 0);
+
+  const underMin = await read({args:{...request, price_min:10}});
+  assert.equal(underMin.calls.length, 1);
+  assert.equal(underMin.answer.products.length, 0);
+
+  const outOfStock = await read({
+    args:{...request, in_stock_only:true},
+    rows:[{...example, availability:'out_of_stock', inventory_quantity:0}],
+  });
+  assert.equal(outOfStock.calls.length, 1);
+  assert.equal(outOfStock.answer.products.length, 0);
 });
 
 test('a local model is removed before embedding, then rechecked against the selected offer',async()=>{
