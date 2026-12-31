@@ -361,6 +361,7 @@ suite('the served listing is the product\'s best offer across its listings', () 
       { ...card, key: 'e', contentKey: 'ck_e', url: url + '?variant=2' },
       { ...card, key: 'f', contentKey: 'ck_f', offers: [{ price: 17 }] },
     ]);
+    await db.query("UPDATE catalog_skus SET source_variant_id = '123456'");
     const rows = await feed();
     expect(rows.map(r => r.content_key)).toEqual(['ck_a', 'ck_c', 'ck_d', 'ck_e', 'ck_f']);
     expect(Number(rows[0].total_rows)).toBe(5);
@@ -369,6 +370,16 @@ suite('the served listing is the product\'s best offer across its listings', () 
     const first = await fetchPage();
     const next = await fetchPage(first.cursor_info.next_cursor);
     expect(next.products[0].content_key).toBe('ck_c');
+  });
+
+  test('same page and price keep a single shade, a broader range and unknown variants separate', async () => {
+    const card = { title: 'Lip Color', offers: [{ price: 21 }], url: 'https://store.example/products/lip' };
+    await seed(['a', 'b', 'c', 'd', 'e'].map(key => ({ ...card, key, contentKey: 'ck_' + key })));
+    await db.query("UPDATE catalog_skus SET source_variant_id = '123456' WHERE product_key IN ('a','b','c')");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '789123' WHERE product_key = 'c'");
+    await db.query("INSERT INTO catalog_skus(sku_key, product_key, source_variant_id) VALUES ('extra','b','789123')");
+    await db.query("UPDATE catalog_skus SET source_variant_id = 'unknown' WHERE product_key IN ('d','e')");
+    expect((await feed()).map(r => r.content_key)).toEqual(['ck_a', 'ck_b', 'ck_c', 'ck_d', 'ck_e']);
   });
 
   const OHLOLLY = { key: 'ohlolly', title: 'Oat Gel Cream', offers: [

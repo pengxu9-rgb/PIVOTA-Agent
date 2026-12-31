@@ -609,6 +609,11 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       WITH offer_stats AS (
         SELECT
           s.product_key,
+          -- Same page and price can represent a single shade or a whole range.
+          -- Keep cards separate unless both have complete, comparable Shopify IDs.
+          CASE WHEN bool_and(s.source_variant_id IS NOT NULL AND s.source_variant_id ~ '^[0-9]{6,}$')
+               THEN array_agg(DISTINCT s.source_variant_id ORDER BY s.source_variant_id)
+          END AS native_variant_ids,
           COUNT(DISTINCT o.offer_id)::int AS offer_count
         FROM catalog_skus s
         LEFT JOIN catalog_offers o ON o.sku_key = s.sku_key
@@ -639,6 +644,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ${election.select}
           pgm.product_group_id AS internal_product_group_id,
           COALESCE(pgm.is_primary, false) AS is_primary,
+          offer_stats.native_variant_ids,
           COALESCE(offer_stats.offer_count, 0)::int AS offer_count
         FROM catalog_products cp
         INNER JOIN index_pipeline_state ips
@@ -724,6 +730,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.merchant_name,
           ranked.source_product_id,
           ranked.canonical_url,
+          ranked.native_variant_ids,
           ranked.catalog_track,
           ranked.product_payload,
           listing_offer.price_amount,
@@ -791,6 +798,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.merchant_id,
           best_offer.merchant_name,
           ranked.content_key,
+          best_offer.native_variant_ids,
           best_offer.catalog_track,
           ranked.product_description,
           ranked.elected_canonical_sig_id,
@@ -825,7 +833,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
                      AND nullif(trim(brand), '') IS NOT NULL
                      AND nullif(trim(product_name), '') IS NOT NULL
                      AND price_amount > 0 AND price_currency IS NOT NULL
+                     AND native_variant_ids IS NOT NULL
                    THEN destination_url ELSE source_listing_ref END,
+              native_variant_ids,
               lower(trim(brand)), lower(trim(product_name)), price_amount, price_currency, availability
             ORDER BY (product_entity_id IS NOT DISTINCT FROM elected_canonical_sig_id) DESC,
                      member_count DESC, source_listing_ref ASC
