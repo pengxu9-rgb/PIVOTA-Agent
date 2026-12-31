@@ -618,7 +618,11 @@ completed order after `get_order` confirms completion.
 Keep long numeric IDs and UUIDs as strings. For a one-unit US guest preview,
 `prepare_purchase` can also take a literal `/products/<handle>?sku=<long-id>`
 SHOPLINE link or a Shoplazza `/products/<handle>?variant=<uuid>` link.
-Use a single selector with no other fields or fragment. A separate variant ID
+Use a single selector and no fragment. Only a direct SHOPLINE tenant
+(`<store>.myshopline.com`) may also include one literal `country=US`
+before or after `sku`. The gateway preserves the requested US market and
+requires fresh tenant evidence from the plain URL. Localized paths stay
+unsupported. Never strip a locale or infer the buyer's market. A separate variant ID
 must agree. The signed preview must identify the corresponding SHOPLINE
 tenant or pinned domain, or a matching Shoplazza AJAX selection. If this
 evidence is missing, stop. For a later authorized start use the returned
