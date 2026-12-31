@@ -28,14 +28,25 @@ function productLink(domain, page) {
   // A storefront variant travels separately for dedupe and live reads. Never
   // infer it from the feed SKU or publish it as part of the listing link.
   if (url.searchParams.has('selling_plan')) return null;
-  const variants = /\/products\/[^/]+\/?$/i.test(url.pathname) ? url.searchParams.getAll('variant') : [];
-  if (variants.length > 1 || (variants.length && !/^[1-9]\d{5,19}$/.test(variants[0]))) return null;
+  const isProductRoute = /\/products\/[^/]+\/?$/i.test(url.pathname);
+  const variants = isProductRoute ? url.searchParams.getAll('variant') : [];
+  const skus = isProductRoute ? url.searchParams.getAll('sku') : [];
+  if (variants.length > 1 || skus.length > 1 || (variants.length && skus.length)) return null;
+  const validShopifyVariant = (v) => /^[1-9]\d{5,19}$/.test(v);
+  const validShoplazzaUuid = (v) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+  const validShoplineSku = (v) => /^[1-9]\d{20,31}$/.test(v);
+  if (variants.length && !validShopifyVariant(variants[0]) && !validShoplazzaUuid(variants[0])) return null;
+  // Legacy short numeric SKU hints identify no native variant. Preserve
+  // the stripped informational URL without promoting the hint to proof.
+  const sku = skus[0];
+  if (skus.length && !validShoplineSku(sku) && !/^[1-9]\d{0,19}$/.test(sku)) return null;
+  const sourceVariantId = variants[0] || (validShoplineSku(sku) ? sku : null);
   url.search = listing.toString();
   url.hash = '';
   if (url.href.length > 2048) return null;
   return {
     merchant_domain: host, product_url: url.href,
-    ...(variants.length ? { source_variant_id: variants[0] } : {}),
+    ...(sourceVariantId ? { source_variant_id: sourceVariantId } : {}),
   };
 }
 
