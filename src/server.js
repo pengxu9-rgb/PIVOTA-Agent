@@ -35194,6 +35194,10 @@ async function getCommerceRemoteMcpAdapter() {
         // `offers[]` is already in offerToSignal shape; mapOffersResolveResponse normalizes the envelope.
         // Single-offer products yield best_offer + an empty competition set (no fabricated competition).
         get_offers: makeGetOffers({
+          discoverCatalogSeller: require('./services/liveLane/catalogSellerDiscovery').createCatalogSellerDiscovery({
+            invoke: invokeCommerceKernelRawUpstream, context: getCatalogInvokeContext,
+            doorCall: require('./services/liveLane/partnerDoorScope').partnerDoorCall,
+          }),
           // get_offers `variant_id` waits on pivota-backend #2622 (`source.variant_match`): off by default.
           variantIdEnabled: /^(1|true|yes|on|enabled)$/i.test(String(process.env.GET_OFFERS_VARIANT_ID || '').trim()),
           // The merchant's own live price/stock for the offers this answer returns (UCP lookup_catalog,

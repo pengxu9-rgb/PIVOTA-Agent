@@ -1041,6 +1041,30 @@ function makeGetOffers(deps = {}) {
         }
       }
     }
+    // Only for an unscoped signature. Keep verified results and
+    // seller refusals intact. Do not recurse into get_offers or its cart signer.
+    let discovered = false;
+    const catalogCap = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 10, 10));
+    const available = offers.some(o => o?.merchant_price_verified === true && o.stock_verified === true && o.in_stock === true);
+    if (typeof deps.discoverCatalogSeller === 'function' && variantIdEnabled && hasProductId && !partner
+        && !p.merchant_id && !p.product_group_id && market === 'US' && marketCurrency === 'USD'
+        && p.market_assumed !== true && (!p.variant_id || namedVariant) && !links?.size
+        && fetchArgs.include_live_verification && typeof readOffersLive === 'function'
+        && (!available || offers.length < catalogCap)) {
+      try {
+        const extra = await deps.discoverCatalogSeller({
+          productId, namedVariant, existing: [...servedOrFlagged, ...offers], fetchOffers, readOffersLive,
+          offerIsVariant, checkSellerOffers: ctx?.checkSellerOffers, log,
+        });
+        if (extra) {
+          const kept = offers.filter(o => !extra.replaces.includes(o));
+          offers = available ? [...kept, extra.offer] : [extra.offer, ...kept].slice(0, catalogCap);
+          discovered = true;
+        }
+      } catch {
+        log('get_offers_catalog_discovery', { error: true });
+      }
+    }
     const offerCount = offers.length + (links?.size || 0);
     const { best_offer, signals, best_price } = offersToSignals(offers, {
       links,
@@ -1109,6 +1133,7 @@ function makeGetOffers(deps = {}) {
         ...(best_price ? { best_price } : {}),
         ...(subjectResolution ? { subject_resolution: subjectResolution } : {}),
         ...(liveLaneMeta ? { live_lane: liveLaneMeta } : {}),
+        ...(discovered ? { catalog_seller_discovery: { added: 1, verified: 1 } } : {}),
       },
     };
     // LIVE_LANE_SERVE=shadow: after the answer is built; it changes nothing in it. Never for a partner input whose
