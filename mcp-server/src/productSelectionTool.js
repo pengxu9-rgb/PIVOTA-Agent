@@ -118,6 +118,7 @@ export async function createProductSelection(args, ctx, client, { storeCheck } =
   if (result?.kind === "rejected") throw refuse("caller_credentials_rejected");
   if (result?.kind === "not_available") return { status: "not_eligible", reason: "not_available", retryable: false };
   if (result?.kind === "refused") {
+    if (result.code === "agent_go_live_required") throw refuse("agent_go_live_required");
     if (result.code === "idempotency_conflict") throw refuse("client_reference_used_for_another_product");
     // The backend's own market refusal (pivota-backend routes/agent_product_selections.py, the one builder): the same
     // code and data as the check above. Data it did not send readably: a definite `not_eligible` by its code, below.
