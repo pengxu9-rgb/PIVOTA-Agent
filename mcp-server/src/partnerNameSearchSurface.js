@@ -344,14 +344,23 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
   const runPrimary = typeof translateCatalogIntent === "function" || typeof semanticCatalogCandidates === "function" || typeof catalogProductEvidence === "function"
     ? params => runSearch(params, { translateCatalogIntent, semanticCatalogCandidates, catalogProductEvidence }) : runSearch;
 
-  // Called only for a withheld native model query. Recheck scope here
+  // Called only for a withheld native model/local shopping query. Recheck scope here
   // because the remote adapter serves other tools and caller classes.
   const localOnly = async (toolArgs) => {
     const currentEnv = envOf();
     if (nameSearchModeFor({ env: currentEnv, invokeContext, isSynthetic, warn }) !== "primary") return null;
     const model = privacy.localCatalogQuery(toolArgs?.query);
-    if (!model) return null;
-    const screened = { ...toolArgs, query: model.query };
+    let screened = null;
+    if (model) {
+      screened = { ...toolArgs, query: model.query };
+    } else if (typeof catalogProductEvidence === "function") {
+      const reviewed = privacy.localReviewedCatalogQuery(toolArgs?.query);
+      if (!reviewed) return null;
+      if (/(?:^|\s)site:\S+|\bhttps?:\/\//i.test(toolArgs.query) || hasBudgetScope(toolArgs.query)) return null;
+      screened = { ...toolArgs, query: "catalog item" };
+    } else {
+      return null;
+    }
     if (privacy.privateRetailArgs(SEARCH_TOOL, screened) || !isUnscopedSearchArgs(screened, currentEnv)) return null;
     try {
       // The direct reader independently rechecks the full query. No

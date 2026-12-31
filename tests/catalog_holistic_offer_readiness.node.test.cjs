@@ -444,3 +444,104 @@ test('liveMerchantSearchPrice requireExactVariant refuses unselected equal-price
   assert.equal(pinnedRes.products[0].price_source, 'merchant_live');
   assert.equal(pinnedRes.metadata.live_merchant_price.verified_count, 1);
 });
+
+test('local reviewed-catalog privacy boundary resolves CJK soft-flagged product words via opaque product_key only and blocks all real PII', async () => {
+  const { prepareShopifyQuery } = require('../src/services/catalogSearchQuery');
+  const softSource = {
+    product_key: 'p-soft-1',
+    merchant_id: 'merchant-A',
+    source_product_id: '551',
+    source_variant_id: '412',
+    sku_key: 's-soft-1',
+    platform: 'shopify',
+    brand: 'Northwind',
+    title: 'Northwind EY-253 portable Bluetooth speaker forest green 20 W',
+  };
+  const softTitles = {
+    'zh-Hans': '北风 EY-253 便携蓝牙音箱 森林绿 20W',
+    'zh-Hant': '北風 EY-253 可攜式藍牙喇叭 森林綠 20W',
+    ja: 'ノース EY-253 正方形スピーカー フォレストグリーン 20W',
+    ko: '노스 EY-253 서랍 정리함 포레스트 그린 20W',
+  };
+  const softRow = {
+    ...softSource,
+    offer_id: 'o-p-soft-1',
+    offer_market: 'US',
+    source_domain: 'panel.example',
+    source_table: 'catalog_products',
+    currency: 'USD',
+    evidence_market: 'US',
+    store_bound: true,
+    semantic_bound: true,
+    vector_only: true,
+    canonical_url: 'https://panel.example/products/speaker?variant=412',
+    catalog_track: 'internal_merchant',
+    is_first_party: true,
+    price: 10,
+    availability: 'in_stock',
+    inventory_quantity: 10,
+  };
+  const softShard = fixture({ market: 'US', currency: 'USD', revision: 'soft1', slug: 'speaker', records: [{ ...softSource, titles: softTitles }] });
+
+  // Soft-flagged CJK queries (森林绿 / 森林綠 / 正方形 / 정리함 / EY-253):
+  // - prepareShopifyQuery stays null (strict external egress preserved)
+  // - local search succeeds via opaque product_key bind ONLY (zero raw query text in SQL)
+  // - price_max and in_stock_only filters still apply
+  for (const query of [
+    '想买北风 EY-253 便携蓝牙音箱 森林绿 20W，帮我找店铺',
+    '想買北風 EY-253 可攜式藍牙喇叭 森林綠 20W，幫我找店家',
+    'ノース EY-253 正方形スピーカー フォレストグリーン 20Wはどこで買えますか？',
+    '노스 EY-253 서랍 정리함 포레스트 그린 20W 어디서 살 수 있나요?',
+  ]) {
+    assert.equal(prepareShopifyQuery(query), null, `external egress stays blocked: ${query}`);
+    const sqlReads = [];
+    const res = await searchCatalogByName(
+      { query, market: 'US', page_size: 10, in_stock_only: true, price_max: 11 },
+      {
+        env: {},
+        now: () => NOW_MS,
+        catalogProductEvidence: (parsed, scope) => softShard(parsed, scope),
+        queryWithBudget: (sql, binds) => {
+          sqlReads.push({ sql, binds });
+          return { rows: [softRow] };
+        },
+      },
+    );
+    assert.equal(res.products.length, 1, `should resolve reviewed SKU: ${query}`);
+    assert.equal(res.products[0].product_key, 'p-soft-1');
+    assert.equal(sqlReads.length, 1, 'should not query external_product_seeds');
+    const serializedBinds = JSON.stringify(sqlReads[0].binds);
+    assert.ok(serializedBinds.includes('p-soft-1'), 'SQL binds must contain opaque product_key');
+    assert.equal(serializedBinds.includes('EY-253'), false, 'model code must never enter SQL binds');
+    assert.equal(serializedBinds.includes('森林'), false, 'raw CJK text must never enter SQL binds');
+    assert.equal(serializedBinds.includes('정리함'), false, 'raw Korean text must never enter SQL binds');
+  }
+
+  // Real PII/travel probes MUST fail closed with 0 SQL calls even with reviewed catalog loaded
+  for (const badQuery of [
+    '王小明 北风 EY-253 便携蓝牙音箱 森林绿 20W',
+    '北风 EY-253 便携蓝牙音箱 森林绿 20W 收件人: 小王',
+    '北风 EY-253 便携蓝牙音箱 森林绿 20W 航班 BA123',
+    '北风 EY-253 便携蓝牙音箱 森林绿 20W user@example.com',
+    '김민수 노스 EY-253 서랍 정리함 초록색 20W',
+    '山田太郎 ノース EY-253 正方形スピーカー 緑 20W',
+    '北风 EY-999 便携蓝牙音箱 森林绿 20W',
+  ]) {
+    let sqlCalls = 0;
+    const res = await searchCatalogByName(
+      { query: badQuery, market: 'US', page_size: 10 },
+      {
+        env: {},
+        now: () => NOW_MS,
+        catalogProductEvidence: (parsed, scope) => softShard(parsed, scope),
+        queryWithBudget: () => {
+          sqlCalls += 1;
+          return { rows: [softRow] };
+        },
+      },
+    );
+    assert.equal(sqlCalls, 0, `must execute 0 SQL calls on PII/unreviewed query: ${badQuery}`);
+    assert.equal(res.products.length, 0);
+    assert.equal(res.metadata.name_search.reason, 'query_sensitive');
+  }
+});
