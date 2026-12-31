@@ -138,3 +138,12 @@ test('modified locale or model text is never silently approved on import',()=>{
   f.translations[0].native_title='北风 AB-250 洗发水 蓝色 350毫升';
   assert.throws(()=>compile(f),/feed mismatch/);
 });
+
+test('private reviewed model text stays outside exact title and prefix SQL', async () => {
+  const {result, reads} = await read({query:'AB-250 水杯 蓝色 350毫升'});
+  assert.equal(result.products[0]?.source_variant_id, '411');
+  assert.equal(reads.length, 1);
+  assert.match(reads[0].sql, /p.product_key = ANY/);
+  assert.doesNotMatch(reads[0].sql, /exact_names|name_norm LIKE/);
+  assert.doesNotMatch(JSON.stringify(reads[0].binds), /250|水杯|蓝色|350/);
+});

@@ -21,11 +21,16 @@ const { boundProductEvidence } = require('./catalogProductEvidence');
 const { verifyVariantEvidence } = require('./catalogVariantEvidence');
 const { semanticCandidates, semanticScore, bestSemantic, exactProjection } = require('./catalogSemanticCandidates');
 const { englishProjection, normalizeDimensions } = require('./catalogLanguageBridge');
+const { compoundIndex, productConcepts } = require('./catalogProductConcepts');
+const { titleConcepts, titleConceptAlternatives, titleConceptHits } = require('./catalogTitleConcepts');
+const { possibleOptionSuffix, isColorRole } = require('./catalogDiscovery');
+const { supportsRemainingOption } = require('./catalogInventoryEvidence');
+const { coverage, listingAgrees, listingConflict } = require('./catalogOptionEvidence');
 const { structuredIntent, missingCompatibility } = require('./catalogQueryIntent');
 const { catalogListingVariant } = require('./catalogListingVariant');
 const { queryWithBudget: defaultQueryWithBudget, isDbUnavailableError } = require('../db');
 const { scrubQuery, hasProductWords, hasSensitiveCatalogText, localCatalogQuery, localReviewedCatalogQuery } = require('./catalogSearchQuery');
-const { IDENTITY_ACCENTED, IDENTITY_FOLDED } = require('./canonicalSearchQualitySql');
+const { IDENTITY_ACCENTED, IDENTITY_FOLDED, identitySql } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
@@ -132,6 +137,19 @@ const COMPOUND_HEADS = new Set([
   'desk lamp', 'smart watch', 'canvas tote', 'crossbody bag',
 ]);
 
+const COMPOUND_SPELLINGS = compoundIndex(COMPOUND_HEADS);
+
+const SPELLING_FOLD = Object.freeze({
+  moisturiser: 'moisturizer',
+  moisturisers: 'moisturizer',
+  colour: 'color',
+  colours: 'color',
+  odour: 'odor',
+  flavour: 'flavor',
+  travelling: 'traveling',
+  creme: 'cream',
+});
+
 // Concrete product nouns that, when appearing AFTER a matched head word in the main noun phrase
 // (before any prepositional/negation clause), indicate the matched word is only a modifier of a
 // different product type (e.g. "Radiant Serum Concealer", "Catnip Plush Mouse Cat Toy", "Short Sleeve Shirt").
@@ -141,7 +159,7 @@ const TRAILING_PRODUCT_HEAD_NOUNS = Object.freeze([
   'cleanser', 'toner', 'essence', 'ampoule', 'mist', 'spray', 'lotion', 'wash', 'scrub',
   'soap', 'shampoo', 'conditioner', 'balm', 'mask', 'pad', 'patch', 'peel', 'butter',
   'parfum', 'perfume', 'cologne',
-  'shirt', 'jacket', 'coat', 'sweater', 'hoodie', 'legging', 'pant', 'jean', 'dress', 'skirt', 'short',
+  'shirt', 'jacket', 'coat', 'sweater', 'hoodie', 'legging', 'pant', 'jean', 'dress', 'skirt', 'shorts',
   'shoe', 'sneaker', 'boot', 'sandal', 'slipper', 'sock', 'belt', 'hat',
   'toy', 'collar', 'leash', 'harness', 'bowl', 'feeder',
   'flask', 'bottle', 'mug', 'tumbler', 'cup', 'kettle', 'skillet', 'pan', 'pot', 'board', 'knife',
@@ -150,11 +168,16 @@ const TRAILING_PRODUCT_HEAD_NOUNS = Object.freeze([
   'tent', 'backpack', 'tote', 'umbrella', 'notebook', 'roller', 'dumbbell', 'shaver', 'razor',
 ]);
 
+// Prose accepts inflections as before. A standalone option value must be
+// an actual noun form, since stemming a plural-only noun can yield an adjective.
+const TRAILING_PRODUCT_HEAD_STEMS = TRAILING_PRODUCT_HEAD_NOUNS.map(singularize);
+const TRAILING_PRODUCT_HEAD_FORMS = new Set(TRAILING_PRODUCT_HEAD_NOUNS);
+
 // Known retail product head nouns permitted as a SQL LIKE anchor for local-only
 // English shopping-command queries ("Show me purchase options for ..."). Kept
 // separate from TRAILING_PRODUCT_HEAD_NOUNS so modifier-collision rules stay unchanged.
 const LOCAL_SHOPPING_HEAD_NOUNS = new Set([
-  ...TRAILING_PRODUCT_HEAD_NOUNS,
+  ...TRAILING_PRODUCT_HEAD_STEMS,
   'hose', 'runner', 'tube', 'pole', 'fabric', 'jar', 'clip', 'hook', 'vinegar', 'bag', 'box',
   'yarn', 'plate', 'lock', 'lead', 'rope', 'pitcher', 'hamper', 'bead', 'water', 'sponge',
   'strip', 'tape', 'carton', 'suitcase', 'oil', 'colander', 'card', 'hub', 'nozzle', 'cube',
@@ -200,16 +223,13 @@ const HEAD_SYNONYMS = Object.freeze({
   shampoo: ['shampoo'],
 });
 
-const SPELLING_FOLD = Object.freeze({
-  moisturiser: 'moisturizer',
-  moisturisers: 'moisturizer',
-  colour: 'color',
-  colours: 'color',
-  odour: 'odor',
-  flavour: 'flavor',
-  travelling: 'traveling',
-  creme: 'cream',
-});
+// Reuse the existing product vocabulary. No shade, model or brand list.
+const PRODUCT_ANCHORS = new Set([
+  ...TRAILING_PRODUCT_HEAD_STEMS,
+  ...Object.keys(HEAD_SYNONYMS),
+  ...Object.keys(INCOMPATIBLE_SUBCATEGORY_PREFIXES),
+  ...Array.from(COMPOUND_HEADS, phrase => phrase.split(' ').at(-1)),
+]);
 
 const NEGATED_TITLE_BEFORE_RE = /(?:^| )(?:no|non|zero|0|without|anti|free of|free from)(?: added)?$/;
 const NEGATED_TITLE_AFTER_RE = /^ (?:free|less|proof|resistant|control|remover|alternatives?|substitutes?|replacements?)(?: |$)/;
@@ -371,6 +391,20 @@ function parseNameSearchQuery(scrubbedText, forceStructured = false) {
     requestedContainer = true;
   }
 
+  // A trailing option must not replace a known product noun as the SQL
+  // anchor. Keep full structured intent, accessory heads and measurements
+  // intact. Unrecognized suffixes need positive evidence at match time.
+  const suffix = [];
+  if (!intent && !peeledModifiers.length && working.length > 1) {
+    const stems = working.map(singularize);
+    const noun = stems.findLastIndex(t => PRODUCT_ANCHORS.has(t));
+    if (noun >= 0 && possibleOptionSuffix(stems.slice(0, noun + 1), stems.slice(noun + 1)) &&
+        stems.slice(noun + 1).every(t =>
+          !LOCAL_SHOPPING_HEAD_NOUNS.has(t) && !CONFLICTING_NOUNS.includes(t) && !/\d/u.test(t))) {
+      suffix.push(...working.splice(noun + 1).map(singularize));
+    }
+  }
+
   // Determine required head phrase (2-word compound when recognized, else single head noun).
   const workingSingular = working.map(singularize);
   let headCount = 1;
@@ -386,10 +420,11 @@ function parseNameSearchQuery(scrubbedText, forceStructured = false) {
   const modifierTerms = [...new Set([
     ...coreModifierTerms,
     ...peeledModifiers,
+    ...suffix,
     ...tailTokens,
   ].map(singularize))];
   const positiveTokens = [...new Set([...headTerms, ...modifierTerms])];
-  const normalizedPositive = workingSingular.join(' ');
+  const normalizedPositive = [...workingSingular, ...suffix].join(' ');
 
   // Build synonym alternatives for single-word heads (e.g. sunscreen -> sunblock / sun cream).
   const headAlternatives = headTerms.length === 1 && HEAD_SYNONYMS[headTerms[0]]
@@ -398,9 +433,32 @@ function parseNameSearchQuery(scrubbedText, forceStructured = false) {
 
   // Keep non-ingredient excluded phrases for title-level exclusion checks too.
   const allAskedTokens = new Set([...rawTokens.map(singularize), ...headTerms, ...modifierTerms]);
+  // In "product name - option name", the option's last word alone cannot
+  // identify the product. Keep ordinary prose and hyphenated words unchanged.
+  const segments = raw.split(/\s+[-–—]\s+/u);
+  let productTerms = [];
+  if (segments.length === 2) {
+    const name = foldNameText(segments[0]).split(' ').filter(isMeaningful);
+    const option = foldNameText(segments[1]).split(' ').filter(isMeaningful);
+    // Structured intent anchors the head on the product before the dash.
+    // Its full option, model and measurement checks remain mandatory.
+    const anchor = intent ? name : option;
+    if (option.length >= 2 && name.length > option.length
+        && anchor.some(t => headTerms.includes(singularize(t)))) {
+      const optionTerms = new Set(option.map(singularize));
+      const candidates = intent ? [...coreModifierTerms, ...headTerms] : coreModifierTerms;
+      productTerms = candidates.filter(t => !optionTerms.has(t) && !MEASURE_TOKEN_RE.test(t));
+    }
+  }
   return {
     intent,
     normalizedFull: foldNameText(intent ? raw.normalize('NFKC') : raw),
+    productTerms,
+    titleConcepts: intent || excludedIngredientIds.length || excludedPhrases.length
+      ? [] : titleConcepts(foldNameText(raw), modifierTerms),
+    suffix,
+    tail: tailTokens.map(singularize),
+    shortNameIsComplete: !tailTokens.length && !peeledModifiers.length,
     normalizedPositive,
     headTerms,
     headPhrase,
@@ -471,7 +529,7 @@ function lastMatchEndInNormalized(normText, phrase) {
   return end;
 }
 
-function hasTrailingConflictingProductNoun(normTitle, headMatched, parsed) {
+function hasTrailingConflictingProductNoun(normTitle, headMatched, parsed, checkTerminal = false) {
   let rightmostEnd = -1;
   if (parsed.headTerms.length === 1) {
     rightmostEnd = lastMatchEndInNormalized(normTitle, headMatched);
@@ -504,7 +562,12 @@ function hasTrailingConflictingProductNoun(normTitle, headMatched, parsed) {
   const afterMain = mainNounTokens.join(' ');
   const allowedFormats = parsed.headTerms.length === 1 ? ALLOWED_TRAILING_FORMATS_BY_HEAD[parsed.headTerms[0]] : null;
 
-  for (const noun of TRAILING_PRODUCT_HEAD_NOUNS) {
+  // Without corroborating terms, a final product noun is stronger evidence
+  // than an incidental word. Do not treat descriptive uses like "water
+  // resistant" as a competing product.
+  const terminal = checkTerminal && mainNounTokens.findLast(t => !MEASURE_TOKEN_RE.test(t));
+  if (checkTerminal && (!terminal || !PRODUCT_ANCHORS.has(singularize(terminal)))) return false;
+  for (const noun of checkTerminal ? [singularize(terminal)] : TRAILING_PRODUCT_HEAD_STEMS) {
     if (parsed.allowsConflictingNoun(noun)) continue;
     if (allowedFormats && allowedFormats.has(noun)) continue;
     if (parsed.headAlternatives.some((alt) => alt === noun || alt.split(' ').includes(noun))) continue;
@@ -546,6 +609,25 @@ function isConnectedStoreRow(row) {
   return Boolean(row.merchant_id);
 }
 
+// A seller may append individual option values after an exact branded name.
+// Check every value independently. A plural-only garment noun is a conflict
+// in its literal form, but its stem alone can be a length adjective.
+function hasProductTypeConflict(row, title, normTitle, normBrand, head, parsed) {
+  const ordinary = () => hasTrailingConflictingProductNoun(normTitle, head, parsed);
+  if (!row.source_variant_id || !parsed.productTerms?.length || !normBrand || !title.includes('|')) return ordinary();
+  const parts = title.split('|');
+  if (parts.length !== 2 || foldNameText(parts[0]) !== parsed.normalizedFull
+      || !` ${parsed.normalizedFull} `.includes(` ${normBrand} `)) return ordinary();
+  const fields = parts[1].split(',').map(field => foldNameText(field));
+  if (fields.length < 3 || fields.some(field => !field || field.includes(' '))) return ordinary();
+  if (hasTrailingConflictingProductNoun(parsed.normalizedFull, head, parsed)) return true;
+  return fields.some(field => {
+    const stem = singularize(field);
+    return (TRAILING_PRODUCT_HEAD_FORMS.has(field) || TRAILING_PRODUCT_HEAD_FORMS.has(stem))
+      && !parsed.allowsConflictingNoun(stem);
+  });
+}
+
 function computeNameMatch(row, parsed) {
   const titleText = String(row.title || '').trim();
   const isCatalog = row.source_table === 'catalog_products';
@@ -558,7 +640,14 @@ function computeNameMatch(row, parsed) {
   const headMatched = matchesProductHead(normTitle, parsed);
   if (!headMatched) return null;
   if (hasConflictingHeadNoun(normTitle, parsed)) return null;
-  if (hasTrailingConflictingProductNoun(normTitle, headMatched, parsed)) return null;
+  const normBrand = foldNameText(row.brand || '');
+  if (parsed.productTerms?.length) {
+    const name = foldNameText(matchSource.split('|', 1)[0]);
+    const identifiesProduct = parsed.productTerms.some(term =>
+      hasPhraseInNormalized(name, term) && !hasPhraseInNormalized(normBrand, term));
+    if (!identifiesProduct) return null;
+  }
+  if (hasProductTypeConflict(row, titleText, normTitle, normBrand, headMatched, parsed)) return null;
   if (hasIncompatibleSubcategoryPrefix(normTitle, headMatched, parsed)) return null;
 
   // Reject any row whose title positively names a negated phrase ("white cast", "fragrance", "sulfate").
@@ -566,16 +655,42 @@ function computeNameMatch(row, parsed) {
     if (hasPositiveExcludedPhrase(normTitle, phrase)) return null;
   }
 
-  const normBrand = foldNameText(row.brand || '');
   const normWithBrand = normBrand ? `${normBrand} ${normTitle}` : normTitle;
-  const exact = normTitle === parsed.normalizedPositive
-    || normTitle === parsed.normalizedFull
-    || normWithBrand === parsed.normalizedPositive
-    || normWithBrand === parsed.normalizedFull;
+  const concepts = titleConceptHits(parsed.titleConcepts, titleText, normTitle);
+  if (concepts === null) return null;
+  // Neither a brand nor an option label can fill an ingredient missing
+  // from the title, even when brand + title spells the entire request.
+  const supported = !concepts || ![...concepts.values()].includes(false);
+  // A bare name is not exact when the buyer asks for further attributes.
+  const exact = supported && (normTitle === parsed.normalizedFull || normWithBrand === parsed.normalizedFull
+    || (parsed.shortNameIsComplete &&
+      (normTitle === parsed.normalizedPositive || normWithBrand === parsed.normalizedPositive)));
+  let optionHit = false;
+  if (!parsed.intent && parsed.modifierTerms.length) {
+    // The product word can be incidental to a different item, for example
+    // an ingredient after "with" or the color after a variant separator.
+    const main = foldNameText(titleText.split(/\s+(?:[-–—|]|with|for|from)\s+/iu, 1)[0]);
+    if (!exact && main && !matchesProductHead(main, parsed) &&
+        main.split(' ').some(t => PRODUCT_ANCHORS.has(singularize(t)))) return null;
+    for (const term of parsed.modifierTerms) {
+      if (hasPhraseInNormalized(normTitle, term) && !hasPositiveExcludedPhrase(normTitle, term) &&
+          hasPositiveExcludedPhrase(parsed.normalizedFull, term)) return null;
+    }
+    const options = selectedOptionEvidence(row, parsed, normTitle);
+    if (options.conflict) return null;
+    optionHit = supported && options.match;
+    if (parsed.suffix?.length && !optionHit) {
+      const label = parsed.suffix.length === 1 && isColorRole(parsed.suffix[0]);
+      const required = label && parsed.tail.length ? parsed.tail : parsed.suffix;
+      if (!required.every(t => hasPhraseInNormalized(normTitle, t))) return null;
+    }
+  }
 
+  const modifierPresent = mod => concepts?.get(mod) ??
+    (hasPhraseInNormalized(normTitle, mod) || (normBrand && hasPhraseInNormalized(normBrand, mod)));
   let modifierHits = 0;
   for (const mod of parsed.modifierTerms) {
-    if (hasPhraseInNormalized(normTitle, mod) || (normBrand && hasPhraseInNormalized(normBrand, mod))) {
+    if (modifierPresent(mod)) {
       modifierHits += 1;
     } else if (parsed.requestedContainer && CONTAINER_WORDS.has(mod) && [...CONTAINER_WORDS].some((c) => hasPhraseInNormalized(normTitle, c))) {
       modifierHits += 1;
@@ -583,11 +698,22 @@ function computeNameMatch(row, parsed) {
   }
   let coreModifierHits = 0;
   for (const mod of (parsed.coreModifierTerms || [])) {
-    if (hasPhraseInNormalized(normTitle, mod) || (normBrand && hasPhraseInNormalized(normBrand, mod))) {
+    if (modifierPresent(mod)) {
       coreModifierHits += 1;
     }
   }
-  const hasFullPhrase = parsed.positiveTokens.length > 1 && hasPhraseInNormalized(normWithBrand, parsed.normalizedPositive);
+  if (optionHit) {
+    modifierHits = parsed.modifierTerms.length;
+    coreModifierHits = parsed.coreModifierTerms.length;
+  }
+  // A weak single-word fallback can be a slogan or ingredient before a
+  // different product. Use the same product vocabulary as the parser here,
+  // while preserving genuine compounds, full matches and accepted formats.
+  if (!parsed.intent && parsed.headTerms.length === 1 && !exact &&
+      modifierHits < parsed.modifierTerms.length &&
+      hasTrailingConflictingProductNoun(normTitle, headMatched, parsed, true)) return null;
+  const hasFullPhrase = supported && parsed.shortNameIsComplete && parsed.positiveTokens.length > 1 &&
+    hasPhraseInNormalized(normWithBrand, parsed.normalizedPositive);
   const modifierScore = modifierHits * 10 + (hasFullPhrase ? 5 : 0);
   const tier = exact ? 3 : (modifierHits === parsed.modifierTerms.length && parsed.modifierTerms.length > 0 ? 2 : 1);
   return {
@@ -599,7 +725,143 @@ function computeNameMatch(row, parsed) {
     core_modifier_hits: coreModifierHits,
     core_modifier_total: (parsed.coreModifierTerms || []).length,
     modifier_score: modifierScore,
+    // Distinguish an intact noun phrase from scattered matches on all
+    // the same words. This is a tie breaker only, never admission evidence.
+    intact_phrase: tier === 2 && !parsed.intent && !parsed.suffix.length &&
+      parsed.coreModifierTerms.length >= 2 &&
+      hasPhraseInNormalized(normTitle, parsed.coreModifierTerms.at(-1) + ' ' + parsed.headPhrase),
   };
+}
+
+// Require the whole equivalent title, never a hit on name_norm, brand
+// or product type. Re-run the literal verifier. A translated label may
+// not fill in a missing SKU choice or reverse a conflicting one.
+function productConceptMatch(row, parsed, concepts) {
+  const title = foldNameText(row.title);
+  if (!concepts.titles.has(title) || row._variant_conflict) return null;
+  const seed = row.seed_data || row.product_payload?.seed_data;
+  const sources = [row.product_payload, seed, seed?.snapshot].filter(isPlainObject);
+  const optionData = sources.some(s => s.variants != null || s.variant_count != null ||
+    s.variants_incomplete || s.listed_options != null || s.selected_options != null ||
+    s.options != null || s.selected_variant_id != null || s.selectedVariantId != null ||
+    s.attached_variant_id != null || s.variant_id != null);
+  const options = selectedOptionEvidence(row, parsed, title);
+  if (options.conflict || (optionData && !options.match)) return null;
+  const spelling = parseNameSearchQuery(title);
+  const proof = spelling && computeNameMatch(row, spelling);
+  if (!proof?.exact) return null;
+  const n = parsed.modifierTerms.length;
+  return { ...proof, exact: false, tier: 2, modifier_total: n, modifier_hits: n,
+    core_modifier_total: n, core_modifier_hits: n, modifier_score: n * 10 };
+}
+
+// Retrieve ordinary intent by product and attribute lexemes together. This
+// adds candidates only. The title matcher still has to prove the identity,
+// options and exclusions. Never search brand, type, description or payload
+// for an attribute. Use full phrases for reviewed concept alternatives.
+function literalEvidenceSql(parsed, bind) {
+  if (parsed.intent || parsed.excludedPhrases.length || parsed.excludedIngredientIds.length ||
+      !parsed.modifierTerms.length || parsed.positiveTokens.length > 7 ||
+      !parsed.positiveTokens.every(t => /^[a-z]+$/.test(t))) return '';
+  const groups = titleConceptAlternatives(parsed);
+  const replaced = new Set(groups.flatMap(group => group[0].split(' ')));
+  const attributes = parsed.modifierTerms.filter(t => !replaced.has(t));
+  const phrasePredicates = groups.map(group => {
+    const patterns = group.map(phrase => '% ' + escapeLike(phrase) + ' %');
+    return `(' ' || ${identitySql('e.title')} || ' ') LIKE ANY(${bind(patterns)}::text[])`;
+  });
+  const literal = [...parsed.headTerms, ...attributes].join(' ');
+  return [
+    `to_tsvector('pg_catalog.english', e.title) @@ plainto_tsquery('pg_catalog.english', ${bind(literal)}::text)`,
+    ...phrasePredicates,
+  ].join(' AND ');
+}
+
+// A spelling variant cannot take an exact slot. Reuse only the bounded
+// title-evidence reservation, with the same eligibility and offer checks.
+function titleEvidenceSql(parsed, bind) {
+  const ordinary = literalEvidenceSql(parsed, bind);
+  if (!parsed.productConcepts) return ordinary;
+  const alternatives = bind([...parsed.productConcepts.titles]);
+  const spelling = `(${identitySql('e.title')} = ANY(${alternatives}::text[]))`;
+  return ordinary ? `((${ordinary}) OR ${spelling})` : spelling;
+}
+
+function prioritizeExactCatalogNames(eligible, parsed, limitBind, bind) {
+  const normalized = parsed.exactCatalogName;
+  const words = normalized ? normalized.split(' ') : [];
+  if (!words.length || words.length > MAX_QUERY_WORDS) return eligible + ` LIMIT ${limitBind}`;
+  // name_norm also contains the product type, and brand words can lead
+  // the request. Use indexed suffix prefixes, then check title equality.
+  const prefixesBind = bind(words.map((_, i) => escapeLike(words.slice(i).join(' ')) + '%'));
+  const exactBind = bind(normalized);
+  const exact = `(${identitySql('e.title')} = ${exactBind}
+          OR ${identitySql("concat_ws(' ', e.brand, e.title)")} = ${exactBind})`;
+  // Keep this guard mandatory for both kinds of reservation. PostgreSQL
+  // can reorder AND terms, fetching large out-of-line payloads before the
+  // title check. Only inspect payloads after a lexical match in title_hits.
+  const unpinnedPayload = `NOT EXISTS (
+          SELECT 1 FROM (VALUES (e.product_payload), (e.product_payload->'seed_data'),
+            (e.product_payload#>'{seed_data,snapshot}')) AS payload(data)
+          WHERE data ?| ARRAY['selected_variant_id', 'selectedVariantId', 'variant_id', 'attached_variant_id', 'selling_plan']
+             OR data #> '{variants,1}' IS NOT NULL
+             OR data->>'variants_incomplete' = 'true'
+             OR data->>'variant_count' NOT IN ('0', '1')
+             OR concat_ws(' ', data->>'canonical_url', data->>'destination_url', data->>'product_url') ~ '[?#]'
+        )`;
+  const evidence = titleEvidenceSql(parsed, bind);
+  // Skip the extra pass entirely for exact requests and unsaturated pools.
+  // No global sort over lateral offer lookups. Keep at least three quarters
+  // of the ordinary window and use the very same reservation safety checks.
+  const reserve = evidence ? `, title_hits AS MATERIALIZED (
+      SELECT e.* FROM reservable e
+      WHERE (SELECT count(*) FROM ordinary) = ${limitBind}
+        AND NOT EXISTS (SELECT 1 FROM exact_names)
+        -- Protect even an ordinary exact match (e.g. a pinned URL that
+        -- needs post-read verification) from eviction by weaker matches.
+        AND NOT EXISTS (SELECT 1 FROM ordinary e WHERE ${exact})
+        AND CASE WHEN ${evidence} THEN ${unpinnedPayload} ELSE FALSE END
+      LIMIT (${limitBind} / 4)
+    ), reserved AS MATERIALIZED (
+      SELECT * FROM exact_names UNION ALL SELECT * FROM title_hits
+    )` : '';
+  const priority = evidence ? 'reserved' : 'exact_names';
+  return `
+    WITH eligible AS NOT MATERIALIZED (
+      ${eligible}
+    ), reservable AS NOT MATERIALIZED (
+      SELECT e.*
+      FROM eligible e
+      WHERE nullif(trim(e.title), '') IS NOT NULL
+        -- Only reserve slots for positive stock and unambiguous offers.
+        -- This product-level read cannot prove a pinned SKU or plan.
+        AND (e.inventory_quantity IS NULL OR e.inventory_quantity > 0)
+        AND (lower(trim(e.availability)) IN ('in_stock', 'in stock', 'in-stock', 'instock', 'available', 'true')
+          OR (e.inventory_quantity > 0 AND lower(trim(coalesce(e.availability, ''))) IN ('', 'unknown')))
+        AND coalesce(e.canonical_url, '') !~ '[?#]'
+        AND coalesce(e.pivota_canonical_url, '') !~ '[?#]'
+    ), exact_names AS MATERIALIZED (
+      SELECT e.*
+      FROM reservable e
+      WHERE e.name_norm LIKE ANY(${prefixesBind}::text[])
+        AND ${exact}
+        AND ${unpinnedPayload}
+      ORDER BY e.product_key
+      LIMIT ${limitBind}
+    ), ordinary AS MATERIALIZED (
+      -- Keep the original bounded head pool. Sorting the complete eligible
+      -- relation forces an offer lookup for every product sharing the head.
+      SELECT * FROM eligible LIMIT ${limitBind}
+    )${reserve}
+    SELECT * FROM ${priority}
+    UNION ALL
+    (SELECT o.*
+     FROM ordinary o
+     WHERE NOT EXISTS (SELECT 1 FROM ${priority} x WHERE x.product_key = o.product_key)
+     ORDER BY o.product_key
+     LIMIT (${limitBind} - (SELECT count(*) FROM ${priority})))
+    LIMIT ${limitBind}
+  `;
 }
 
 function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, priceMin, priceMax, inStockOnly, candidateLimit, includePriceReadAt = false, includePriceCheckedAt = false }) {
@@ -782,7 +1044,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     const keyBind = bind([parsed.productEvidence.product_key]);
     return { sql: `${select(`p.product_key = ANY(${keyBind}::text[])`, true)} LIMIT ${limitBind}`, params };
   }
-  const lexical = select(headSql, false) + ` LIMIT ${limitBind}`;
+  const lexical = prioritizeExactCatalogNames(select(headSql, false), parsed, limitBind, bind);
   if (!supplemental) return { sql: lexical, params };
   // Only opaque catalog keys reach SQL. Reserve the first free position
   // for a seller-linked candidate without evicting any literal result.
@@ -825,6 +1087,10 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
   const currencyBind = bind(currency);
   const limitBind = bind(candidateLimit);
 
+  // The native title must carry this NFKC number. Do not assume a
+  // translated projection uses the same spelling or dimensional units.
+  const measure = !useEnglish && parsed.intent?.requiredMeasure;
+  const measureSql = measure ? `AND strpos(normalize(eps.title, NFKC), ${bind(measure)}::text) > 0` : '';
   const rawPrice = "coalesce(nullif(trim(eps.price_amount::text), ''), nullif(trim(eps.seed_data->>'price_amount'), ''), nullif(trim(eps.seed_data#>>'{snapshot,price_amount}'), ''), '')";
   const numericPrice = `(CASE WHEN ${rawPrice} ~ '^[ ]*[0-9]+([.][0-9]+)?[ ]*$' THEN (${rawPrice})::numeric END)`;
   const extraClauses = [`${numericPrice} > 0`];
@@ -854,12 +1120,32 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       ${numericPrice} AS price,
       ${seedCurrencySql('eps')} AS currency,
       'external_product_seeds'::text AS source_table
-    FROM external_product_seeds eps
-    WHERE eps.status = 'active'
-      AND ${headSql}
-      ${languageSql}
-      AND upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])
-      AND ${seedCurrencySql('eps')} = ${currencyBind}
+    FROM (
+      SELECT eps.*
+      FROM external_product_seeds eps
+      WHERE eps.status = 'active'
+        AND ${headSql}
+        ${languageSql}
+        AND upper(trim(coalesce(eps.market, ''))) = ANY(${marketsBind}::text[])
+        ${measureSql}
+        AND (
+          eps.attached_product_key IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM catalog_products cp_link
+            WHERE cp_link.product_key = eps.attached_product_key
+              AND cp_link.suppressed_at IS NULL
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM catalog_products cp_src
+          WHERE cp_src.source_product_id = eps.external_product_id
+            AND cp_src.suppressed_at IS NULL
+        )
+      -- Filter out both kinds of live links before reading JSON. This boundary
+      -- preserves index access on search_text without capping eligible rows.
+      OFFSET 0
+    ) eps
+    WHERE ${seedCurrencySql('eps')} = ${currencyBind}
       AND ${extraClauses.join('\n      AND ')}
       AND coalesce(lower(eps.seed_data#>>'{suppression_flags,exclude_from_recall}'), 'false') <> 'true'
       AND coalesce(lower(eps.seed_data#>>'{derived,recall,suppression_flags,exclude_from_recall}'), 'false') <> 'true'
@@ -871,19 +1157,6 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       AND coalesce(eps.seed_data#>>'{snapshot,source_unavailable_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
       AND lower(coalesce(eps.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,status}', '')) <> 'source_unavailable'
       AND coalesce(eps.seed_data#>>'{snapshot,transaction_readiness_blocker_v1,contract_version}', '') <> 'external_seed.source_unavailable.v1'
-      AND (
-        eps.attached_product_key IS NULL
-        OR NOT EXISTS (
-          SELECT 1 FROM catalog_products cp_link
-          WHERE cp_link.product_key = eps.attached_product_key
-            AND cp_link.suppressed_at IS NULL
-        )
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM catalog_products cp_src
-        WHERE cp_src.source_product_id = eps.external_product_id
-          AND cp_src.suppressed_at IS NULL
-      )
     LIMIT ${limitBind}
   `;
   return { sql, params };
@@ -1173,6 +1446,63 @@ function extractVariantEntryIdentity(v, restateIds = []) {
   }
   if (tokens.size > 1) return { token: null, conflict: true };
   return { token: tokens.size === 1 ? [...tokens][0] : null, conflict: false };
+}
+
+// A complete match on options may improve ordering of an already-matched
+// product. Never use siblings, descriptions, or a parent price as evidence.
+// The caller already enforced name, eligibility and exact offer binding.
+function selectedOptionEvidence(row, parsed, normTitle) {
+  const id = row.source_variant_id;
+  if (!id || row._variant_conflict) return {};
+  const payload = row.product_payload;
+  const seed = row.seed_data || payload?.seed_data;
+  const sources = [payload, seed, seed?.snapshot].filter(isPlainObject);
+  const lists = sources.filter(v => v.variants != null);
+  if (lists.length !== 1 || coverage(lists[0]) !== 'complete') return {};
+  const restate = [row.product_key, row.source_product_id, row.product_id];
+  const siblings = lists[0].variants;
+  const ids = siblings.map(v => extractVariantEntryIdentity(v, restate).token);
+  if (ids.some(token => !token) || new Set(ids).size !== ids.length || !ids.includes(id)) return {};
+  const option = siblings[ids.indexOf(id)];
+  if (option.suppressed_at || option.suppression_reason || option.held ||
+      (option.merchant_id != null && option.merchant_id !== row.merchant_id) ||
+      (option.product_id != null && option.product_id !== row.source_product_id)) return {};
+  for (const source of sources) {
+    if (source.variants_incomplete || source.coherent === false || source.complete === false ||
+        (source.variant_count != null && source.variant_count !== siblings.length)) return {};
+    for (const pin of [source.selected_variant_id, source.selectedVariantId, source.attached_variant_id]) {
+      if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return {};
+    }
+  }
+  const urls = [row, ...sources, option].flatMap(v => [
+    v.url, v.canonical_url, v.destination_url, v.product_url, v.pivota_canonical_url,
+    v.onlineStoreUrl, v.online_store_url, v.checkout_url,
+  ]);
+  if (hasConflictingStorefrontUrls(urls) || urls.some(url => {
+    const pin = parseUrlVariantSelector(url, restate);
+    return pin.conflict || (pin.variantId && pin.variantId !== id);
+  })) return {};
+  const product = { title: parsed.headPhrase };
+  const request = parsed.headPhrase + ' ' + parsed.modifierTerms.join(' ');
+  if (listingConflict(request, product, option)) return { conflict: true };
+  const money = parseVariantEntryPrice(option, null);
+  const stock = parseVariantEntryAvailability(option);
+  if (!money.ok || money.currency !== row.currency || money.price !== row.price ||
+      availabilityTierOf(row) || stock.isUnavailable || !(stock.inventoryQuantity > 0 ||
+        /^(?:in[_ -]?stock|available|true)$/i.test(stock.availability || ''))) return {};
+  if (listingAgrees(request, product, option)) return { match: true };
+  // A second source of option assignments or a different seller cannot
+  // corroborate this SKU, even when the printed option value is identical.
+  for (const source of sources) {
+    if ((source !== lists[0] && source.listed_options != null) ||
+        (source.merchant_id != null && source.merchant_id !== row.merchant_id) ||
+        (source.product_id != null && source.product_id !== row.source_product_id)) return {};
+    for (const pin of [source.variant_id, source.source_variant_id, source.variantId]) {
+      if (pin != null && canonicalCardVariantToken(pin, restate) !== id) return {};
+    }
+  }
+  const missing = parsed.modifierTerms.filter(term => !hasPositiveExcludedPhrase(normTitle, term));
+  return { match: supportsRemainingOption(lists[0], option, parsed, normTitle, missing) };
 }
 
 function resolveVariantScopedPricing({
@@ -2003,11 +2333,24 @@ async function searchCatalogByName(input = {}, deps = {}) {
   let seedRowsScanned = 0;
   let degradedReason = null;
 
-  // A private shopping clause must resolve to a recognized product head
-  // and a measured option. Only that catalog noun and measurement can be
-  // sent to SQL, never the remaining words. Verify the complete request
-  // against each returned title using the original parse.
-  let catalogParsed = parsed;
+  // The priority scan needs a full normalized title. Never bind private,
+  // redacted, reviewed-key-only or recovery text, even as title prefixes.
+  if (!withheld && !ticket && !original.redactions && !scrubbed.redactions) {
+    parsed.exactCatalogName = parsed.normalizedFull;
+  }
+  // Only the public, unredacted path above can construct an alternate.
+  // Split compounds already match joined forms in the LIKE prefilter.
+  const concepts = productConcepts(parsed, COMPOUND_SPELLINGS,
+    PRODUCT_ANCHORS.has(parsed.headPhrase) || LOCAL_SHOPPING_HEAD_NOUNS.has(parsed.headPhrase));
+  const publicRead = concepts ? {
+    ...parsed,
+    productConcepts: concepts,
+    headAlternatives: concepts.alternate && parsed.headTerms.length === 1
+      ? [...new Set([...parsed.headAlternatives, concepts.alternate])] : parsed.headAlternatives,
+  } : parsed;
+  let catalogParsed = publicRead;
+  // Only the recognized product noun and measurement of a private
+  // shopping clause may be sent to SQL. Verify remaining words locally.
   if (localModel?.requiresProductHead) {
     const head = parsed.headTerms.at(-1);
     const normHead = head ? singularize(head) : '';
@@ -2127,7 +2470,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
     const remainingForSeeds = deadlineAt - now();
     if (remainingForSeeds >= MIN_REMAINING_BUDGET_MS) {
       try {
-        const seedQuery = buildExternalSeedsQuery(parsed, {
+        const seedQuery = buildExternalSeedsQuery(publicRead, {
           markets,
           currency: servingCurrency,
           ...candidateFilters,
@@ -2190,6 +2533,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
       }
     }
     let match = row._vector_only || !nativeModel ? null : computeNameMatch(row, parsed);
+    if (concepts && nativeModel && !row._vector_only && !match?.exact) {
+      match = productConceptMatch(row, parsed, concepts) || match;
+    }
     let translated = false;
     if (!match && nativeModel && !row._vector_only && parsed.english &&
         (row.source_table === 'catalog_products' || (seedTranslationOn && row.source_table === 'external_product_seeds')) &&
@@ -2298,6 +2644,7 @@ async function searchCatalogByName(input = {}, deps = {}) {
     if (a.match.modifier_score !== b.match.modifier_score) return b.match.modifier_score - a.match.modifier_score;
     if (a.isConnected !== b.isConnected) return a.isConnected ? 1 : -1;
     if (a.availTier !== b.availTier) return a.availTier - b.availTier;
+    if (Boolean(a.match.intact_phrase) !== Boolean(b.match.intact_phrase)) return a.match.intact_phrase ? -1 : 1;
     const aTable = a.row.source_table === 'catalog_products' ? 0 : 1;
     const bTable = b.row.source_table === 'catalog_products' ? 0 : 1;
     if (aTable !== bTable) return aTable - bTable;
