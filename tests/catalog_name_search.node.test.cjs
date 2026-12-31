@@ -391,6 +391,22 @@ test('rejects modifier-position head collisions, incompatible sub-compounds, and
   assert.equal(computeNameMatch(makeCatalogRow({ title: 'Lip Gloss Compact Mirror' }), lipGloss), null);
 });
 
+test('resolved family collapses repeat cards across sellers but keeps pinned variants and distinct keys', async () => {
+  const row = (key, overrides = {}) => makeCatalogRow({
+    product_key: key, title: 'Daily Serum', content_key: 'ck_family',
+    canonical_url: 'https://' + key + '.example/products/daily-serum', ...overrides,
+  });
+  const res = await searchCatalogByName({ query: 'daily serum', market: 'US' }, {
+    queryWithBudget: mockQueryWithBudget({ catalogRows: [
+      row('a'), row('b'), row('c', { content_key: 'ck_other' }),
+      row('d', { source_variant_id: '555' }), row('e', { source_variant_id: '556' }),
+    ] }),
+  });
+  assert.deepEqual(res.products.map(p => p.product_id), ['a', 'c', 'd', 'e']);
+  assert.equal(res.metadata.name_search.deduped_count, 1);
+  assert.ok(res.products.every(p => !('resolvedFamily' in p)));
+});
+
 test('deduplicates identical product pages across www/collection/query variants and unlinked seeds', async () => {
   assert.equal(
     pageKeyOf('https://www.Brand.com/collections/all/products/daily-serum?variant=123'),
