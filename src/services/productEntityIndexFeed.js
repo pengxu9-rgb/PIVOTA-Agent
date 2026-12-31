@@ -1,9 +1,12 @@
+const { resolveServingCurrency } = require('./buyerMarket');
+const { seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { query: defaultQuery } = require('../db');
 const {
   buildExternalSeedProduct,
   EXTERNAL_SEED_MERCHANT_ID,
 } = require('./externalSeedProducts');
 const { activeCatalogProductSourceWhere } = require('./activeCatalogSourceSql');
+const { currentOfferSql, currentPhysicalLotSql, currentListingSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 
 // ADR-018 connection layer, JS twin of pivota-backend
@@ -366,7 +369,7 @@ function normalizeCategory(product, row, seedData, snapshot) {
   );
 }
 
-function buildProductEntityIndexFeedItem(row, env = process.env) {
+function buildProductEntityIndexFeedItem(row, env = process.env, { selectedOfferOnly = false } = {}) {
   const seedData = safeJsonObject(row?.seed_data);
   const snapshot = safeJsonObject(seedData.snapshot);
   const product = buildExternalSeedProduct(row) || {};
@@ -382,9 +385,9 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
   const productEntityId = nonEmptyString(row.product_entity_id, row.sellable_item_group_id);
   if (!/^sig_[a-z0-9]+$/i.test(productEntityId) || !sourceProductId) return null;
   const title = firstUsableTitle(product.title, product.name, row.product_name, row.title, seedData.title, snapshot.title);
-  // Amount and currency must come from the same source: the joined best-offer
-  // row when present, else the seed-derived product. No cross-source mixing
-  // and no currency default (the INR-served-as-USD class).
+  // For US feeds the SQL offer is authoritative. The seed builder can recover
+  // a rejected quote or stock from nested snapshots and sibling variants.
+  // Keep its identity fields, but never use it to fill missing commerce data.
   const rowPrice = Number(row.price_amount);
   const productPrice = Number(product.price);
   let priceAmount = null;
@@ -392,7 +395,7 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
   if (Number.isFinite(rowPrice) && rowPrice > 0) {
     priceAmount = rowPrice;
     priceCurrency = nonEmptyString(row.price_currency) || null;
-  } else if (Number.isFinite(productPrice) && productPrice > 0) {
+  } else if (!selectedOfferOnly && Number.isFinite(productPrice) && productPrice > 0) {
     priceAmount = productPrice;
     priceCurrency = nonEmptyString(product.currency) || null;
   }
@@ -424,7 +427,7 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
     price_currency: priceCurrency,
     price: priceAmount,
     currency: priceCurrency,
-    availability: nonEmptyString(row.availability, product.availability) || null,
+    availability: nonEmptyString(row.availability, selectedOfferOnly ? null : product.availability) || null,
     // ADR-018. `catalog_track` already encodes layers 1 vs 2 with no new
     // storage, which is why the layer is DERIVED rather than stored: a stored
     // copy would be a third thing to keep in sync with catalog_track and
@@ -549,7 +552,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
 
   // PRICE GATE IN SQL, not only in JS (default OFF — opt in per caller).
   //
-  // The best-offer join is a LEFT JOIN LATERAL, so an offer-less row comes back
+  // Outside the strict US scope a LEFT JOIN LATERAL can return an offer-less row
   // with a NULL price. Filtering those in JS *after* the query means LIMIT
   // counted rows that then vanish: in prod roughly 4,467 of ~5,887 rows are
   // priced, so about a QUARTER of every page would silently disappear — and the
@@ -561,6 +564,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   // JS gate stays as defence-in-depth: they fail independently, and the JS one
   // also covers a lane that is not this SQL.
   const pricedOnly = payload.priced_only === true || payload.pricedOnly === true;
+  const explicitUnpriced = payload.priced_only === false || payload.pricedOnly === false;
   const pricedOnlyWhere = pricedOnly
     ? "AND best_offer.price_amount IS NOT NULL AND best_offer.price_currency IS NOT NULL"
     : '';
@@ -571,11 +575,16 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   // up front so the LATERAL below can reference it regardless of which
   // pagination binds are added later.
   const bestOfferMarketParam = params.push(String(market).toUpperCase());
+  const us = market.trim().toUpperCase() === 'US';
+  const currencyBind = us ? `$${params.push(resolveServingCurrency('US'))}` : null;
+  const usScope = us ? `
+            AND upper(trim(o.market)) = $${bestOfferMarketParam}
+            AND upper(trim(o.currency)) = ${currencyBind}${seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind })}` : '';
   let identityPaginationWhere = '';
   let paginationWhere = '';
   if (useSourceRefCursor) {
     const sourceRefParam = params.push(cursorSourceListingRef);
-    identityPaginationWhere = `AND ('catalog_content_key:' || ranked.content_key) > $${sourceRefParam}`;
+    identityPaginationWhere = `AND source_listing_ref > $${sourceRefParam}`;
   } else if (useSortKeysetCursor) {
     const sortParam = params.push(cursorSortUpdatedAt);
     const productParam = params.push(cursorProductEntityId);
@@ -609,9 +618,16 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       WITH offer_stats AS (
         SELECT
           s.product_key,
+          -- Same page and price can represent a single shade or a whole range.
+          -- Keep cards separate unless both have complete, comparable Shopify IDs
+          -- across ACTIVE (non-suppressed) variants.
+          CASE WHEN bool_and(s.source_variant_id IS NOT NULL AND s.source_variant_id ~ '^[0-9]{6,}$')
+               THEN array_agg(DISTINCT s.source_variant_id ORDER BY s.source_variant_id)
+          END AS native_variant_ids,
           COUNT(DISTINCT o.offer_id)::int AS offer_count
         FROM catalog_skus s
         LEFT JOIN catalog_offers o ON o.sku_key = s.sku_key
+        WHERE s.suppressed_at IS NULL
         GROUP BY s.product_key
       ),
       canonical_rows AS (
@@ -639,6 +655,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ${election.select}
           pgm.product_group_id AS internal_product_group_id,
           COALESCE(pgm.is_primary, false) AS is_primary,
+          offer_stats.native_variant_ids,
           COALESCE(offer_stats.offer_count, 0)::int AS offer_count
         FROM catalog_products cp
         INNER JOIN index_pipeline_state ips
@@ -713,7 +730,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       -- key as the per-listing pick (market, availability tier, price,
       -- offer_id). A listing without a priced offer sorts last, and on a full
       -- tie the representative wins, so a single-member group and an
-      -- offer-less group are exactly what they were. Members are the rows of
+      -- offer-less group retain their old fallback outside US. US listings
+      -- require a qualifying price even in the default feed: otherwise a
+      -- discarded price can be rehydrated from seed_data. Members come from
       -- canonical_rows, i.e. they already passed this feed's own filters.
       listing_offers AS (
         SELECT
@@ -723,9 +742,14 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.merchant_id,
           ranked.merchant_name,
           ranked.source_product_id,
+          ranked.product_name,
+          ranked.brand,
+          ranked.image_url,
           ranked.canonical_url,
+          ranked.native_variant_ids,
           ranked.catalog_track,
           ranked.product_payload,
+          ranked.product_description,
           listing_offer.price_amount,
           listing_offer.price_currency,
           listing_offer.availability,
@@ -733,7 +757,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           listing_offer.availability_tier,
           listing_offer.offer_id
         FROM ranked
-        LEFT JOIN LATERAL (
+        ${us && !explicitUnpriced ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
             COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
             o.currency AS price_currency,
@@ -745,7 +769,12 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           WHERE o.product_key = ranked.product_key
             AND o.suppressed_at IS NULL
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
-            AND o.currency IS NOT NULL
+            AND o.currency IS NOT NULL${usScope}
+            AND ${currentOfferSql('o.offer_payload')}
+            AND ${currentListingSql('ranked.product_name',
+              "coalesce(nullif(trim(ranked.product_description), ''), ranked.product_payload->>'description', ranked.product_payload#>>'{snapshot,description}')")}
+            AND NOT EXISTS (SELECT 1 FROM catalog_skus hidden
+                            WHERE hidden.sku_key = o.sku_key AND hidden.suppressed_at IS NOT NULL)
           ORDER BY
             CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
             ${OFFER_AVAILABILITY_TIER_SQL},
@@ -753,6 +782,20 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             o.offer_id ASC
           LIMIT 1
         ) listing_offer ON TRUE
+        ${us && !explicitUnpriced
+          ? ''
+          : us && explicitUnpriced
+            ? `WHERE ${currentListingSql('ranked.product_name',
+                "coalesce(nullif(trim(ranked.product_description), ''), ranked.product_payload->>'description', ranked.product_payload#>>'{snapshot,description}')")}
+              AND NOT EXISTS (
+                SELECT 1 FROM catalog_offers lot_o
+                WHERE lot_o.product_key = ranked.product_key
+                  AND lot_o.suppressed_at IS NULL
+                  AND NOT ${currentPhysicalLotSql('lot_o.offer_payload')}
+              )`
+            : `WHERE listing_offer.offer_id IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM catalog_offers existing WHERE existing.product_key = ranked.product_key
+              )`}
       ),
       best_listing AS (
         SELECT DISTINCT ON (content_key) *
@@ -766,7 +809,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           offer_id,
           row_rank
       ),
-      mapped AS (
+      mapped_listings AS (
         SELECT
           'catalog_content_key:' || ranked.content_key AS source_listing_ref,
           ranked.pivota_signature_id AS product_entity_id,
@@ -776,14 +819,17 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.canonical_url AS destination_url,
           COALESCE(ranked.pivota_canonical_url, best_offer.canonical_url) AS canonical_url,
           regexp_replace(lower(coalesce(best_offer.canonical_url, ranked.pivota_canonical_url, '')), '^https?://(?:www\\.)?([^/]+).*$','\\1') AS domain,
-          ranked.product_name,
-          ranked.image_url,
+          COALESCE(nullif(trim(best_offer.product_name), ''), ranked.product_name) AS product_name,
+          COALESCE(nullif(trim(best_offer.image_url), ''), ranked.image_url) AS image_url,
           best_offer.price_amount AS price_amount,
           best_offer.price_currency AS price_currency,
           best_offer.availability AS availability,
-          COALESCE(ranked.brand, '') AS brand,
+          COALESCE(nullif(trim(best_offer.brand), ''), ranked.brand, '') AS brand,
           COALESCE(ranked.category, ranked.product_type, '') AS category,
-          COALESCE(best_offer.product_payload, '{}'::jsonb) AS seed_data,
+          CASE
+            WHEN best_offer.price_amount IS NULL THEN COALESCE(best_offer.product_payload, '{}'::jsonb) - 'price' - 'price_amount' - 'price_currency' - 'currency' - 'offers'
+            ELSE COALESCE(best_offer.product_payload, '{}'::jsonb)
+          END AS seed_data,
           ranked.updated_at AS source_updated_at,
           COALESCE(stats.sort_updated_at, ranked.updated_at, '1970-01-01T00:00:00Z'::timestamptz) AS sort_updated_at,
           ranked.updated_at AS identity_updated_at,
@@ -791,8 +837,10 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.merchant_id,
           best_offer.merchant_name,
           ranked.content_key,
+          best_offer.native_variant_ids,
           best_offer.catalog_track,
-          ranked.product_description,
+          -- Copy carries seller-specific stock, delivery and lot deadlines.
+          best_offer.product_description,
           ranked.elected_canonical_sig_id,
           ranked.internal_product_group_id,
           stats.seller_count,
@@ -812,6 +860,32 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         JOIN best_listing best_offer ON best_offer.content_key = ranked.content_key
         WHERE ranked.row_rank = 1
           ${pricedOnlyWhere}
+      ),
+      -- Presentation only. Keep the resolver's elected IDs and seller bundles.
+      -- Two different content keys can still publish the SAME storefront page.
+      -- Never strip variant selectors, infer aliases, or combine differing quotes.
+      -- Rank before either cursor so a losing alias cannot return on page two.
+      page_ranked AS (
+        SELECT mapped_listings.*,
+          ROW_NUMBER() OVER (
+            PARTITION BY
+              CASE WHEN destination_url ~ '^https?://[^/?#]+/products/[^/?#]+/?$'
+                     AND nullif(trim(brand), '') IS NOT NULL
+                     AND nullif(trim(product_name), '') IS NOT NULL
+                     AND price_amount > 0 AND price_currency IS NOT NULL
+                     AND native_variant_ids IS NOT NULL
+                   THEN regexp_replace(regexp_replace(lower(destination_url), '^https?://(?:www\\.)?', 'https://'), '/+$', '')
+                   ELSE source_listing_ref END,
+              native_variant_ids,
+              lower(trim(brand)), lower(trim(product_name)), price_amount, price_currency, availability
+            ORDER BY (product_entity_id IS NOT DISTINCT FROM elected_canonical_sig_id) DESC,
+                     member_count DESC, source_listing_ref ASC
+          ) AS page_rank
+        FROM mapped_listings
+      ),
+      mapped AS (
+        SELECT * FROM page_ranked
+        WHERE page_rank = 1
           ${identityPaginationWhere}
       )
       SELECT *, COUNT(*) OVER() AS total_rows
@@ -851,7 +925,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
 
   const rows = Array.isArray(result?.rows) ? result.rows : [];
   const pageRows = rows.slice(0, limit);
-  const products = pageRows.map(buildProductEntityIndexFeedItem).filter(Boolean);
+  const products = pageRows.map(row => buildProductEntityIndexFeedItem(row, process.env, { selectedOfferOnly: us })).filter(Boolean);
   const total = Math.max(0, Number(rows[0]?.total_rows || 0) || 0);
   const nextOffset = offset + pageRows.length;
   const hasNextPage = rows.length > limit;

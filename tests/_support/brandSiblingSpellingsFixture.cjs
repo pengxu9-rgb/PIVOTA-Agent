@@ -139,9 +139,12 @@ async function createFixture(db, { fetchCanonicalChainRows, buildSearchQualityCo
   return schema;
 }
 
+const MARKET_FOR_CURRENCY = Object.freeze({ USD: 'US', SGD: 'SG', GBP: 'GB', JPY: 'JP' });
+
 async function insertItems(db, items) {
-  for (const { id, title, brand, category, type, currency = 'USD' } of items) {
+  for (const { id, title, brand, category, type, currency = 'USD', market = null } of items) {
     const sig = sigOf(id);
+    const offerMarket = market || MARKET_FOR_CURRENCY[String(currency || '').toUpperCase()] || 'US';
     await db.query(`INSERT INTO catalog_products(product_key,merchant_id,platform,source_product_id,title,brand,product_type,
      category_path,content_key,pivota_signature_id,pivota_canonical_url,canonical_url,image_url,product_payload,updated_at)
      VALUES ($1,'retailer','shopify',$1,$2,$3,$4,$5,$1,$6,$7,$8,$9,'{}',now())`,
@@ -149,7 +152,7 @@ async function insertItems(db, items) {
       `https://cdn.example/${id}.jpg`]);
     await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [id]);
     await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [id, `variant_${id}`]);
-    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability) VALUES ($1,$1,20,$2,'in_stock')", [id, currency]);
+    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,$2,'in_stock',$3)", [id, currency, offerMarket]);
   }
 }
 

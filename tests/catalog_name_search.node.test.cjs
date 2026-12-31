@@ -391,6 +391,22 @@ test('rejects modifier-position head collisions, incompatible sub-compounds, and
   assert.equal(computeNameMatch(makeCatalogRow({ title: 'Lip Gloss Compact Mirror' }), lipGloss), null);
 });
 
+test('resolved family collapses repeat cards across sellers but keeps pinned variants and distinct keys', async () => {
+  const row = (key, overrides = {}) => makeCatalogRow({
+    product_key: key, title: 'Daily Serum', content_key: 'ck_family',
+    canonical_url: 'https://' + key + '.example/products/daily-serum', ...overrides,
+  });
+  const res = await searchCatalogByName({ query: 'daily serum', market: 'US' }, {
+    queryWithBudget: mockQueryWithBudget({ catalogRows: [
+      row('a'), row('b'), row('c', { content_key: 'ck_other' }),
+      row('d', { source_variant_id: '555' }), row('e', { source_variant_id: '556' }),
+    ] }),
+  });
+  assert.deepEqual(res.products.map(p => p.product_id), ['a', 'c', 'd', 'e']);
+  assert.equal(res.metadata.name_search.deduped_count, 1);
+  assert.ok(res.products.every(p => !('resolvedFamily' in p)));
+});
+
 test('deduplicates identical product pages across www/collection/query variants and unlinked seeds', async () => {
   assert.equal(
     pageKeyOf('https://www.Brand.com/collections/all/products/daily-serum?variant=123'),
@@ -791,4 +807,87 @@ test('partnerNameSearchSurface empty_fallback preserves locked decisions, strict
       assert.equal(out.products.length, 1, `expected fallback product for ${label}`);
     }
   }
+});
+
+test('explicit US buyers require a US partition and USD, with expiry checked in both lanes', async () => {
+  const calls = [];
+  await searchCatalogByName({ query: 'daily serum', market: 'US' }, {
+    env: { SERVED_MARKETS: 'US,SG' }, queryWithBudget: mockQueryWithBudget({ calls }),
+  });
+  for (const call of calls.slice(0, 2)) {
+    assert.ok(call.params.includes('USD'));
+    assert.ok(call.params.some(p => Array.isArray(p) && p.join(',') === 'US'));
+    assert.match(call.sql, /priceValidUntil/);
+    assert.match(call.sql, /regexp_matches/);
+  }
+  assert.match(calls[0].sql, /upper\(trim\(o.market\)\) = ANY/);
+  assert.doesNotMatch(calls[0].sql, /o.market.*IS NULL OR/);
+  assert.match(calls[1].sql, /eps.seed_data/);
+});
+
+test('regression: shared content_key never collapses TIRTIR 100 mL vs 15 mL or CATKIN 1 shade vs 10 shades', async () => {
+  const row = (key, overrides = {}) => makeCatalogRow({
+    product_key: key,
+    pivota_signature_id: `sig_${key}`,
+    ...overrides,
+  });
+  // TIRTIR 100 mL vs 15 mL sharing content_key without source_variant_id stay separate.
+  const tirtir = await searchCatalogByName({ query: 'tirtir collagen lifting eye cream', market: 'US' }, {
+    queryWithBudget: mockQueryWithBudget({
+      catalogRows: [
+        row('tirtir_100', {
+          title: 'TIRTIR Collagen Lifting Eye Cream 100ml',
+          brand: 'TIRTIR',
+          content_key: 'ck_tirtir_eye',
+          canonical_url: 'https://tirtir.global/products/collagen-lifting-eye-cream',
+          pivota_signature_id: 'sig_94a72ce6f9981007a38ff78a15999197',
+        }),
+        row('tirtir_15', {
+          title: 'TIRTIR Collagen Lifting Eye Cream (15ml)',
+          brand: 'TIRTIR',
+          content_key: 'ck_tirtir_eye',
+          canonical_url: 'https://eyurs.com/products/tirtir-collagen-lifting-eye-cream-15ml',
+          pivota_signature_id: 'sig_c47fc1df1cc1dbb8ea37443749c32df8',
+        }),
+      ],
+    }),
+  });
+  assert.deepEqual(
+    tirtir.products.map((p) => p.pivota_signature_id).sort(),
+    ['sig_94a72ce6f9981007a38ff78a15999197', 'sig_c47fc1df1cc1dbb8ea37443749c32df8'],
+  );
+
+  // CATKIN 1 shade vs 10 shades with distinct variant payloads on different content_keys keep both sig IDs.
+  const catkin = await searchCatalogByName({ query: 'catkin tinted glossy lip balm', market: 'US' }, {
+    queryWithBudget: mockQueryWithBudget({
+      catalogRows: [
+        row('catkin_one', {
+          title: 'CATKIN Tinted Glossy Lip Balm',
+          brand: 'Catkin',
+          content_key: 'ck_2856af1f9c1c550f11ebcacc18ec8d0c',
+          canonical_url: 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm?variant=400005',
+          source_variant_id: '400005',
+          pivota_signature_id: 'sig_151b4e66473dd8e806db74c373ad8e0a',
+        }),
+        row('catkin_ten', {
+          title: 'CATKIN Tinted Glossy Lip Balm',
+          brand: 'Catkin',
+          content_key: 'ck_d32fdfbcea3bdb500998cecc0938d6a9',
+          canonical_url: 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm',
+          product_payload: {
+            variants: [
+              { id: '400001', price: 15, currency: 'USD', availability: 'in_stock' },
+              { id: '400002', price: 15, currency: 'USD', availability: 'in_stock' },
+              { id: '400005', price: 15, currency: 'USD', availability: 'in_stock' },
+            ],
+          },
+          pivota_signature_id: 'sig_58f5fa61a1daf3544b1352ad',
+        }),
+      ],
+    }),
+  });
+  assert.deepEqual(
+    catkin.products.map((p) => p.pivota_signature_id).sort(),
+    ['sig_151b4e66473dd8e806db74c373ad8e0a', 'sig_58f5fa61a1daf3544b1352ad'],
+  );
 });

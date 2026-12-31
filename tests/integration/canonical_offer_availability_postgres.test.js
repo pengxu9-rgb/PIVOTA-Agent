@@ -98,8 +98,8 @@ suite('representative offer availability on real PostgreSQL', () => {
     }
   };
 
-  const search = (includeSkuOffers, offerScope = null) => fetchCanonicalChainRows({
-    query: 'Fixture Lipstick', merchantId: 'merchant_fixture', marketId: 'US',
+  const search = (includeSkuOffers, offerScope = null, marketId = 'US') => fetchCanonicalChainRows({
+    query: 'Fixture Lipstick', merchantId: 'merchant_fixture', marketId,
     includeSkuOffers, offerScope, deps: { query: (sql, params) => db.query(sql, params) },
   });
 
@@ -113,6 +113,92 @@ suite('representative offer availability on real PostgreSQL', () => {
     });
     return rows;
   };
+
+  test('US scope rejects foreign, blank, mismatched and expired offers before picking the cheapest', async () => {
+    await setOffers([
+      { id: 'sgd', price: 1, currency: 'SGD' }, { id: 'foreign', market: 'CA', price: 2 },
+      { id: 'blank', market: null, price: 3 }, { id: 'expired', price: 4 }, { id: 'valid', price: 9 },
+    ]);
+    await db.query(`UPDATE catalog_offers SET offer_payload = '{"expires_at":"2000-02-29T10:00:00-08:00"}'
+                    WHERE offer_id = 'expired'`);
+    const scope = { markets: ['US', 'CA'], currency: 'USD' };
+    for (const sku of [true, false]) {
+      const rows = await search(sku, scope);
+      expect(Number(rows[0].merchant_effective_price)).toBe(9);
+    }
+    expect(Number((await feed())[0].price_amount)).toBe(9);
+    await db.query("DELETE FROM catalog_offers WHERE offer_id = 'valid'");
+    expect(await feed()).toHaveLength(0);
+    expect(await search(true, scope)).toHaveLength(0);
+    expect(await search(true, { ...scope, buyerMarket: 'US' }, null)).toHaveLength(0);
+    const result = await getProductEntityIndexFeed({ market: 'US' }, { query: (sql, args) => db.query(sql, args) });
+    expect(result.products).toHaveLength(0);
+  });
+
+  test('expired US quotes never reappear through nested snapshot or variant prices', async () => {
+    await setOffers([{ id: 'stale', price: 20, availability: 'in_stock' }]);
+    await db.query(`UPDATE catalog_offers SET offer_payload = '{"price_valid_until":"2000-01-01"}'`);
+    try {
+      for (const payload of [
+        { snapshot: { price_amount: 27, price_currency: 'SGD', availability: 'in_stock' } },
+        { variants: [{ id: '1234567', title: 'Single', price: 9, currency: 'USD', in_stock: true }] },
+      ]) {
+        await db.query('UPDATE catalog_products SET product_payload = $1::jsonb', [JSON.stringify(payload)]);
+        const result = await getProductEntityIndexFeed({ market: 'US', priced_only: false },
+          { query: (sql, args) => db.query(sql, args) });
+        expect(result.products).toHaveLength(1);
+        expect(result.products[0]).toMatchObject({
+          product_entity_id: 'sig_fixture', price_amount: null, price_currency: null,
+          price: null, currency: null, availability: null,
+        });
+        expect(await feed()).toHaveLength(0);
+      }
+    } finally {
+      await db.query(`UPDATE catalog_products SET product_payload = '{}'::jsonb`);
+    }
+  });
+
+  test('explicit expiry labels include every lot, but unrelated dates do not expire the listing', async () => {
+    await setOffers([{ id: 'lot', price: 10, availability: 'in_stock' }]);
+    try {
+      for (const [copy, count] of [
+        ['Expiry Date: 17 November 2001', 0], ['Exp: Dec-2001', 0], ['Expires 08/30/2001', 0],
+        ['EXP: 2099-11-12. Expiration Date: 17-Apr-2001', 0], ['Expiry: Jan 2099', 1],
+        ['Introduced 2001-01-01, expires 12 months after opening', 1],
+        ['[Expire date untill ] EXP 2025.03.14', 0], ['[Expire date untill ] EXP 2099.03.14', 1],
+        ['EXP 2001.03.14', 0], ['EXP 2099.03.14', 1], ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
+      ]) {
+        await db.query('UPDATE catalog_products SET description = $1', [copy]);
+        expect(await feed()).toHaveLength(count);
+      }
+      await db.query('UPDATE catalog_products SET description = NULL');
+      for (const [deadline, count] of [['2000-01-01', 0], ['2099-01-01', 1], ['2030-02-30', 0], ['unknown', 0]]) {
+        await db.query('UPDATE catalog_offers SET offer_payload = $1::jsonb', [JSON.stringify({ priceValidUntil: deadline })]);
+        expect(await feed()).toHaveLength(count);
+      }
+      // Quote expiry (price_valid_until) hides the product from shopping feeds (priced_only: true / default)
+      // while explicit informational discovery (priced_only: false) retains safe unpriced identity.
+      await db.query(`UPDATE catalog_offers SET offer_payload = '{"price_valid_until":"2000-01-01"}'`);
+      const infoQuoteExpired = await getProductEntityIndexFeed(
+        { market: 'US', priced_only: false },
+        { query: (sql, args) => db.query(sql, args) },
+      );
+      expect(infoQuoteExpired.products).toHaveLength(1);
+      expect(infoQuoteExpired.products[0].price_amount).toBeNull();
+      expect(infoQuoteExpired.products[0].price_currency).toBeNull();
+      // Physical lot expiry (expiry_date or listing copy) stays excluded even on priced_only: false.
+      await db.query(`UPDATE catalog_offers SET offer_payload = '{"expiry_date":"2000-01-01"}'`);
+      const infoLotExpired = await getProductEntityIndexFeed(
+        { market: 'US', priced_only: false },
+        { query: (sql, args) => db.query(sql, args) },
+      );
+      expect(infoLotExpired.products).toHaveLength(0);
+      await db.query("UPDATE catalog_offers SET offer_payload = jsonb_build_object('expiry_date', (now() AT TIME ZONE 'UTC')::date)");
+      expect(await feed()).toHaveLength(1);
+    } finally {
+      await db.query('UPDATE catalog_products SET description = NULL');
+    }
+  });
 
   test.each([
     ['cheap unavailable loses to available', [
@@ -350,6 +436,134 @@ suite('the served listing is the product\'s best offer across its listings', () 
     }
   };
 
+  test('a repeated quoted storefront card cannot reappear beyond a content cursor', async () => {
+    const url = 'https://store.example/products/oat';
+    const card = { title: 'Oat Cream', offers: [{ price: 21 }], url };
+    await seed([
+      { ...card, key: 'a', contentKey: 'ck_a' },
+      { ...card, key: 'b', contentKey: 'ck_b' },
+      { ...card, key: 'c', contentKey: 'ck_c', title: 'Oat Cream 100ml' },
+      { ...card, key: 'd', contentKey: 'ck_d', url: url + '?variant=1' },
+      { ...card, key: 'e', contentKey: 'ck_e', url: url + '?variant=2' },
+      { ...card, key: 'f', contentKey: 'ck_f', offers: [{ price: 17 }] },
+    ]);
+    await db.query("UPDATE catalog_skus SET source_variant_id = '123456'");
+    const rows = await feed();
+    expect(rows.map(r => r.content_key)).toEqual(['ck_a', 'ck_c', 'ck_d', 'ck_e', 'ck_f']);
+    expect(Number(rows[0].total_rows)).toBe(5);
+    const fetchPage = cursor => getProductEntityIndexFeed({ market: 'US', limit: 1, cursor },
+      { query: (sql, args) => db.query(sql, args) });
+    const first = await fetchPage();
+    const next = await fetchPage(first.cursor_info.next_cursor);
+    expect(next.products[0].content_key).toBe('ck_c');
+  });
+
+  test('same page and price keep a single shade, a broader range and unknown variants separate', async () => {
+    const card = { title: 'Lip Color', offers: [{ price: 21 }], url: 'https://store.example/products/lip' };
+    await seed(['a', 'b', 'c', 'd', 'e'].map(key => ({ ...card, key, contentKey: 'ck_' + key })));
+    await db.query("UPDATE catalog_skus SET source_variant_id = '123456' WHERE product_key IN ('a','b','c')");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '789123' WHERE product_key = 'c'");
+    await db.query("INSERT INTO catalog_skus(sku_key, product_key, source_variant_id) VALUES ('extra','b','789123')");
+    await db.query("UPDATE catalog_skus SET source_variant_id = 'unknown' WHERE product_key IN ('d','e')");
+    expect((await feed()).map(r => r.content_key)).toEqual(['ck_a', 'ck_b', 'ck_c', 'ck_d', 'ck_e']);
+  });
+
+  test('regression: CATKIN 1 shade vs 10 shades on same page stay separate with intact sig IDs and stable pagination', async () => {
+    const catkinUrl = 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm';
+    await seed([
+      { key: 'catkin_one', contentKey: 'ck_catkin_one', title: 'CATKIN Tinted Glossy Lip Balm', url: catkinUrl, offers: [{ price: 15.99 }] },
+      { key: 'catkin_ten', contentKey: 'ck_catkin_ten', title: 'CATKIN Tinted Glossy Lip Balm', url: catkinUrl, offers: [{ price: 15.99 }] },
+    ]);
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_151b4e66473dd8e806db74c373ad8e0a', brand = 'Catkin' WHERE product_key = 'catkin_one'");
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_58f5fa61a1daf3544b1352ad', brand = 'Catkin' WHERE product_key = 'catkin_ten'");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '400005' WHERE product_key = 'catkin_one'");
+    await db.query("UPDATE catalog_skus SET source_variant_id = '400001' WHERE product_key = 'catkin_ten'");
+    for (let i = 2; i <= 10; i += 1) {
+      await db.query(
+        'INSERT INTO catalog_skus(sku_key, product_key, source_variant_id) VALUES ($1, $2, $3)',
+        [`sku_catkin_ten_${i}`, 'catkin_ten', `40000${i}`],
+      );
+    }
+    const rows = await feed();
+    expect(rows.map((r) => r.product_entity_id).sort()).toEqual([
+      'sig_151b4e66473dd8e806db74c373ad8e0a',
+      'sig_58f5fa61a1daf3544b1352ad',
+    ]);
+    const page1 = await getProductEntityIndexFeed({ market: 'US', limit: 1 }, { query: (sql, args) => db.query(sql, args) });
+    const page2 = await getProductEntityIndexFeed({ market: 'US', limit: 1, cursor: page1.cursor_info.next_cursor }, { query: (sql, args) => db.query(sql, args) });
+    expect([page1.products[0].product_entity_id, page2.products[0].product_entity_id].sort()).toEqual([
+      'sig_151b4e66473dd8e806db74c373ad8e0a',
+      'sig_58f5fa61a1daf3544b1352ad',
+    ]);
+  });
+
+  test('regression: TIRTIR 100 mL vs 15 mL keep distinct cards and public identities', async () => {
+    await seed([
+      { key: 'tirtir_100', contentKey: 'ck_tirtir_100', title: 'Collagen Lifting Eye Cream 100ml', url: 'https://tirtir.global/products/collagen-lifting-eye-cream', offers: [{ price: 28 }] },
+      { key: 'tirtir_15', contentKey: 'ck_tirtir_15', title: 'TIRTIR Collagen Lifting Eye Cream (15ml)', url: 'https://eyurs.com/products/tirtir-collagen-lifting-eye-cream-15ml', offers: [{ price: 19 }] },
+    ]);
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_94a72ce6f9981007a38ff78a15999197', brand = 'TIRTIR' WHERE product_key = 'tirtir_100'");
+    await db.query("UPDATE catalog_products SET pivota_signature_id = 'sig_c47fc1df1cc1dbb8ea37443749c32df8', brand = 'TIRTIR' WHERE product_key = 'tirtir_15'");
+    const rows = await feed();
+    expect(rows.map((r) => r.product_entity_id).sort()).toEqual([
+      'sig_94a72ce6f9981007a38ff78a15999197',
+      'sig_c47fc1df1cc1dbb8ea37443749c32df8',
+    ]);
+  });
+
+  test('regression: removed/suppressed variant does not pollute native_variant_ids while sibling remains available', async () => {
+    const url = 'https://www.catkin.com/products/catkin-tinted-glossy-lip-balm';
+    await seed([
+      { key: 'active_one', contentKey: 'ck_a', title: 'Lip Balm', url, offers: [{ price: 15 }] },
+      { key: 'had_removed_sibling', contentKey: 'ck_b', title: 'Lip Balm', url: 'http://catkin.com/products/catkin-tinted-glossy-lip-balm/', offers: [{ price: 15 }] },
+    ]);
+    await db.query("UPDATE catalog_skus SET source_variant_id = '500001' WHERE product_key IN ('active_one', 'had_removed_sibling')");
+    // Removed sibling has a non-numeric ID and suppressed_at set; it must NOT poison active native_variant_ids.
+    await db.query("INSERT INTO catalog_skus(sku_key, product_key, source_variant_id, suppressed_at) VALUES ('sku_removed', 'had_removed_sibling', 'removed_legacy', now())");
+    await db.query("INSERT INTO catalog_offers(offer_id, sku_key, product_key, merchant_effective_price, currency, availability, market) VALUES ('offer_removed', 'sku_removed', 'had_removed_sibling', 5, 'USD', 'in_stock', 'US')");
+    const rows = await feed();
+    // Both cards now have identical active variant set ['500001'] and normalized URL -> collapsed cleanly to 1 card, serving the $15 active sibling (never the $5 suppressed variant).
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].price_amount)).toBe(15);
+    expect(rows[0].native_variant_ids).toEqual(['500001']);
+  });
+
+  test('regression: Singapore expiry statement from losing seller never leaks title or description onto winning US seller', async () => {
+    await seed([
+      {
+        key: 'cocomo_sg',
+        contentKey: 'ck_cosrx_propolis',
+        title: '[EXPIRATION IMMINENT] [COSRX] Full Fit Propolis Synergy Toner 150ml',
+        url: 'https://cocomo.sg/products/cosrx-full-fit-propolis-synergy-toner',
+        age: 0, // newest -> row_rank = 1
+        offers: [{ price: 12, availability: 'in_stock', market: 'US' }],
+      },
+      {
+        key: 'cosrx_us',
+        contentKey: 'ck_cosrx_propolis',
+        title: 'COSRX Full Fit Propolis Synergy Toner',
+        url: 'https://www.cosrx.com/products/full-fit-propolis-synergy-toner',
+        age: 5,
+        offers: [{ price: 22, availability: 'in_stock', market: 'US' }],
+      },
+    ]);
+    await db.query(`UPDATE catalog_products SET description =
+      CASE WHEN product_key = 'cocomo_sg'
+        THEN 'Ready stock in Singapore. Listed expiry: 19 June 2020. Please confirm batch with COCOMO.'
+        ELSE 'Official US stock of Full Fit Propolis Synergy Toner 150ml.'
+      END`);
+    const rows = await feed();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].merchant_id).toBe('merch_cosrx_us');
+    expect(rows[0].product_name).toBe('COSRX Full Fit Propolis Synergy Toner');
+    expect(rows[0].product_description).toBe('Official US stock of Full Fit Propolis Synergy Toner 150ml.');
+    expect(rows[0].product_name).not.toContain('EXPIRATION');
+    expect(rows[0].product_description).not.toContain('Singapore');
+    expect(Number(rows[0].price_amount)).toBe(22);
+    // Public identity stays intact on the representative.
+    expect(rows[0].product_entity_id).toBe('sig_cocomo_sg');
+  });
+
   const OHLOLLY = { key: 'ohlolly', title: 'Oat Gel Cream', offers: [
     { price: 21, availability: 'out_of_stock' }, { price: 21, availability: 'out_of_stock' }] };
   // Not recalled: its title does not carry the query. Same content_key.
@@ -372,9 +586,12 @@ suite('the served listing is the product\'s best offer across its listings', () 
 
   test('ACCEPT flagship on the index feed: the entry sells from sokoglam', async () => {
     await seed([{ ...OHLOLLY, age: 0 }, { ...SOKOGLAM, age: 5 }]);
+    await db.query(`UPDATE catalog_products SET description =
+      CASE WHEN product_key = 'ohlolly' THEN 'Ready stock in Singapore' ELSE 'Ships from US' END`);
     const rows = await feed();
     expect(rows).toHaveLength(1);
     const [entry] = rows;
+    expect(entry.product_description).toBe('Ships from US');
     // Identity stays with the representative (newest, ohlolly): the entity id and its Pivota PDP.
     expect(entry.product_entity_id).toBe('sig_ohlolly');
     expect(entry.canonical_url).toBe('https://agent.example/products/sig_ohlolly');
