@@ -161,3 +161,30 @@ test('ProductEntity index feed cursor advances with source listing ref', async (
     ['US', 'USD', 'catalog_content_key:ck_alpha', 2],
   ]);
 });
+
+test('US informational rows cannot recover rejected prices or stock from seed data', async () => {
+  for (const seed_data of [
+    { snapshot: { price_amount: 27, price_currency: 'SGD', availability: 'in_stock' } },
+    { snapshot: { price_amount: 9, price_currency: 'USD', availability: 'in_stock' } },
+    { variants: [{ id: '1234567', title: 'Single', currency: 'USD', price: 9, in_stock: true }] },
+    { availability: 'in_stock', snapshot: { variants: [{ price: 9, currency: 'USD' }] } },
+  ]) {
+    const row = {
+      product_entity_id: 'sig_abc', external_product_id: 'ext_abc', source_product_id: 'ext_abc',
+      product_name: 'Cleanser', merchant_id: 'seller', source: 'canonical_catalog',
+      price_amount: null, price_currency: null, availability: null, seed_data,
+    };
+    const read = async () => (await getProductEntityIndexFeed({ market: 'US', priced_only: false },
+      { query: async () => ({ rows: [row] }) })).products[0];
+    const item = await read();
+    assert.equal(item.product_entity_id, 'sig_abc');
+    for (const key of ['price_amount', 'price_currency', 'price', 'currency', 'availability']) {
+      assert.equal(item[key], null, key);
+    }
+    Object.assign(row, { price_amount: 11, price_currency: 'USD' });
+    const priced = await read();
+    assert.equal(priced.price, 11);
+    assert.equal(priced.currency, 'USD');
+    assert.equal(priced.availability, null);
+  }
+});

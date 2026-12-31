@@ -135,6 +135,29 @@ suite('representative offer availability on real PostgreSQL', () => {
     expect(result.products).toHaveLength(0);
   });
 
+  test('expired US quotes never reappear through nested snapshot or variant prices', async () => {
+    await setOffers([{ id: 'stale', price: 20, availability: 'in_stock' }]);
+    await db.query(`UPDATE catalog_offers SET offer_payload = '{"price_valid_until":"2000-01-01"}'`);
+    try {
+      for (const payload of [
+        { snapshot: { price_amount: 27, price_currency: 'SGD', availability: 'in_stock' } },
+        { variants: [{ id: '1234567', title: 'Single', price: 9, currency: 'USD', in_stock: true }] },
+      ]) {
+        await db.query('UPDATE catalog_products SET product_payload = $1::jsonb', [JSON.stringify(payload)]);
+        const result = await getProductEntityIndexFeed({ market: 'US', priced_only: false },
+          { query: (sql, args) => db.query(sql, args) });
+        expect(result.products).toHaveLength(1);
+        expect(result.products[0]).toMatchObject({
+          product_entity_id: 'sig_fixture', price_amount: null, price_currency: null,
+          price: null, currency: null, availability: null,
+        });
+        expect(await feed()).toHaveLength(0);
+      }
+    } finally {
+      await db.query(`UPDATE catalog_products SET product_payload = '{}'::jsonb`);
+    }
+  });
+
   test('explicit expiry labels include every lot, but unrelated dates do not expire the listing', async () => {
     await setOffers([{ id: 'lot', price: 10, availability: 'in_stock' }]);
     try {
@@ -143,7 +166,7 @@ suite('representative offer availability on real PostgreSQL', () => {
         ['EXP: 2099-11-12. Expiration Date: 17-Apr-2001', 0], ['Expiry: Jan 2099', 1],
         ['Introduced 2001-01-01, expires 12 months after opening', 1],
         ['[Expire date untill ] EXP 2025.03.14', 0], ['[Expire date untill ] EXP 2099.03.14', 1],
-        ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
+        ['EXP 2001.03.14', 0], ['EXP 2099.03.14', 1], ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
       ]) {
         await db.query('UPDATE catalog_products SET description = $1', [copy]);
         expect(await feed()).toHaveLength(count);

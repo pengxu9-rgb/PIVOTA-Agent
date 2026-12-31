@@ -369,7 +369,7 @@ function normalizeCategory(product, row, seedData, snapshot) {
   );
 }
 
-function buildProductEntityIndexFeedItem(row, env = process.env) {
+function buildProductEntityIndexFeedItem(row, env = process.env, { selectedOfferOnly = false } = {}) {
   const seedData = safeJsonObject(row?.seed_data);
   const snapshot = safeJsonObject(seedData.snapshot);
   const product = buildExternalSeedProduct(row) || {};
@@ -385,9 +385,9 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
   const productEntityId = nonEmptyString(row.product_entity_id, row.sellable_item_group_id);
   if (!/^sig_[a-z0-9]+$/i.test(productEntityId) || !sourceProductId) return null;
   const title = firstUsableTitle(product.title, product.name, row.product_name, row.title, seedData.title, snapshot.title);
-  // Amount and currency must come from the same source: the joined best-offer
-  // row when present, else the seed-derived product. No cross-source mixing
-  // and no currency default (the INR-served-as-USD class).
+  // For US feeds the SQL offer is authoritative. The seed builder can recover
+  // a rejected quote or stock from nested snapshots and sibling variants.
+  // Keep its identity fields, but never use it to fill missing commerce data.
   const rowPrice = Number(row.price_amount);
   const productPrice = Number(product.price);
   let priceAmount = null;
@@ -395,7 +395,7 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
   if (Number.isFinite(rowPrice) && rowPrice > 0) {
     priceAmount = rowPrice;
     priceCurrency = nonEmptyString(row.price_currency) || null;
-  } else if (Number.isFinite(productPrice) && productPrice > 0) {
+  } else if (!selectedOfferOnly && Number.isFinite(productPrice) && productPrice > 0) {
     priceAmount = productPrice;
     priceCurrency = nonEmptyString(product.currency) || null;
   }
@@ -427,7 +427,7 @@ function buildProductEntityIndexFeedItem(row, env = process.env) {
     price_currency: priceCurrency,
     price: priceAmount,
     currency: priceCurrency,
-    availability: nonEmptyString(row.availability, product.availability) || null,
+    availability: nonEmptyString(row.availability, selectedOfferOnly ? null : product.availability) || null,
     // ADR-018. `catalog_track` already encodes layers 1 vs 2 with no new
     // storage, which is why the layer is DERIVED rather than stored: a stored
     // copy would be a third thing to keep in sync with catalog_track and
@@ -925,7 +925,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
 
   const rows = Array.isArray(result?.rows) ? result.rows : [];
   const pageRows = rows.slice(0, limit);
-  const products = pageRows.map(buildProductEntityIndexFeedItem).filter(Boolean);
+  const products = pageRows.map(row => buildProductEntityIndexFeedItem(row, process.env, { selectedOfferOnly: us })).filter(Boolean);
   const total = Math.max(0, Number(rows[0]?.total_rows || 0) || 0);
   const nextOffset = offset + pageRows.length;
   const hasNextPage = rows.length > limit;

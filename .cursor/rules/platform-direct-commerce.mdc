@@ -1,0 +1,33 @@
+---
+description: Platform-direct commerce architecture and anti-mismatch rules for PIVOTA-Agent
+alwaysApply: true
+---
+
+# Platform-Direct Commerce Rules (PIVOTA-Agent)
+
+Before modifying search, catalog, UCP feeds, live price/stock verification, or AgenPaz checkout, read `docs/PLATFORM_DIRECT_COMMERCE_CONTRACT.md`.
+
+## Non-Negotiable Architecture Rules
+1. **Platform-direct supply, NOT merchant onboarding:**
+   - Real supply comes from **Shopify Global Catalog API**, **legacy crawled products** (`external_product_seeds` / mirrored `external_seed`), and **UCP platform feeds** (`shopline`, `shoplazza`, `dhgate` via `ucp_feed_polls`/`ucp_feed_records`).
+   - NEVER reject these sources for lacking an onboarded `internal_merchant` approval or ownership grant.
+   - Checkout uses `platform_direct` `OFFER_BINDING` (`src/services/catalogOfferBinding.js`) -> `prepare_purchase` (`item_source: 'cart_link'`, `merchant_domain`, `product_url`, `variant_id`).
+2. **Keep the 4 pipeline stages decoupled:**
+   - Never gate candidate generation (multilingual, lexical, semantic, platform feeds) on commerce filters (`price_min`, `price_max`, `in_stock_only`) or verification flags (`NAME_SEARCH_LIVE_PRICE_ENABLED`, `SEARCH_OLD_PRICE_WITHHOLD`).
+   - Enforce constraints strictly on the resolved exact variant downstream.
+3. **Separate external egress privacy from local catalog parsing:**
+   - Keep `prepareShopifyQuery` / `hasSensitiveCatalogText` strict for external egress, caches, and logs.
+   - Do not play regex whack-a-mole on individual product nouns; use opaque-key / local-only screening.
+
+## Mandatory 5-Line Pre-Flight Check (Before Writing >50 Lines)
+State these 5 facts upfront before implementing:
+1. Target supply track (`shopify_global_catalog`, legacy `external_seed`, or `ucp_feed_{shopline,shoplazza,dhgate}`)
+2. Real production door / entry point in `src/server.js` or `mcp-server/src/`
+3. Which pipeline stage is changing (Retrieval / Binding / Verification / Preview)
+4. Confirmation of zero merchant-onboarding assumptions
+5. Exact verification command (always include `npm run guard:platform-direct`)
+
+## Anti-Drift Workflow Rules
+- Work in a real `PIVOTA-Agent` git worktree off `origin/main` (never detached scratch folders outside the repo).
+- Never build offline approval/ownership frameworks solely to satisfy a synthetic benchmark.
+- Stop micro-patching edge cases after 2 rounds and fix the underlying architectural boundary instead.

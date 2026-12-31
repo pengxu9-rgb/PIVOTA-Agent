@@ -49,9 +49,10 @@ function currentListingSql(title, description) {
   // Supports YYYY-MM-DD, YYYY.MM.DD, YYYY/MM/DD (common on K-beauty/J-beauty listings),
   // DD Mon YYYY / Mon YYYY, and slash dates (MM/DD/YYYY or unambiguous DD/MM/YYYY when first part > 12).
   const copy = `concat_ws(' ', ${title}, ${description})`;
-  const marker = '(^|[^a-z])exp(ir(y|ation)([[:space:]]+date)?|[.]?[[:space:]]+date|[.:]|ires?)';
+  // The cheap prefilter and extractor must agree, including bare EXP before a date.
+  const marker = '(?:^|[^a-z])exp(?:ir(?:y|ation)(?:[[:space:]]+date)?|[.]?[[:space:]]+date|[.:]|ires?|[[:space:]]+)';
   const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)';
-  const pattern = `(?:^|[^a-z])exp(?:ir(?:y|ation)(?: +date)?|[.]? +date|[.:]|ires?) *[:-]? *(?:([0-9]{4})[-./]([0-9]{2})[-./]([0-9]{2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4}))(?![0-9])`;
+  const pattern = `${marker} *[:-]? *(?:([0-9]{4})[-./]([0-9]{2})[-./]([0-9]{2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4}))(?![0-9])`;
   return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0 AND ${copy} ~* '${marker}' THEN NOT EXISTS (
     SELECT 1 FROM regexp_matches(
       regexp_replace(${copy}, '<[^>]*>|&nbsp;|[[:space:]]+', ' ', 'gi'), '${pattern}', 'gi') AS labels(parts)
