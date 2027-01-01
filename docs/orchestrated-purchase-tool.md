@@ -620,7 +620,8 @@ Keep long numeric IDs and UUIDs as strings. For a one-unit US guest preview,
 SHOPLINE link or a Shoplazza `/products/<handle>?variant=<uuid>` link.
 Use a single selector and no fragment. Only a direct SHOPLINE tenant
 (`<store>.myshopline.com`) may also include one literal `country=US`
-before or after `sku`. The gateway preserves the requested US market and
+before or after `sku`, or by itself when the exact long SKU is supplied
+as a separate `variant_id` string. The gateway preserves the requested US market and
 requires fresh tenant evidence from the plain URL. Localized paths stay
 unsupported. Never strip a locale or infer the buyer's market. A separate variant ID
 must agree. The signed preview must identify the corresponding SHOPLINE

@@ -243,12 +243,19 @@ function merchantPreview(args) {
   // independent US/USD proof can support this preview.
   const selector = /^(sku|variant)=([a-f0-9-]+)$/.exec(query);
   const market = tenant && /^(?:country=US&sku=([0-9]+)|sku=([0-9]+)&country=US)$/.exec(query);
-  if (!selector && !market) return null;
+  // A tenant link can carry just the market. Never discover or default a SKU
+  // from the plain page when the caller supplied no exact selection.
+  const separate = tenant && query === "country=US";
+  if (!selector && !market && !separate) return null;
   const field = selector ? selector[1] : "sku";
-  const id = selector ? selector[2] : market[1] || market[2];
+  const id = separate ? args.variant_id : selector ? selector[2] : market[1] || market[2];
   const shopline = field === "sku";
   if (tenant && !shopline) return null;
-  if (shopline ? !/^[1-9][0-9]{20,31}$/.test(id) : !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+  if (shopline) {
+    if (typeof id !== "string" || !/^[1-9][0-9]{20,31}$/.test(id) || (separate && !Object.hasOwn(args, "variant_id"))) {
+      return separate ? { args, reason: "link_shopline_sku_required" } : null;
+    }
+  } else if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
   if (Object.hasOwn(args, "variant_id") && args.variant_id !== id) return { args, reason: "link_variant_conflict" };
   return { args: { ...args, product_url: "https://" + host + path, variant_id: id }, reason: null, read: true,
     merchantEvidence: shopline ? [tenant ? "shopline" : "shopline_domain"] : ["shoplazza_ajax", "shoplazza_store_ajax"] };
