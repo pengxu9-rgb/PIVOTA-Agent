@@ -2197,6 +2197,29 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
 });
 
+test('internal tags cannot override an exact Shoplazza option on prepare or start', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const option = '22222222-0000-0000-0000-000000000002';
+  const other = '33333333-0000-0000-0000-000000000003';
+  for (const hosted of [false, true]) {
+    const context = { ...session, hosted_purchase: hosted };
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    for (const key of ['pvt_rk', 'pvt_click_id']) {
+      const tag = key + '=tag';
+      for (const query of ['?utm_source=badge&variant=' + option + '#' + tag,
+        '?' + tag + '&variant=' + option + '#reviews', '?variant=' + option + '&' + tag,
+        '?' + tag + '#variant=' + option]) {
+        for (const variant_id of [option, other]) {
+          const input = { product_url: pdp + query, variant_id };
+          await assert.rejects(call('prepare_purchase', { ...prepare, ...input }, context));
+          await assert.rejects(call('start_purchase', { ...start, ...input }, context));
+        }
+      }
+    }
+  }
+  assert.equal(state.calls.length, 0);
+});
+
 test('agent_go_live_required on prepare_purchase and start_purchase directs partners to the developer Go-Live page', async t => {
   const { state, error } = await fixture(t);
   const envelope = {

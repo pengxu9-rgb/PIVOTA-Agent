@@ -72,6 +72,17 @@ test('a store link that we handed out is taken, and an option in it came from a 
   assert.equal(refused(`${PDP}?pvt_click_id=1;variant=8`), 'link_unknown_parameter');
 });
 
+test('click attribution cannot erase a merchant UUID or substitute one for a Shopify option', () => {
+  const uuid = '22222222-0000-0000-0000-000000000002';
+  for (const variantId of [undefined, uuid, '7']) {
+    for (const query of ['?variant=' + uuid + '#' + OUR_TAGS, '?' + OUR_TAGS + '&variant=' + uuid,
+      '?' + OUR_TAGS + '#variant=' + uuid, '?variant=' + encodeURIComponent(uuid + '&size=L') + '&' + OUR_TAGS]) {
+      assert.equal(refused(PDP + query, { variantId }), 'link_unknown_parameter');
+    }
+  }
+  assert.equal(refused(PDP + '?variant=7&' + OUR_TAGS, { variantId: uuid }), 'link_variant_conflict');
+});
+
 test('any other storefront page keeps its literal path and loses only tracking', () => {
   for (const url of [PAGE, 'https://shop.example/Seed-Tray/', 'https://shop.example/product-page/seed-tray', 'https://shop.example/p/111']) {
     assert.deepEqual(ok(url + '?utm_source=x&mc_cid=1&_ga=2.1#description'), { host: 'shop.example', product_url: url, variant_id: null, moved: false, shopify_only: false });
