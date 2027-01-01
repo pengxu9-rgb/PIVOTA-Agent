@@ -48,6 +48,21 @@ function sameTitle(a, b) {
   return Boolean(brand && brand === literal(b.brand) && name(a) && name(a) === name(b));
 }
 
+// pdpBuilder preserves a hidden single item when there is no choice to display.
+// Only use this shape for a read-only comparison. The SKU is corroboration,
+// never a lookup selector, a query term, or a substitute for a storefront ID.
+function implicitItem(product, option) {
+  const sku = text(option?.sku_id);
+  const variant = text(option?.variant_id);
+  if (product.variants.length !== 1 || option?.hidden_from_selector !== true
+      || option.title !== '' || !Array.isArray(option.options) || option.options.length
+      || option.current_own_offer_status === 'unavailable' || product.product_line_options?.length > 1
+      || !/^[0-9]{6,20}$/.test(variant) || product.default_variant_id !== variant
+      || !/^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9_-]{5,40}$/.test(sku)) return null;
+  const page = productPage(product.destination_url, variant);
+  return page ? { product, variant, sku, label: '', ...page } : null;
+}
+
 function selected(product, signature, id, label) {
   if (!SIGNATURE.test(signature) || product?.pivota_signature_id !== signature
       || product.serving_eligible !== true || product.source !== 'external_seed'
@@ -58,7 +73,11 @@ function selected(product, signature, id, label) {
   if (!id && !label && variants.length !== 1) return null;
   const matching = variants.filter(v => label ? literal(v?.title) === label
     : !id || numericVariantId(v?.variant_id) === id);
-  if (matching.length !== 1 || matching[0]?.hidden_from_selector) return null;
+  if (matching.length !== 1) return null;
+  if (matching[0]?.hidden_from_selector) {
+    const item = !id && !label && implicitItem(product, matching[0]);
+    return item ? { signature, ...item } : null;
+  }
   const option = matching[0];
   const variant = numericVariantId(option?.variant_id);
   const name = literal(option?.title);
@@ -105,6 +124,13 @@ function candidateFor(anchor, ref, product) {
   if (product?.merchant_id !== ref.merchant || !sameTitle(anchor.product, product)) return null;
   const candidate = selected(product, ref.id, null, anchor.name);
   if (!candidate || candidate.host === anchor.host || candidate.variant === anchor.variant) return null;
+  if (anchor.sku || candidate.sku) {
+    // Keep every size, shade, pack and gift suffix. No title or brand stripping.
+    const full = value => text(value).normalize('NFC').toLowerCase();
+    if (!anchor.sku || anchor.sku !== candidate.sku
+        || full(product.title) !== full(anchor.product.title)
+        || full(product.brand) !== full(anchor.product.brand)) return null;
+  }
   const binding = buildOfferBinding({
     platform: 'external_seed', merchant_id: ref.merchant, product_url: product.destination_url,
     source_variant_id: candidate.variant, merchant_domain: candidate.host,
@@ -120,6 +146,9 @@ function boundOffer(offer, candidate, offerIsVariant) {
       || offer.source?.type !== 'external_seed' || offer.source.variant_match !== 'exact'
       || !offerIsVariant(offer, id) || bare(spec.merchant_domain) !== candidate.host
       || bare(offer.merchant_id) !== candidate.host) return false;
+  // No new selector or checkout capability for an implicit single item.
+  if (candidate.sku && (offer.source.live_lookup_variant_id !== id || spec.cart_url
+      || spec.variant_id || offer.cart_prefilled || offer.requires_live_verification)) return false;
   const ids = [spec.variant_id, offer.source.live_lookup_variant_id,
     offer.requires_live_verification?.lookup_variant_id].filter(v => v != null);
   if (!ids.length || ids.some(v => numericVariantId(v) !== id) || numericVariantId(offer.source.variant_id) !== id) return false;

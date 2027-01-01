@@ -59,7 +59,7 @@ function setup(change = () => {}) {
       return { ok: true, status: 200, response: { jsonrpc: '2.0', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } } };
     },
   } });
-  const get = makeGetOffers({ now: clock, discoverCatalogSeller, readOffersLive: reader.readOffers,
+  const get = makeGetOffers({ now: clock, discoverCatalogSeller, readOffersLive: state.readOffersLive || reader.readOffers,
     liveVerificationOptIn: () => true, variantIdEnabled: true, log: (event, fields) => state.events.push([event, fields]),
     fetchOffers: async args => {
       if (args.product_id === a) return { offers: state.empty ? [] : [base] };
@@ -185,4 +185,67 @@ test('proof cannot add a price after the door deadline', async () => {
   const r = await run();
   assert.equal(state.lookups, 1);
   assert.equal(r.metadata.catalog_seller_discovery, undefined);
+});
+
+function implicitPair(s) {
+  for (const p of [s.product, s.alt]) {
+    p.default_variant_id = p.variants[0].variant_id;
+    Object.assign(p.variants[0], { title: '', options: [], hidden_from_selector: true, sku_id: 'EX-401' });
+  }
+  delete s.offer.execution_spec.cart_url;
+  delete s.offer.execution_spec.variant_id;
+  s.offer.source.live_lookup_variant_id = other;
+  // Model the pending read-only referral reader. The existing reader must
+  // return skipped until the resolver and the reader are both available.
+  s.readOffersLive = async offers => ({ offers: offers.map(o => {
+    if (o !== s.offer) return { ...o, live_read: { status: 'skipped' } };
+    s.lookups++;
+    return { ...o, stock_verified: true, merchant_price_verified: true, in_stock: s.stock,
+      live_read: { status: 'verified', host, handle: s.handle, variant_id: other, checked_at: new Date(now).toISOString() } };
+  }) });
+}
+
+const implicitRequest = { product_id: a, market: 'US', limit: 1 };
+test('implicit single items use matching independent SKUs only for a verified referral', async () => {
+  const { run, state } = setup(implicitPair);
+  const answer = await run(implicitRequest);
+  assert.equal(state.lookups, 1);
+  assert.equal(answer.best_offer.value.merchant_id, host);
+  assert(!answer.best_offer.value.execution_spec.cart_url);
+  assert(!answer.best_offer.value.execution_spec.variant_id);
+  assert(!JSON.stringify(answer).includes('EX-401'));
+  assert(!JSON.stringify(answer).includes('live_lookup_variant_id'));
+});
+
+test('implicit comparisons reject conflicting identifiers, choices, labels and checkout authority', async () => {
+  for (const change of [
+    s => { s.alt.variants[0].sku_id = 'EX-402'; },
+    s => { s.alt.variants[0].sku_id = s.product.variants[0].sku_id = '123456789'; },
+    s => { s.alt.default_variant_id = v; },
+    s => { s.product.variants[0].title = '40ml'; },
+    s => { s.alt.variants[0].options = [{ value: 'refill' }]; },
+    s => { s.alt.variants[0].current_own_offer_status = 'unavailable'; },
+    s => { s.alt.product_line_options = [{}, {}]; },
+    s => { s.alt.variants.push({ variant_id: '44557788', title: '10 mL' }); },
+    s => { s.alt.title += ' + gift'; },
+    s => { s.alt.title = 'Serum 40 ml'; },
+    s => { delete s.offer.source.live_lookup_variant_id; },
+    s => { s.offer.source.live_lookup_variant_id = v; },
+    s => { s.offer.execution_spec.cart_url = 'https://' + host + '/cart/' + other + ':1?country=US'; },
+  ]) {
+    const { run, state } = setup(s => { implicitPair(s); change(s); });
+    const answer = await run(implicitRequest);
+    assert.equal(answer.metadata.catalog_seller_discovery, undefined);
+    assert.equal(state.lookups, 0);
+  }
+});
+
+test('implicit referrals still require stock, handle and an affirmative seller decision', async () => {
+  for (const change of [s => { s.seller = 'missing'; }, s => { s.seller = 'deny'; },
+    s => { s.stock = false; }, s => { s.handle = 'other'; }]) {
+    const { run, state } = setup(s => { implicitPair(s); change(s); });
+    const answer = await run(implicitRequest);
+    assert.equal(state.lookups, 1);
+    assert.equal(answer.metadata.catalog_seller_discovery, undefined);
+  }
 });
