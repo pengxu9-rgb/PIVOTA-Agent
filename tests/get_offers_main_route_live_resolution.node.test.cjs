@@ -1233,6 +1233,10 @@ test('offerless signature must independently prove the requested variant before 
     ['unbound request', '910001', { canonical_url: url, product_payload: { variants: [{ id: '910001' }] } }, false],
     ['ambiguous', '910001', { canonical_url: url + '?variant=910001&variant=910002' }, false],
     ['different signature', '910001', { pivota_signature_id: 'sig_222' }, false],
+    ['Shopify alias', '910001', { shopify_variant_id: '910002' }, false],
+    ['snapshot alias', '910001', { product_payload: { seed_data: { snapshot: { shopify_variant_id: '910002' } } } }, false],
+    ['other seller', '910001', { destination_url: 'https://other.example/products/serum' }, false],
+    ['other page', '910001', { destination_url: url + '-mini?variant=910001' }, false],
     ['conflicting destination', '910001', { destination_url: url + '?variant=910002' }, false],
     ['conflicting alias', '910001', { pivota_canonical_url: url + '?variant=910002' }, false],
     ['conflicting seed', '910001', { product_payload: { seed_data: { variant_id: '910002' } } }, false],
@@ -1263,4 +1267,21 @@ test('offerless signature must independently prove the requested variant before 
     assert.equal(out.signals.length, Number(allowed && !substitution), label);
     if (allowed && !substitution) assert.equal(out.signals[0].value.variant_id, 'gid://shopify/ProductVariant/910001');
   }
+});
+
+for (const [title,requested,actual,admit] of [
+ ['Tint Pink','Pink','Pink',1],['Tint Pink','Pink','Red',0],
+ ['唇彩','粉色','红色',0],['Serum 40ml','40ml','10ml',0],['Serum 40ml','40ml','40ml',1],
+]) test([title,requested,actual].join(' / '),async()=>{
+  const p=makeCatalogProduct(SELLER_B_HOST,'910005',{title,variantTitle:actual});
+  const catalog=makeFakeCatalog([p]), judge=makeFakeJudge();
+  const local={offer_id:'of_a',merchant_id:'m_a',merchant_domain:SELLER_A_HOST,price:20,currency:'USD',
+    requires_live_verification:{reason:'price_stale',lookup_variant_id:'100001'},
+    url:'https://'+SELLER_A_HOST+'/products/item',source:{title,brand:'Anua',variant_title:requested},
+    execution_spec:{merchant_domain:SELLER_A_HOST,variant_id:'100001'}};
+  const result=await onDoor(()=>makeGetOffers({now:clock().now,fetchOffers:async()=>({offers:[local],product_group_id:'pg_neg'}),
+    readOffersLive:makeLiveVerifier({[SELLER_A_HOST]:{status:'skipped'},[SELLER_B_HOST]:{status:'verified',currency:'USD',price:19,in_stock:true}}),
+    liveLane:makeLane({catalog,judge})})({product_id:'sig_neg',market:'US'}));
+  assert.equal(judge.calls.length, admit);
+  assert.equal(result.signals.length,admit);
 });

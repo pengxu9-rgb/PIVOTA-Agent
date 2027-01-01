@@ -293,14 +293,15 @@ function anchorFromCatalogProduct(ref, { productId = null, variantId = null } = 
   for (const raw of urls) {
     if (!raw) continue;
     const pin = inspectUrlVariant(raw);
-    if (pin.invalid) return null;
-    if (pin.variantId) {
-      if (!host || !httpsUrl(raw) || hostOf(raw) !== host) return null;
-      selected.add(pin.variantId);
-    }
+    if (pin.invalid || !host || !httpsUrl(raw) || hostOf(raw) !== host) return null;
+    // Tracking queries may differ. Every page must still identify the same listing.
+    const page = new URL(raw);
+    if (page.username || page.password || page.port
+        || page.pathname.replace(/\/+$/, '') !== new URL(url).pathname.replace(/\/+$/, '')) return null;
+    if (pin.variantId) selected.add(pin.variantId);
   }
   for (const row of carriers) {
-    for (const raw of [row.variant_id, row.source_variant_id]) {
+    for (const raw of [row.variant_id, row.source_variant_id, row.shopify_variant_id, row.variantId]) {
       if (raw == null) continue;
       const key = comparableVariantKey(raw);
       if (!key) return null;

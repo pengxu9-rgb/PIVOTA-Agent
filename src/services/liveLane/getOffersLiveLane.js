@@ -304,7 +304,7 @@ function normalizeGtinDigits(raw) {
 function normalizeOptionTokens(raw) {
   const s = str(raw).toLowerCase();
   if (!s || /^default\s+title$/i.test(s)) return [];
-  return s.replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return s.normalize('NFKC').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
 }
 
 function variantMatchesOptionTokens(variantTitle, wantedTokens) {
@@ -485,23 +485,14 @@ function filterServeProductVariants(product, variants, anchor, stats = null) {
   kept = sizePackOk;
   if (!kept.length) return kept;
 
-  // 4. Explicit variant_title / shade guard (applies to single- and multi-variant products):
-  // if anchor names explicit option words, prefer variants matching them; if every candidate variant carries
-  // explicit non-default option words and none match (nor does product.title), fail closed instead of admitting a wrong shade.
+  // Explicit option evidence takes precedence over a generic parent title.
   if (anchorOptTokens.length > 0) {
-    const productTitleMatches = variantMatchesOptionTokens(product && product.title, anchorOptTokens);
-    const optMatched = kept.filter((v) => {
-      const vTokens = normalizeOptionTokens(v.title);
-      if (vTokens.length > 0) return variantMatchesOptionTokens(v.title, anchorOptTokens);
-      return productTitleMatches;
+    const matching = kept.filter((v) => {
+      const title = normalizeOptionTokens(v.title).length ? v.title : product.title;
+      return variantMatchesOptionTokens(title, anchorOptTokens);
     });
-    if (optMatched.length > 0) {
-      noteMismatch(kept.length - optMatched.length);
-      kept = optMatched;
-    } else if (!productTitleMatches && kept.every((v) => normalizeOptionTokens(v.title).length > 0)) {
-      noteMismatch(kept.length);
-      return [];
-    }
+    noteMismatch(kept.length - matching.length);
+    kept = matching;
   }
 
   if (kept.length <= 1) return kept;
