@@ -821,3 +821,40 @@ test('single option referrals support JSON-LD ids and still require a matching m
     assert.equal(offerLiveVerificationClaims(answer, { market, currency }), null);
   }
 });
+
+
+test('every referral page must agree with the declared market before discovery', async () => {
+  for (const key of ['canonical_url', 'destination_url', 'pdp_url']) {
+    for (const query of ['country=CA', 'currency=EUR', 'country=US&Country=CA', 'market=GB', 'currency=']) {
+      const { r, calls } = reader(rareBeauty);
+      const o = freshReferral();
+      const page = key === 'pdp_url' ? o.execution_spec : o.source;
+      page[key] += (page[key].includes('?') ? '&' : '?') + query;
+      const { offers: [result] } = await r.readOffers([o], { market: 'US', currency: 'USD' });
+      assert.equal(result.live_read.status, 'skipped');
+      assert.equal(calls.length, 0);
+    }
+  }
+  const { r } = reader(rareBeauty);
+  const o = freshReferral();
+  o.source.canonical_url += '?country=us&currency=USD';
+  const { offers: [result] } = await r.readOffers([o], { market: 'US', currency: 'USD' });
+  assert.equal(result.live_read.status, 'verified');
+});
+
+test('contradictory merchant evidence is rejected independent of row order', () => {
+  const { parseLookup } = require('../src/services/ucpLiveOfferRead');
+  const item = variant(BLISS, 2500, 'USD', true);
+  const row = (v, handle = 'blush') => ({ handle, variants: [v] });
+  const a = row(item);
+  assert.equal(parseLookup({ products: [a, row({ ...item })] }).error, false);
+  for (const b of [row(variant(BLISS, 7500, 'USD', true)), row(variant(BLISS, 2500, 'USD', false)),
+    row(variant(BLISS, 2500, 'EUR', true)), row(item, 'different')]) {
+    for (const products of [[a, b], [b, a], [a, b, a]]) {
+      const result = parseLookup({ products });
+      assert.equal(result.error, true);
+      assert.equal(result.variants.has(BLISS), false);
+    }
+  }
+  assert.equal(parseLookup({ products: [a], messages: [{ code: 'not_found', content: item.id }] }).error, true);
+});

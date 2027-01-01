@@ -229,7 +229,7 @@ function flaggedOfferHandle(offer) {
 // A fresh external referral can have an exact storefront option but no cart.
 // The resolver must explicitly attest the option. Neither a caller's selector
 // nor an arbitrary source.variant_id (possibly a barcode) authorizes this read.
-function referralLookupId(offer) {
+function referralLookupId(offer, country, currency) {
   const source = offer.source;
   const spec = offer.execution_spec || {};
   const id = source.live_lookup_variant_id;
@@ -250,9 +250,13 @@ function referralLookupId(offer) {
     if (urlNamedVariantId(source.variant_id)) pages.push(new URL(source.variant_id, spec.pdp_url));
     for (const page of pages) {
       if (page.protocol !== 'https:' || page.username || page.password || page.port
-          || page.hostname !== host || productHandleFromUrl(page.href) !== handle
-          || page.searchParams.has('selling_plan')
-          || page.searchParams.getAll('variant').some(value => value !== id)) return null;
+          || page.hostname !== host || productHandleFromUrl(page.href) !== handle) return null;
+      for (const [key, value] of page.searchParams) {
+        const name = key.trim().toLowerCase();
+        if (name === 'selling_plan' || (name === 'variant' && value !== id)
+            || ((name === 'country' || name === 'market') && value.toUpperCase() !== country)
+            || (name === 'currency' && value.toUpperCase() !== currency)) return null;
+      }
     }
   } catch {
     return null;
@@ -260,9 +264,9 @@ function referralLookupId(offer) {
   return id;
 }
 
-function lookupIdsFor(offer) {
+function lookupIdsFor(offer, country, currency) {
   if (offer?.source?.live_lookup_variant_id != null) {
-    const id = referralLookupId(offer);
+    const id = referralLookupId(offer, country, currency);
     return id ? [id] : [];
   }
   const spec = (offer && offer.execution_spec) || {};
@@ -302,12 +306,14 @@ function parseLookup(payload) {
     if (!m || m.code !== 'not_found') continue;
     for (const match of String(m.content || '').matchAll(/ProductVariant\/(\d{6,20})/g)) out.notFound.add(match[1]);
   }
-  out.variants = liveVariantsFrom(payload);
+  const conflicts = new Set();
+  out.variants = liveVariantsFrom(payload, conflicts);
+  if (conflicts.size || [...out.notFound].some(id => out.variants.has(id))) out.error = true;
   return out;
 }
 
 /** variant numeric id -> { amount, currency, available } from a lookup_catalog payload. */
-function liveVariantsFrom(payload) {
+function liveVariantsFrom(payload, conflicts = new Set()) {
   const out = new Map();
   for (const product of Array.isArray(payload && payload.products) ? payload.products : []) {
     const handle = normalizeProductHandle(product && product.handle); // the form the page URL's handle is read in
@@ -316,12 +322,22 @@ function liveVariantsFrom(payload) {
       if (!id) continue;
       const money = majorUnitsOf(v.price);
       const available = v.availability && typeof v.availability.available === 'boolean' ? v.availability.available : null;
-      out.set(id, {
+      const quote = {
         amount: money ? money.amount : null,
         currency: str(v.price && v.price.currency).toUpperCase() || null,
         available,
         handle,
-      });
+      };
+      // Conflicting copies must never turn response order into a price or stock decision.
+      if (conflicts.has(id)) continue;
+      const prior = out.get(id);
+      if (prior && (prior.amount !== quote.amount || prior.currency !== quote.currency
+          || prior.available !== quote.available || prior.handle !== quote.handle)) {
+        conflicts.add(id);
+        out.delete(id);
+        continue;
+      }
+      out.set(id, quote);
     }
   }
   return out;
@@ -668,7 +684,7 @@ function createUcpLiveOfferReader(deps = {}) {
   /** The live read of one offer: { status, live?, liveVariants? }. Never throws. */
   async function readOne(offer, { country, currency, deadline, freshMerchantRead }) {
     const host = hostOf(offer);
-    const ids = lookupIdsFor(offer);
+    const ids = lookupIdsFor(offer, country, currency);
     if (!host) return { status: STATUS.SKIPPED, reason: 'no_host' };
     if (!ids.length) return {
       status: STATUS.SKIPPED,
@@ -833,7 +849,7 @@ function createUcpLiveOfferReader(deps = {}) {
     if (record) {
       reads.forEach((r, i) => {
         if (r.status === STATUS.VERIFIED && r.liveVariants) for (const [id, v] of r.liveVariants) record.verified(r.host, country, id, v);
-        else if (r.status === STATUS.VARIANT_GONE) record.gone(r.host, country, lookupIdsFor(targets[i])[0]);
+        else if (r.status === STATUS.VARIANT_GONE) record.gone(r.host, country, lookupIdsFor(targets[i], country, currency)[0]);
       });
     }
     const stats = { mode, market: country, currency, read: reads.length, by_status: {}, price_changed: 0, stock_changed: 0 };
