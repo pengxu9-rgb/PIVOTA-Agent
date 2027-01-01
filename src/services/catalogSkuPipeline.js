@@ -1,6 +1,6 @@
 'use strict';
 
-// Offline evaluation only. Feed import is separate from the process-owned
+// Offline by default. Feed import is separate from the process-owned
 // approval snapshot. A digest says nothing about provenance or translation
 // quality. The reviewer must verify both before pinning a complete feed.
 const { translationGate } = require('./catalogTranslationValidation');
@@ -42,7 +42,7 @@ function validListing(url, host) {
     /^\/(?:[a-zA-Z0-9_-]+\/)*products\/[a-zA-Z0-9_-]+\?variant=[1-9][0-9]*$/.test(url.slice(host.length+8));
 }
 
-function createReviewedSkuLookup({canonical, translations, readApproval, readValidation, readSkuFacts, now = Date.now}) {
+function createReviewedSkuLookup({canonical, translations, readApproval, readValidation, readSkuFacts, searchReviewId, now = Date.now}) {
   if (typeof readApproval !== 'function' || typeof now !== 'function') fail();
   const review = readApproval();
   frozenShape(review,['active','purpose','review_id','store_host','authority','listings']);
@@ -51,7 +51,9 @@ function createReviewedSkuLookup({canonical, translations, readApproval, readVal
     'valid_from','expires_at','canonical_sha256','translations_sha256']);
   frozenArray(authority.locales,4);
   frozenArray(review.listings,20000);
-  if (review.active !== true || review.purpose !== 'offline_catalog_evaluation' ||
+  const serving = searchReviewId !== undefined;
+  if (serving && review.review_id !== searchReviewId) fail();
+  if (review.active !== true || review.purpose !== (serving ? 'catalog_search_v1' : 'offline_catalog_evaluation') ||
       typeof review.review_id !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(review.review_id) ||
       !validHost(host) || typeof authority.merchant_id !== 'string' ||
       isTestMerchantId(authority.merchant_id) || isTestMerchantId(authority.merchant_id.toLowerCase())) fail();
@@ -70,7 +72,7 @@ function createReviewedSkuLookup({canonical, translations, readApproval, readVal
     const r = canonical[i];
     if (!listings.get(r.sku_key)?.endsWith('?variant='+r.source_variant_id)) fail();
   }
-  const gate = translationGate({review, built, readValidation, readSkuFacts, now});
+  const gate = translationGate({review, built, readValidation, readSkuFacts, serving, now});
   const index = createCatalogProductEvidence(built);
   // A replacement approval always requires rebuilding, even for the same
   // revision. If the provider fails or revokes the snapshot, retire this index.

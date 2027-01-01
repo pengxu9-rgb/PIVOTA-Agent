@@ -1,6 +1,6 @@
 'use strict';
 
-// Offline only. One process-owned catalog fact snapshot, separate from the
+// One process-owned catalog fact snapshot, separate from the
 // seller approval and the bilingual review. Never infer a match from a query.
 const {isProxy} = require('node:util').types;
 const {canonicalDigest} = require('./catalogSkuEnrichment');
@@ -39,11 +39,11 @@ function attributes(a) {
 // Both sides describe the *complete* option set in the same source schema.
 // A subset cannot distinguish a sibling. Keys and values are exact, including
 // case and units. Brand aliases are validated elsewhere against the title.
-function structuredSkuFacts({readSkuFacts,review,validation,built,now}) {
+function structuredSkuFacts({readSkuFacts,review,validation,built,serving=false,now}) {
   check(typeof readSkuFacts==='function');
   const data=readSkuFacts();
   object(data,[...SCOPE,'purpose','active','valid_from','expires_at','facts_id','validation_id','review_id','canonical_sha256','translations_sha256','items']);
-  check(data.purpose==='offline_sku_facts' && data.active===true && id(data.facts_id) &&
+  check(data.purpose===(serving ? 'search_sku_facts_v1' : 'offline_sku_facts') && data.active===true && id(data.facts_id) &&
     data.validation_id===validation.validation_id && data.review_id===review.review_id &&
     data.canonical_sha256===review.authority.canonical_sha256 &&
     data.translations_sha256===review.authority.translations_sha256 &&

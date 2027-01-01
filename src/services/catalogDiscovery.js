@@ -202,6 +202,13 @@ function qualifiers(tokens, { role = '', productName = false, shade = false } = 
   return { facets, end };
 }
 
+// For search planning only. A potential variant still requires independent
+// title or bound option evidence before it can be ranked.
+function possibleOptionSuffix(product, suffix) {
+  if (!product.length || suffix.length < 1 || suffix.length > 2) return false;
+  return shadeProduct(product) || qualifiers(suffix).end === 0;
+}
+
 function offeredFacets(variant, labels, shade) {
   const options = variant?.variant_attributes?.selected_options ?? variant?.selected_options;
   const result = {};
@@ -821,6 +828,7 @@ function finalizeCatalogPage(body, search) {
 }
 
 module.exports = {
+  possibleOptionSuffix, isColorRole: text => colorRole.test(text),
   finalizeCatalogPage, literalRelevance, relatedSubject, terms,
   generalCatalogEnabled, publicSeedLookupEnabled, seedTimedOut, seedStatus, emptySeedFailure, emptyTimedOutSearch, generalCatalogSearch,
   productSearchText, firstCatalogPage, completeCatalogPage, eligibleCatalogRow, catalogDecision, strongCatalogMatch, needsNoQueryExpansion, conflictingVariantOptions, matchesSizeSuffix, otherFormatOnly, relatedFormatCandidate, specificProductText, eligibleCatalogResponse, exactProductRank, rankCatalogPage, seedLookupPage,
