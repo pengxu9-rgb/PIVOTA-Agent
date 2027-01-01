@@ -618,7 +618,12 @@ completed order after `get_order` confirms completion.
 Keep long numeric IDs and UUIDs as strings. For a one-unit US guest preview,
 `prepare_purchase` can also take a literal `/products/<handle>?sku=<long-id>`
 SHOPLINE link or a Shoplazza `/products/<handle>?variant=<uuid>` link.
-Use a single selector and no fragment. Only a direct SHOPLINE tenant
+Use a single selector and no fragment. A preview with an explicit selector
+can discard unique campaign fields (`utm_source`, `utm_medium`, `utm_campaign`,
+`utm_content`, `utm_term`, `gclid`, `fbclid`, `srsltid`) before sending the
+canonical URL and exact ID. Values must be 1–128 ASCII letters, digits or
+`._~-`. Keep market hints separate from campaign fields.
+Only a direct SHOPLINE tenant
 (`<store>.myshopline.com`) may also include one literal `country=US`
 before or after `sku`, or by itself when the exact long SKU is supplied
 as a separate `variant_id` string. The gateway preserves the requested US market and
