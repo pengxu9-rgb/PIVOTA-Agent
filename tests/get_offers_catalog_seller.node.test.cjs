@@ -406,3 +406,85 @@ test('option lists veto a matching title on either listing or on a live answer',
   });
   assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
 });
+
+test('conflicting selected identifiers veto discovery before a merchant lookup', async () => {
+  for (const change of [
+    s => { s.product.variants[0].gtin = '8809913832003'; s.alt.variants[0].gtin = '8809913832010'; },
+    s => { s.product.variants[0].barcode = '8809913832003'; s.alt.variants[0].barcode = '8809913832010'; },
+    s => { s.product.variants[0].barcode = '8809913832003'; s.alt.gtin = '8809913832010'; },
+    s => { Object.assign(s.alt.variants[0], { gtin: '8809913832003', barcode: '8809913832010' }); },
+    s => { s.alt.variants[0].sku_id = 'SINGLE'; s.offer.source.sku = 'FIVE'; },
+    s => { s.alt.variants[0].sku = 'X1'; s.atResolve = () => { s.alt.variants[0].sku = 'X2'; }; },
+    s => { s.alt.selected_variant_id = v; },
+  ]) {
+    const { run, state } = setup(change);
+    const result = await run();
+    assert.equal(result.metadata.catalog_seller_discovery, undefined);
+    assert.equal(result.best_offer.value.merchant_id, 'first.example');
+    assert.equal(state.lookups, 0);
+  }
+});
+
+test('the live selection must agree with the catalog and offer, including seller-local SKU aliases', async () => {
+  for (const change of [
+    s => { s.alt.variants[0].gtin = '8809913832003'; s.liveVariant = { gtin: '8809913832010' }; },
+    s => { s.alt.variants[0].barcode = '8809913832003'; s.liveVariant = { barcode: '8809913832010' }; },
+    s => { s.product.variants[0].gtin = '8809913832003'; s.liveVariant = { barcode: '8809913832010' }; },
+    s => { s.offer.source.gtin = '8809913832003'; s.liveProduct = { gtin: '8809913832010' }; },
+    s => { s.alt.variants[0].sku_id = 'SINGLE'; s.liveVariant = { sku: 'FIVE' }; },
+    s => { s.alt.variants[0].sku = 'SINGLE'; s.liveVariant = { sku: 'FIVE' }; },
+    s => { s.alt.variants[0].sku = '0012'; s.liveVariant = { sku_id: '12' }; },
+    s => { s.liveProduct = { selected_variant_id: v }; },
+    s => { s.alt.variants[0].barcode = '8809913832003'; s.atProof = () => { s.alt.variants[0].barcode = '8809913832010'; }; },
+  ]) {
+    const { run, state } = setup(change);
+    const result = await run();
+    assert.equal(state.lookups, 1);
+    assert.equal(result.metadata.catalog_seller_discovery, undefined);
+    assert.equal(result.best_offer.value.merchant_id, 'first.example');
+  }
+});
+
+test('different seller SKUs and equivalent zero-padded trade codes do not veto an exact option', async () => {
+  for (const ids of [false, true]) {
+    const { run, state } = setup(s => {
+      s.product.variants[0].sku_id = 'LOCAL-A';
+      s.alt.variants[0].sku_id = 'LOCAL-B';
+      s.liveVariant = { sku: 'LOCAL-B' };
+      if (ids) {
+        s.product.variants[0].upc = '036000291452';
+        s.alt.variants[0].barcode = '0036000291452';
+        s.liveVariant.gtin = '00036000291452';
+      }
+    });
+    const result = await run();
+    assert.equal(state.lookups, 1);
+    assert.equal(result.metadata.catalog_seller_discovery.verified, 1);
+    assert.equal(result.signals.length, request.limit);
+    assert(!JSON.stringify(result).includes('LOCAL-B'));
+    assert(!JSON.stringify(state.events).includes('036000291452'));
+  }
+});
+
+test('explicit selections and option labels cannot contradict a 40ml title at any stage', async () => {
+  const different = [{ name: 'Size', value: '10 ml' }];
+  const conflict = [{ name: 'Size', value: '40 ml', label: '10 ml' }];
+  for (const field of ['product', 'alt', 'liveProduct', 'liveVariant']) {
+    for (const claims of [{ selected_options: different }, { selected_options: conflict }, { selectedOptions: { Size: '10ml' } }]) {
+      const { run, state } = setup(s => Object.assign(s[field] ||= {}, claims));
+      assert.equal((await run()).metadata.catalog_seller_discovery, undefined);
+      assert.equal(state.lookups, field.startsWith('live') ? 1 : 0);
+    }
+  }
+  for (const change of [s => { s.alt.variants[0].options = conflict; }, s => { s.liveVariant = { options: conflict }; }]) {
+    const { run } = setup(change);
+    assert.equal((await run()).metadata.catalog_seller_discovery, undefined);
+  }
+  const { run } = setup(s => {
+    const range = [{ name: 'Size', values: ['10ml', '40ml'] }];
+    s.product.options = s.alt.options = range;
+    s.product.selected_options = { Size: '40 ml' };
+    s.liveProduct = { options: range, selected_options: [{ name: 'Size', label: '40mL', value: '40 ml' }] };
+  });
+  assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
+});

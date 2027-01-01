@@ -77,28 +77,63 @@ function literal(value) {
   return text(value).normalize('NFC').toLowerCase().replace(/(?<=\d)\.0+(?=\D|$)/g, '')
     .replace(/(?<=\d)\s+(?=\d)/g, '_').replace(/[\s\[\]()#]/g, '');
 }
-// PDP variants carry options. Merchant listings can also carry selected_options
-// (sellerDoorFacts). Inspect every supplied list on the selected variant only.
-// Product-level options describe the full range, not a specific selection.
-function optionsAgree(row, expected) {
-  for (const list of [row.options, row.selected_options, row.variant_attributes?.selected_options]) {
-    if (list == null) continue;
-    if (!Array.isArray(list)) return false;
+// A product's options describe its range. Its selected_options and the
+// matched variant's own option lists describe a selection. Each supplied
+// representation must independently support the same complete option.
+function optionsAgree(row, expected, productLevel = false) {
+  const lists = [row.selected_options, row.selectedOptions, row.variant_attributes?.selected_options];
+  if (!productLevel) lists.push(row.options);
+  for (const raw of lists) {
+    if (raw == null) continue;
+    if (typeof raw !== 'object') return false;
+    const list = Array.isArray(raw) ? raw : Object.entries(raw).map(([name, value]) => ({ name, value }));
     if (!list.length) continue;
     if (!expected) return false;
     const names = new Set();
     const values = [];
     for (const option of list) {
       const name = literal(option?.name);
-      const value = literal(option?.value) || literal(option?.label);
-      if (!name || !value || names.has(name)) return false;
+      const claims = [option?.value, option?.label, option?.text].filter(v => v != null && v !== '').map(literal);
+      if (!name || names.has(name) || !claims[0] || claims.some(v => v !== claims[0])) return false;
       names.add(name);
-      values.push(value);
+      values.push(claims[0]);
     }
-    // Preserve option order and boundaries. A substring can turn 10ml into 110ml.
     if (values.join('/') !== expected) return false;
   }
   return true;
+}
+
+// Accumulate vetoes only. No identifier here selects a variant or authorizes
+// a read. SKU comparisons stay within one seller. Preserve leading zeros on
+// SKUs, and compare UPC/EAN/GTIN representations at their common GTIN-14 width.
+function evidence(previous, ...rows) {
+  let { gtin, sku } = previous;
+  for (const row of rows) {
+    if (!row) continue;
+    for (const raw of [row.gtin, row.barcode, row.upc, row.ean, row.gtin8, row.gtin12, row.gtin13, row.gtin14]) {
+      if (raw == null || raw === '') continue;
+      const digits = Number.isSafeInteger(raw) ? String(raw) : text(raw).replace(/[ -]/g, '');
+      if (!/^(?:[0-9]{8}|[0-9]{12,14})$/.test(digits)) return null;
+      const id = digits.padStart(14, '0');
+      if (gtin && gtin !== id) return null;
+      gtin = id;
+    }
+    for (const raw of [row.sku_id, row.sku]) {
+      if (raw == null || raw === '') continue;
+      const id = Number.isSafeInteger(raw) ? String(raw) : text(raw);
+      if (!id || (sku && sku !== id)) return null;
+      sku = id;
+    }
+  }
+  return { gtin, sku };
+}
+
+function listingEvidence(product, option, variant, previous = {}) {
+  const explicit = product.selected_variant_id;
+  if (explicit != null && numericVariantId(explicit) !== variant) return null;
+  // An unselected multi-option parent can carry a sibling's default identifiers.
+  const scoped = explicit != null || product.variants.length === 1;
+  return evidence(previous, option, option.variant_attributes, scoped && product);
 }
 
 function sameTitle(a, b) {
@@ -142,12 +177,14 @@ function selected(product, signature, id, label) {
   const matching = variants.filter(v => label ? literal(v?.title) === label
     : !id || numericVariantId(v?.variant_id) === id);
   if (matching.length !== 1 || !eligibleRow(matching[0])) return null;
-  if (matching[0]?.hidden_from_selector) {
-    const item = !id && !label && implicitItem(product, matching[0]);
-    return item ? { signature, ...item } : null;
-  }
   const option = matching[0];
-  const variant = numericVariantId(option?.variant_id);
+  const variant = numericVariantId(option.variant_id);
+  const ids = variant && listingEvidence(product, option, variant);
+  if (!ids || !optionsAgree(product, literal(option.title), true)) return null;
+  if (option.hidden_from_selector) {
+    const item = !id && !label && implicitItem(product, matching[0]);
+    return item ? { signature, ids, ...item } : null;
+  }
   const name = literal(option?.title);
   if (!variant || !name || !optionsAgree(option, name) || ['default', 'defaulttitle'].includes(name)
       || variants.filter(v => literal(v?.title) === name).length !== 1
@@ -155,7 +192,7 @@ function selected(product, signature, id, label) {
   const page = productPage(product.destination_url, variant, !label);
   if (!page || !sameOption(option.variant_id, variant, page, product.destination_url)
       || !matchesPage(option.url, variant, page, product.destination_url)) return null;
-  return { signature, product, variant, name, label: option.title, ...page };
+  return { signature, product, variant, name, ids, label: option.title, ...page };
 }
 
 function queriesFor(anchor) {
@@ -194,6 +231,8 @@ function candidateFor(anchor, ref, product) {
   if (product?.merchant_id !== ref.merchant || !sameTitle(anchor.product, product)) return null;
   const candidate = selected(product, ref.id, null, anchor.name);
   if (!candidate || candidate.host === anchor.host || candidate.variant === anchor.variant) return null;
+  const gtin = anchor.ids.gtin;
+  if (gtin && candidate.ids.gtin && candidate.ids.gtin !== gtin) return null;
   if (anchor.sku || candidate.sku) {
     // Keep every size, shade, pack and gift suffix. No title or brand stripping.
     const full = value => text(value).normalize('NFC').toLowerCase();
@@ -205,7 +244,14 @@ function candidateFor(anchor, ref, product) {
     platform: 'external_seed', merchant_id: ref.merchant, product_url: product.destination_url,
     source_variant_id: candidate.variant, merchant_domain: candidate.host,
   }, { servingMarket: 'US', servingCurrency: 'USD' });
-  return { ...candidate, binding, merchant: ref.merchant };
+  // Retain the anchor GTIN for the live comparison even if the other listing
+  // omitted it. Never carry the original seller's SKU into that comparison.
+  return { ...candidate, ids: { ...candidate.ids, gtin: candidate.ids.gtin || gtin }, binding, merchant: ref.merchant };
+}
+
+function offerEvidence(offer, candidate) {
+  if (!optionsAgree(offer, candidate.name, true) || !optionsAgree(offer.source, candidate.name, true)) return null;
+  return evidence(candidate.ids, offer, offer.source);
 }
 
 function boundOffer(offer, candidate, offerIsVariant) {
@@ -220,6 +266,7 @@ function boundOffer(offer, candidate, offerIsVariant) {
       || offer.source?.type !== 'external_seed' || offer.source.variant_match !== 'exact'
       || !offerIsVariant(offer, id) || bare(spec.merchant_domain) !== candidate.host
       || bare(offer.merchant_id) !== candidate.host) return false;
+  if (!offerEvidence(offer, candidate)) return false;
   // No new selector or checkout capability for an implicit single item.
   if (candidate.sku && (offer.source.live_lookup_variant_id !== id || spec.cart_url
       || spec.variant_id || offer.cart_prefilled || offer.requires_live_verification)) return false;
@@ -243,14 +290,16 @@ function boundOffer(offer, candidate, offerIsVariant) {
 
 // Inspect the seller's actual option before the common reader projects
 // price and stock. A matching parent title cannot overrule an option label.
-function acceptsAnswer(payload, candidate) {
-  if (!usEvidence(payload) || !Array.isArray(payload?.products)) return false;
+function acceptsAnswer(payload, candidate, offer) {
+  const ids = offerEvidence(offer, candidate);
+  if (!ids || !usEvidence(payload) || !Array.isArray(payload?.products)) return false;
   let found = false;
   for (const product of payload.products) {
     for (const variant of product?.variants || []) {
       if (numericVariantId(variant?.id) !== candidate.variant) continue;
       if (found || !eligibleRow(product) || !eligibleRow(variant)
-          || !optionsAgree(variant, candidate.name)
+          || !listingEvidence(product, variant, candidate.variant, ids)
+          || !optionsAgree(product, candidate.name, true) || !optionsAgree(variant, candidate.name)
           || !matchesPage(product.url, candidate.variant, candidate, candidate.product.destination_url)
           || !matchesPage(variant.url, candidate.variant, candidate, candidate.product.destination_url)
           || !sameOption(variant.id, candidate.variant, candidate, candidate.product.destination_url)
@@ -259,7 +308,6 @@ function acceptsAnswer(payload, candidate) {
       const label = literal(variant.title);
       if (candidate.sku) {
         if (label && !['default', 'defaulttitle'].includes(label)) return false;
-        if (variant.sku != null && variant.sku !== candidate.sku) return false;
       } else if (label && label !== candidate.name) return false;
     }
   }
@@ -352,7 +400,8 @@ function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process
       const remainsBound = (o, c) => {
         const original = selected(anchor.product, productId, requested);
         const same = (x, y) => x && x.host === y.host && x.handle === y.handle
-          && x.variant === y.variant && x.name === y.name && x.sku === y.sku;
+          && x.variant === y.variant && x.name === y.name && x.sku === y.sku
+          && x.ids.gtin === y.ids.gtin && x.ids.sku === y.ids.sku;
         if (!same(original, anchor)) return false;
         const ref = { id: c.signature, merchant: c.merchant };
         return same(candidateFor(original, ref, c.product), c) && boundOffer(o, c, offerIsVariant);
@@ -364,7 +413,7 @@ function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process
           return active() && c && c.host === bare(host) && c.variant === variant
             && remainsBound(offer, c);
         },
-        accepts: (offer, payload) => acceptsAnswer(payload, byOffer.get(offer)),
+        accepts: (offer, payload) => acceptsAnswer(payload, byOffer.get(offer), offer),
       };
       counts.reads = pairs.length;
       const live = await readOffersLive(pairs.map(p => p.offer),
