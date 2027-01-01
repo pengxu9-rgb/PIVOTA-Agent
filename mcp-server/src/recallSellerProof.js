@@ -117,6 +117,9 @@ export async function checkOffers(offers, market, options) {
     candidates.push({ offer, host });
   }
   const reasons = await read(batch, options);
+  // A newly discovered seller needs an affirmative decision for each row.
+  // Preserve the ordinary best-effort filter for previously served listings.
+  if (options.requireDecision && (!reasons || batch.length !== offers.length)) return null;
   const denied = new Map();
   reasons?.forEach((reason, i) => {
     if (!reason) return;

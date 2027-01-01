@@ -199,3 +199,15 @@ test("identity arriving after the common deadline cannot start a proof request o
     assert.equal(sent, 0);
   }
 });
+
+test("catalog discovery requires a complete proof even when ordinary seller filtering fails open", async () => {
+  const { checkOffers } = await import("../src/recallSellerProof.js");
+  const offer = { merchant_id: "shop.example", price: 5, currency: "USD", in_stock: true, live_read: { status: "verified" } };
+  const opts = { deadline: Date.now() + 3000, now: Date.now, getSellerProof: client(() => []) };
+  assert.equal((await checkOffers([offer], "US", opts)).size, 0);
+  const strict = { ...opts, requireDecision: true };
+  assert.equal(await checkOffers([offer], "US", strict), null);
+  strict.getSellerProof = client(rows => rows.map(r => ({ ...r, allowed: true, reason: "allowed" })));
+  assert.equal((await checkOffers([offer], "US", strict)).size, 0);
+  assert.equal(await checkOffers([offer, {}], "US", strict), null);
+});
