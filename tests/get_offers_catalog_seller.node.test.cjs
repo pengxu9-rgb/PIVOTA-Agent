@@ -56,8 +56,8 @@ function setup(change = () => {}) {
       state.atLookup?.();
       assert.deepEqual(ids, ['gid://shopify/ProductVariant/' + other]);
       const data = { ucp: { version: '2026-08-25' }, products: [{
-        id: 'gid://shopify/Product/12345', handle: state.handle, variants: [{
-          id: ids[0], title: state.liveTitle || '40ml', price: { amount: 1799, currency: state.currency }, availability: { available: state.stock },
+        id: 'gid://shopify/Product/12345', handle: state.handle, ...state.liveProduct, variants: [{
+          id: ids[0], ...state.liveVariant, title: state.liveTitle || '40ml', price: { amount: 1799, currency: state.currency }, availability: { available: state.stock },
         }],
       }] };
       return { ok: true, status: 200, response: { jsonrpc: '2.0', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } } };
@@ -358,4 +358,51 @@ test('a queued seller lookup checks permission again when the slot becomes avail
   await first;
   await assert.rejects(queued, /read_cancelled/);
   assert.equal(sent, 1);
+});
+
+test('the live product page and variant must both agree with seller, option, market and eligibility', async () => {
+  for (const field of ['liveProduct', 'liveVariant']) {
+    for (const contradiction of [
+      { url: 'https://alien.example/products/serum' }, { url: '/products/other' },
+      { url: url + '?variant=' + v }, { url: url + '?currency=CAD' }, { url: url + '?country=CA' },
+      { serving_eligible: false }, { commerce_suppressed: true },
+    ]) {
+      const { run, state } = setup(s => { s[field] = contradiction; });
+      const result = await run();
+      assert.equal(state.lookups, 1);
+      assert.equal(result.metadata.catalog_seller_discovery, undefined);
+      assert.equal(result.best_offer.value.merchant_id, 'first.example');
+    }
+  }
+});
+
+test('option lists veto a matching title on either listing or on a live answer', async () => {
+  const matching = [{ name: 'Size', value: '40 mL' }];
+  const wrong = [{ name: 'Size', value: '10 ml' }];
+  for (const field of ['product', 'alt', 'liveVariant']) {
+    for (const contradiction of [
+      { options: wrong }, { selected_options: wrong },
+      { options: matching, selected_options: wrong },
+      { options: [], selected_options: [{ name: 'Size', label: '110ml' }] },
+      { variant_attributes: { selected_options: wrong } },
+      { selected_options: [...matching, ...wrong] },
+    ]) {
+      const { run, state } = setup(s => {
+        if (field === 'liveVariant') s.liveVariant = contradiction;
+        else Object.assign(s[field].variants[0], contradiction);
+      });
+      const answer = await run();
+      assert.equal(state.lookups, field === 'liveVariant' ? 1 : 0);
+      assert.equal(answer.metadata.catalog_seller_discovery, undefined);
+      assert.equal(answer.best_offer.value.merchant_id, 'first.example');
+    }
+  }
+  const { run } = setup(s => {
+    s.product.variants[0].options = matching;
+    s.alt.variants[0].options = matching;
+    s.liveProduct = { url, options: [{ name: 'Size', values: ['10ml', '40ml'] }] };
+    s.liveVariant = { url: '?variant=' + other, serving_eligible: true,
+      options: matching, selected_options: [{ name: 'Size', label: '40ml' }] };
+  });
+  assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
 });

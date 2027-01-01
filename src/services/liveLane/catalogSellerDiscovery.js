@@ -77,6 +77,30 @@ function literal(value) {
   return text(value).normalize('NFC').toLowerCase().replace(/(?<=\d)\.0+(?=\D|$)/g, '')
     .replace(/(?<=\d)\s+(?=\d)/g, '_').replace(/[\s\[\]()#]/g, '');
 }
+// PDP variants carry options. Merchant listings can also carry selected_options
+// (sellerDoorFacts). Inspect every supplied list on the selected variant only.
+// Product-level options describe the full range, not a specific selection.
+function optionsAgree(row, expected) {
+  for (const list of [row.options, row.selected_options, row.variant_attributes?.selected_options]) {
+    if (list == null) continue;
+    if (!Array.isArray(list)) return false;
+    if (!list.length) continue;
+    if (!expected) return false;
+    const names = new Set();
+    const values = [];
+    for (const option of list) {
+      const name = literal(option?.name);
+      const value = literal(option?.value) || literal(option?.label);
+      if (!name || !value || names.has(name)) return false;
+      names.add(name);
+      values.push(value);
+    }
+    // Preserve option order and boundaries. A substring can turn 10ml into 110ml.
+    if (values.join('/') !== expected) return false;
+  }
+  return true;
+}
+
 function sameTitle(a, b) {
   const brand = literal(a.brand);
   const name = row => {
@@ -98,7 +122,7 @@ function implicitItem(product, option) {
   const sku = text(option?.sku_id);
   const variant = text(option?.variant_id);
   if (product.variants.length !== 1 || option?.hidden_from_selector !== true
-      || option.title !== '' || !Array.isArray(option.options) || option.options.length
+      || option.title !== '' || !Array.isArray(option.options) || !optionsAgree(option, null)
       || product.product_line_options?.length > 1
       || !/^[0-9]{6,20}$/.test(variant) || product.default_variant_id !== variant
       || !/^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9_-]{5,40}$/.test(sku)) return null;
@@ -125,7 +149,7 @@ function selected(product, signature, id, label) {
   const option = matching[0];
   const variant = numericVariantId(option?.variant_id);
   const name = literal(option?.title);
-  if (!variant || !name || ['default', 'defaulttitle'].includes(name)
+  if (!variant || !name || !optionsAgree(option, name) || ['default', 'defaulttitle'].includes(name)
       || variants.filter(v => literal(v?.title) === name).length !== 1
       || variants.filter(v => numericVariantId(v?.variant_id) === variant).length !== 1) return null;
   const page = productPage(product.destination_url, variant, !label);
@@ -225,7 +249,9 @@ function acceptsAnswer(payload, candidate) {
   for (const product of payload.products) {
     for (const variant of product?.variants || []) {
       if (numericVariantId(variant?.id) !== candidate.variant) continue;
-      if (found || !usEvidence(product) || !usEvidence(variant)
+      if (found || !eligibleRow(product) || !eligibleRow(variant)
+          || !optionsAgree(variant, candidate.name)
+          || !matchesPage(product.url, candidate.variant, candidate, candidate.product.destination_url)
           || !matchesPage(variant.url, candidate.variant, candidate, candidate.product.destination_url)
           || !sameOption(variant.id, candidate.variant, candidate, candidate.product.destination_url)
           || !usEvidence(variant.price) || variant.price?.currency !== 'USD') return false;
