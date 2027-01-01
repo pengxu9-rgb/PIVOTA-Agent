@@ -181,3 +181,78 @@ test('unresolved URL can only serve exact same-store offers before and after mer
     assert.equal(answer.metadata.live_lane.added_offers_count, switchAfterRead ? 0 : 1);
   }
 });
+
+for (const query of ['sku=', 'sku=411&SKU=522', 'sku=411&variant=522', 'variant=411&%73ku=411',
+  'sku=%FF', 'sku=411&selling_plan=5', 'sku=411%26variant%3D522']) {
+  test('ambiguous SKU selector never reaches resolution: ' + query, async () => {
+    const { answer, calls } = await read([offer()], { args: { product_url: url + '?' + query, market: 'US' } });
+    assert.equal(calls.length, 0);
+    assert.equal(answer.metadata.reason, 'product_url_invalid');
+  });
+}
+
+for (const sku of ['411', '123456789012345678901', '12345678901234567890123456789012']) {
+  test('preserve the full SKU selector before limiting offers: ' + sku.length + ' digits', async () => {
+    const pdp = 'https://tenant.myshopline.com/products/serum';
+    const selected = pdp + '?sku=' + sku;
+    const rows = [sku.slice(0, -1) + '9', sku].map(id => {
+      const row = offer(id);
+      row.source.canonical_url = pdp + '?sku=' + id;
+      return row;
+    });
+    const seen = [];
+    const { answer } = await read(rows, {
+      args: { product_url: selected, market: 'US', limit: 1 },
+      deps: { readOffersLive: async offers => { seen.push(...offers); return { offers }; } },
+    });
+    assert.deepEqual(seen, [rows[1]]);
+    assert.equal(answer.metadata.offer_count, 1);
+  });
+}
+
+for (const [label, change] of [
+  ['seller', o => { o.source.canonical_url = 'https://elsewhere.invalid/products/serum?sku=411'; }],
+  ['page', o => { o.source.canonical_url = url + '-other?variant=411'; }],
+  ['domain', o => { o.merchant_domain = 'other.invalid'; }],
+  ['selector', o => { o.source.destination_url = url + '?sku=522'; }],
+  ['mixed destination', o => { o.destination_url = pin + '&sku=522'; }],
+  ['lookup', o => { o.source.live_lookup_variant_id = '522'; }],
+  ['unproved seller option', o => { o.source.retailer_variant_id = '522'; }],
+  ['array cart ID', o => { o.execution_spec = { variant_id: ['411'] }; }],
+  ['invalid type', o => { o.source.live_lookup_variant_id = ['411']; }],
+]) {
+  test('pinned URL refuses conflicting ' + label + ' before reads and at projection', async () => {
+    for (const late of [false, true]) {
+      const row = offer();
+      if (!late) change(row);
+      let reads = 0;
+      const { answer } = await read([row], {
+        args: { product_url: url + '?sku=411', market: 'US' },
+        deps: { readOffersLive: async rows => { reads++; change(rows[0]); return { offers: rows }; } },
+      });
+      assert.equal(reads, Number(late));
+      assert.equal(answer.best_offer, null);
+      assert.deepEqual(answer.signals, []);
+    }
+  });
+}
+
+test('late seller-policy mutation and conflicting link cannot bypass the last selection check', async () => {
+  for (const link of [false, true]) {
+    const get = makeGetOffers({
+      partnerInputEnabled: () => true,
+      fetchOffers: async () => mapOffersResolveResponse({
+        input: { product_id: product }, subject_resolution: resolved, offers: [offer()],
+      }),
+    });
+    const result = await get({ product_url: pin, market: 'US' }, {
+      checkSellerOffers: async ([row]) => {
+        if (link) return new Map([[row, { reason: 'blocked', url: url + '?sku=522' }]]);
+        row.source.destination_url = url + '?sku=522';
+        return new Map();
+      },
+    });
+    assert.equal(result.metadata.offer_count, 0);
+    assert.deepEqual(result.signals, []);
+  }
+});

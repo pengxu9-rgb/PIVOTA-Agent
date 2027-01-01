@@ -476,6 +476,7 @@ function cartUrlVariant(raw) {
  * backend's `source.variant_id` is often that form while an agent names the bare number).
  */
 function sameVariant(a, b) {
+  if ([a, b].some(v => typeof v !== 'string' && !Number.isSafeInteger(v))) return false;
   const x = String(a == null ? '' : a).trim();
   const y = String(b == null ? '' : b).trim();
   if (!x || !y) return false;
@@ -499,15 +500,43 @@ function offerIsVariant(offer, vid) {
   return items.length > 0 && items.every((it) => it && sameVariant(it.variant_id, vid));
 }
 
+// Compare the buyer's original listing, not the resolver's echo. Tracking
+// parameters and fragments do not identify a page. Selectors are checked separately.
+function agreesWithListing(offer, requestedUrl) {
+  if (!requestedUrl) return true;
+  const source = offer.source || {};
+  const spec = offer.execution_spec || {};
+  const host = anchorHostOf(requestedUrl);
+  if (!host) return false;
+  const hosts = [offer.merchant_domain, source.merchant_domain, spec.merchant_domain, spec.cart_url,
+    offer.live_read?.host, offer.live_verification?.host];
+  if (hosts.some(value => value != null && anchorHostOf(value) !== host)) return false;
+  const path = u => u.pathname.replace(/\/$/, '');
+  try {
+    const requested = new URL(requestedUrl);
+    const pages = [offer.url, offer.product_url, offer.canonical_url, offer.destination_url,
+      source.product_url, source.canonical_url, source.destination_url, spec.pdp_url];
+    for (const value of pages) {
+      if (value == null) continue;
+      if (typeof value !== 'string' || !partnerInput.productUrlAcceptable(value)) return false;
+      const page = new URL(value);
+      if (anchorHostOf(value) !== host || page.port !== requested.port || path(page) !== path(requested)) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
 // Explicit IDs, product URL pins and GTIN-resolved SKUs constrain every stage of the response.
 // An exact cart alone cannot override contradictory price, stock, checkout or verification evidence.
-function exactSkuOffer(offer, sku, explicit) {
-  if (!offerIsVariant(offer, sku)) return null;
+function exactSkuOffer(offer, sku, explicit, requestedUrl) {
+  if (!offerIsVariant(offer, sku) || !agreesWithListing(offer, requestedUrl)) return null;
   const source = offer.source || {};
   const items = offer.internal_checkout_items;
   if (items != null && (!Array.isArray(items) || items.some((item) => !item || !sameVariant(item.variant_id, sku)))) return null;
   const ids = [
-    source.variant_id, offer.variant_id, offer.shopify_variant_id, offer.requires_live_verification?.lookup_variant_id,
+    source.variant_id, source.live_lookup_variant_id, source.lookup_variant_id, source.shopify_variant_id,
+    offer.execution_spec?.variant_id, offer.execution_spec?.lookup_variant_id,
+    offer.live_lookup_variant_id, offer.variant_id, offer.shopify_variant_id, offer.requires_live_verification?.lookup_variant_id,
     offer.live_read?.variant_id, offer.live_verification?.variant_id,
   ];
   if (source.variant_match != null && source.variant_match !== 'exact') {
@@ -526,9 +555,11 @@ function exactSkuOffer(offer, sku, explicit) {
   // or barcode, a cart, or the price/stock evidence through this mapping.
   const mappedPdp = explicit && sameVariant(source.variant_id, sku)
     && !offer.execution_spec && !items?.length && verifiedRetailerPdp(offer);
-  for (const url of [offer.url, offer.product_url, offer.affiliate_url, source.canonical_url, source.destination_url, spec.pdp_url, spec.cart_url]) {
+  if (!mappedPdp && source.retailer_variant_id != null && !sameVariant(source.retailer_variant_id, sku)) return null;
+  for (const url of [offer.url, offer.product_url, offer.affiliate_url, offer.canonical_url, offer.destination_url,
+    source.product_url, source.canonical_url, source.destination_url, spec.pdp_url, spec.cart_url]) {
     if (mappedPdp && url === mappedPdp) continue;
-    if (typeof url === 'string' && url.length > 4096) return null;
+    if (url != null && (typeof url !== 'string' || url.length > 4096)) return null;
     const pin = inspectUrlVariant(url);
     if (pin.invalid || (pin.variantId && !sameVariant(pin.variantId, sku))) return null;
   }
@@ -958,7 +989,7 @@ function makeGetOffers(deps = {}) {
     // #2438). Matched on the offer's own variant (execution_spec / source) or its checkout items.
     const namedVariant = variantIdEnabled && nonEmpty(p.variant_id) ? String(p.variant_id).trim() : '';
     const requiredSku = namedVariant || resolvedSku;
-    const bindSku = requiredSku ? (offer) => exactSkuOffer(offer, requiredSku, Boolean(namedVariant)) : null;
+    const bindSku = requiredSku ? (offer) => exactSkuOffer(offer, requiredSku, Boolean(namedVariant), requestedUrl) : null;
     const candidates = skuConflict ? [] : fetchedAll;
     const fetched = bindSku ? candidates.map(bindSku).filter(Boolean) : candidates;
     let withheldOtherVariant = fetchedAll.length - fetched.length;
@@ -1082,7 +1113,7 @@ function makeGetOffers(deps = {}) {
               return rows.filter((o) => {
                 const names = [o?.merchant_domain, o?.product_url, o?.url, o?.execution_spec?.pdp_url].filter(Boolean);
                 return names.length && names.every((name) => anchorHostOf(name) === partnerUrlHost);
-              }).map((o) => exactSkuOffer(o, partnerUrlVar.variantId, false)).filter(Boolean);
+              }).map((o) => exactSkuOffer(o, partnerUrlVar.variantId, false, rawPartnerUrl)).filter(Boolean);
             };
             let liveOffers = keepUrlSelection(candidates).slice(0, room);
             const serveStatus = served && served.metadata && typeof served.metadata.status === 'string'
@@ -1106,6 +1137,14 @@ function makeGetOffers(deps = {}) {
           liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'error' };
         }
       }
+    }
+    // The last asynchronous seller check or live lane may have changed a row.
+    if (bindSku) {
+      const before = offers.length;
+      offers = offers.map(bindSku).filter(Boolean);
+      withheldOtherVariant += before - offers.length;
+      if (links?.size) links = new Map([...links].filter(([row, link]) =>
+        bindSku(row) && (!link?.url || bindSku({ ...row, url: link.url }))));
     }
     const offerCount = offers.length + (links?.size || 0);
     const { best_offer, signals, best_price } = offersToSignals(offers, {
