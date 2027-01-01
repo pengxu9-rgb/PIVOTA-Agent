@@ -256,3 +256,45 @@ test('late seller-policy mutation and conflicting link cannot bypass the last se
     assert.deepEqual(result.signals, []);
   }
 });
+
+const jsonId = '4112345678';
+const jsonPin = url + '?variant=' + jsonId;
+const foreignId = 'https://other.invalid/products/serum?variant=' + jsonId + '#offer';
+for (const [label, change] of [
+  ['source domain', row => { row.source.domain = 'elsewhere.invalid'; }],
+  ['only a domain', row => { delete row.source.canonical_url; row.source.domain = 'elsewhere.invalid'; }],
+  ['source option', row => { row.source.variant_id = foreignId; }],
+  ['other path', row => { row.source.variant_id = jsonPin.replace('serum', 'other'); }],
+  ['lookup', row => { row.source.live_lookup_variant_id = foreignId; }],
+  ['mixed selectors', row => { row.source.variant_id = jsonPin + '&sku=5221234567'; }],
+  ['execution', row => { row.execution_spec = { variant_id: foreignId }; }],
+  ['item', row => { row.internal_checkout_items = [item(foreignId)]; }],
+  ['option list', row => { row.variants = [{ variant_id: foreignId }]; }],
+  ['verification', row => { row.live_read = { status: 'verified', variant_id: foreignId }; }],
+  ['relative ID', row => { row.source.variant_id = '//other.invalid/products/serum?variant=' + jsonId; }],
+]) {
+  test('same numeric SKU cannot mask a conflicting listing in ' + label, async () => {
+    for (const late of [false, true]) {
+      const row = offer(jsonId);
+      if (!late) change(row);
+      let reads = 0;
+      const { answer } = await read([row], {
+        args: { product_url: jsonPin, market: 'US' },
+        deps: { readOffersLive: async rows => { reads++; change(rows[0]); return { offers: rows }; } },
+      });
+      assert.equal(reads, Number(late));
+      assert.equal(answer.best_offer, null);
+      assert.deepEqual(answer.signals, []);
+    }
+  });
+}
+
+test('same-page JSON-LD IDs and a blank cart ID with an exact permalink are valid', async () => {
+  for (const reference of [jsonPin + '#offer', '/products/serum?variant=' + jsonId + '#offer']) {
+    const row = offer(jsonId, { execution_spec: { variant_id: '', cart_url: 'https://shop.invalid/cart/' + jsonId + ':1' } });
+    row.source.domain = 'shop.invalid';
+    row.source.variant_id = reference;
+    const { answer } = await read([row], { args: { product_url: jsonPin, market: 'US' } });
+    assert.equal(answer.metadata.offer_count, 1);
+  }
+});

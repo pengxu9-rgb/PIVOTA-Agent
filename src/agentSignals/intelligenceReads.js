@@ -504,13 +504,14 @@ function offerIsVariant(offer, vid) {
 
 // Compare the buyer's original listing, not the resolver's echo. Tracking
 // parameters and fragments do not identify a page. Selectors are checked separately.
-function agreesWithListing(offer, requestedUrl) {
+function agreesWithListing(offer, requestedUrl, sku, ids) {
   if (!requestedUrl) return true;
   const source = offer.source || {};
   const spec = offer.execution_spec || {};
   const host = anchorHostOf(requestedUrl);
   if (!host) return false;
-  const hosts = [offer.merchant_domain, source.merchant_domain, spec.merchant_domain, spec.cart_url,
+  const hosts = [offer.merchant_domain, offer.domain, source.domain, source.merchant_domain, spec.merchant_domain, spec.cart_url,
+    offer.requires_live_verification?.host, offer.requires_live_verification?.merchant_domain,
     offer.live_read?.host, offer.live_verification?.host];
   if (hosts.some(value => value != null && anchorHostOf(value) !== host)) return false;
   const path = u => u.pathname.replace(/\/$/, '');
@@ -518,6 +519,14 @@ function agreesWithListing(offer, requestedUrl) {
     const requested = new URL(requestedUrl);
     const pages = [offer.url, offer.product_url, offer.canonical_url, offer.destination_url,
       source.product_url, source.canonical_url, source.destination_url, spec.pdp_url];
+    // JSON-LD @ids may repeat the option as a full URL. Numeric equivalence
+    // alone loses the seller, path and any contradictory second selector.
+    for (const value of ids) {
+      if (typeof value !== 'string' || !value.includes('?')) continue;
+      const pin = inspectUrlVariant(value);
+      if (pin.invalid || !pin.variantId || !sameVariant(pin.variantId, sku)) return false;
+      pages.push(value.startsWith('/') ? new URL(value, requested).href : value);
+    }
     for (const value of pages) {
       if (value == null) continue;
       if (typeof value !== 'string' || !partnerInput.productUrlAcceptable(value)) return false;
@@ -531,7 +540,7 @@ function agreesWithListing(offer, requestedUrl) {
 // Explicit IDs, product URL pins and GTIN-resolved SKUs constrain every stage of the response.
 // An exact cart alone cannot override contradictory price, stock, checkout or verification evidence.
 function exactSkuOffer(offer, sku, explicit, requestedUrl) {
-  if (!offerIsVariant(offer, sku) || !agreesWithListing(offer, requestedUrl)) return null;
+  if (!offerIsVariant(offer, sku)) return null;
   const source = offer.source || {};
   const items = offer.internal_checkout_items;
   if (items != null && (!Array.isArray(items) || items.some((item) => !item || !sameVariant(item.variant_id, sku)))) return null;
@@ -552,6 +561,13 @@ function exactSkuOffer(offer, sku, explicit, requestedUrl) {
   if (ids.some((id) => id != null && !sameVariant(id, sku))) return null;
   if (offer.live_read?.status === 'verified' && !offer.live_read.variant_id) return null;
   const spec = offer.execution_spec || {};
+  const variants = Array.isArray(offer.variants)
+    ? offer.variants.filter(v => v && sameVariant(v.variant_id, sku)) : null;
+  if (requestedUrl && !agreesWithListing(offer, requestedUrl, sku, [
+    ...ids, sku, spec.variant_id, source.retailer_variant_id,
+    ...(items || []).map(item => item.variant_id),
+    ...(variants || []).map(v => v.variant_id),
+  ])) return null;
   // The exact affiliate referral maps a canonical selection to a seller-local URL.
   // Only the mapped destination may use that selector. Never translate a buyer URL
   // or barcode, a cart, or the price/stock evidence through this mapping.
@@ -567,7 +583,6 @@ function exactSkuOffer(offer, sku, explicit, requestedUrl) {
   }
   // Never read, cache or project the sibling options and their prices along with the selected SKU.
   if (!Array.isArray(offer.variants)) return offer;
-  const variants = offer.variants.filter((v) => v && sameVariant(v.variant_id, sku));
   return { ...offer, variants, variant_count: variants.length };
 }
 
