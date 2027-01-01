@@ -445,6 +445,8 @@ const UNREADABLE_CART = '\u0000unreadable-cart';
 
 function offerCartVariant(offer) {
   const spec = (offer && offer.execution_spec) || {};
+  // An empty ID leaves the single-line permalink authoritative. Never coerce an array or an unsafe number.
+  if (spec.variant_id != null && typeof spec.variant_id !== 'string' && !Number.isSafeInteger(spec.variant_id)) return UNREADABLE_CART;
   const named = spec.variant_id != null ? String(spec.variant_id).trim() : '';
   const raw = String(spec.cart_url || '').trim();
   if (named) {
@@ -535,7 +537,7 @@ function exactSkuOffer(offer, sku, explicit, requestedUrl) {
   if (items != null && (!Array.isArray(items) || items.some((item) => !item || !sameVariant(item.variant_id, sku)))) return null;
   const ids = [
     source.variant_id, source.live_lookup_variant_id, source.lookup_variant_id, source.shopify_variant_id,
-    offer.execution_spec?.variant_id, offer.execution_spec?.lookup_variant_id,
+    offer.execution_spec?.lookup_variant_id,
     offer.live_lookup_variant_id, offer.variant_id, offer.shopify_variant_id, offer.requires_live_verification?.lookup_variant_id,
     offer.live_read?.variant_id, offer.live_verification?.variant_id,
   ];
