@@ -7,7 +7,7 @@
 // INJECTED so the kernel/executor never imports app DB code and these factories stay unit-testable.
 
 const { relationshipEdgesToSignals } = require('./relationshipEdgeToSignal');
-const { offersToSignals } = require('./offerToSignal');
+const { offersToSignals, verifiedRetailerPdp } = require('./offerToSignal');
 const { intelToSignal, addReviewedMerchantClaims } = require('./intelToSignal');
 const { normalizeBuyerRegion, currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 const liveVerification = require('../services/offerLiveVerification');
@@ -521,7 +521,13 @@ function exactSkuOffer(offer, sku, explicit) {
   if (ids.some((id) => id != null && !sameVariant(id, sku))) return null;
   if (offer.live_read?.status === 'verified' && !offer.live_read.variant_id) return null;
   const spec = offer.execution_spec || {};
-  for (const url of [offer.url, offer.product_url, offer.affiliate_url, source.canonical_url, spec.pdp_url, spec.cart_url]) {
+  // The exact affiliate referral maps a canonical selection to a seller-local URL.
+  // Only the mapped destination may use that selector. Never translate a buyer URL
+  // or barcode, a cart, or the price/stock evidence through this mapping.
+  const mappedPdp = explicit && sameVariant(source.variant_id, sku)
+    && !offer.execution_spec && !items?.length && verifiedRetailerPdp(offer);
+  for (const url of [offer.url, offer.product_url, offer.affiliate_url, source.canonical_url, source.destination_url, spec.pdp_url, spec.cart_url]) {
+    if (mappedPdp && url === mappedPdp) continue;
     if (typeof url === 'string' && url.length > 4096) return null;
     const pin = inspectUrlVariant(url);
     if (pin.invalid || (pin.variantId && !sameVariant(pin.variantId, sku))) return null;

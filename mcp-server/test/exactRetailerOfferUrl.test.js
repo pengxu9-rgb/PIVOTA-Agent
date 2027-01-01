@@ -108,3 +108,26 @@ test("get_offers still sanitizes unproven URLs and URLs with extra selectors or 
     assert.ok(!best_offer.value.url.includes("merchant-secret"), label);
   }
 });
+
+test("canonical requests reject unproved or conflicting seller-local selections", async () => {
+  for (const patch of [
+    { source: { merchant_id: "other" } },
+    { source: { offer_id: "other" } },
+    { source: { destination_url: pdp } },
+    { source: { retailer_variant_id: "other" } },
+    { source: { variant_id: retailerVariant } },
+    { source: { variant_match: "fallback" } },
+    { product_url: pdp + "?variant=777" },
+    { cart_prefilled: true },
+    { execution_spec: { variant_id: canonicalVariant } },
+    { live_read: { status: "verified", variant_id: retailerVariant } },
+  ]) {
+    const offer = exactOffer();
+    const row = { ...offer, ...patch, source: { ...offer.source, ...patch.source } };
+    const result = await surfaceFor(row, canonicalVariant).callTool("get_offers", {
+      product_id: productId, variant_id: canonicalVariant, market: "US",
+    });
+    assert.equal(result.best_offer, null);
+    assert.deepEqual(result.signals, []);
+  }
+});
