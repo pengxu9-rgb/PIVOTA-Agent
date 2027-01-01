@@ -215,3 +215,63 @@ test('the combined checkout and account scopes are confined to one primary hoste
     assert.equal((await check({ ...input, scope })).hosted.configured, false);
   }
 });
+
+test('scoped SHOPLINE enrollment checks trusted agent and market without global source, rejecting conflicts and invalid bindings', async () => {
+  const validBinding = {
+    agent_id: agent,
+    slug: 'chanceai',
+    source: 'shopline-us:chanceai:sandbox',
+    profile_url: 'https://ucp.pivota.cc/.well-known/ucp-agent-feed/chanceai',
+    market: 'US',
+    enabled: true,
+    max_auth_age_seconds: 86400,
+  };
+  const scopedEnv = {
+    RECALL_SOURCE_SHOPLINE: 'on',
+    RECALL_SHOPLINE_AGENT_SCOPED: 'on',
+    RECALL_SHOPLINE_AGENT_SOURCES_JSON: JSON.stringify([validBinding]),
+  };
+
+  // Valid scoped-only (no RECALL_SHOPLINE_SOURCE required).
+  const ok = await check(fixture(scopedEnv));
+  assert.deepEqual(ok.shopline, { configured: true, reasons: [] });
+
+  // Legacy global source pointing into reserved shopline-us: namespace fails closed.
+  const reservedLegacy = await check(fixture({
+    RECALL_SOURCE_SHOPLINE: 'on',
+    RECALL_SHOPLINE_SOURCE: 'shopline-us:chanceai:sandbox',
+  }));
+  assert.deepEqual(reservedLegacy.shopline, { configured: false, reasons: ['shopline_reserved_source'] });
+
+  // Disabled scoped flag or disabled binding.
+  const offFlag = await check(fixture({ ...scopedEnv, RECALL_SHOPLINE_AGENT_SCOPED: 'off' }));
+  assert.equal(offFlag.shopline.configured, false);
+  assert.ok(offFlag.shopline.reasons.includes('shopline_disabled'));
+  const offBinding = await check(fixture({
+    ...scopedEnv,
+    RECALL_SHOPLINE_AGENT_SOURCES_JSON: JSON.stringify([{ ...validBinding, enabled: false }]),
+  }));
+  assert.equal(offBinding.shopline.configured, false);
+  assert.ok(offBinding.shopline.reasons.includes('shopline_binding_disabled'));
+
+  // Duplicate bindings and wrong source fail closed.
+  for (const badList of [
+    [validBinding, validBinding],
+    [{ ...validBinding, source: 'wrong-prefix:chanceai:sandbox' }],
+    [{ ...validBinding, profile_url: 'https://ucp.pivota.cc/.well-known/ucp-agent-feed/other' }],
+  ]) {
+    const bad = await check(fixture({ ...scopedEnv, RECALL_SHOPLINE_AGENT_SOURCES_JSON: JSON.stringify(badList) }));
+    assert.equal(bad.shopline.configured, false);
+    assert.ok(bad.shopline.reasons.includes('shopline_bindings_invalid'));
+  }
+
+  // Wrong market fails closed as unlisted for that market.
+  const wrongMarket = await check({ ...fixture(scopedEnv), market: 'CA' });
+  assert.equal(wrongMarket.shopline.configured, false);
+  assert.ok(wrongMarket.shopline.reasons.includes('shopline_agent_unlisted'));
+
+  // Combining scoped SHOPLINE with MCP_FEDERATED_DISCOVERY_AGENT_IDS is explicitly rejected.
+  const fedConflict = await check(fixture({ ...scopedEnv, MCP_FEDERATED_DISCOVERY_AGENT_IDS: agent }));
+  assert.equal(fedConflict.shopline.configured, false);
+  assert.ok(fedConflict.shopline.reasons.includes('shopline_federation_conflict'));
+});

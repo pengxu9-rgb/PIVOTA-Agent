@@ -152,6 +152,7 @@ export async function createBasket(args, ctx, client) {
   if (result?.kind === "rejected") throw refuse("caller_credentials_rejected");
   if (result?.kind === "not_available") return { status: "not_eligible", reason: "not_available", retryable: false };
   if (result?.kind === "refused") {
+    if (result.code === "agent_go_live_required") throw refuse("agent_go_live_required");
     if (result.code === "idempotency_conflict") throw refuse("client_reference_used_for_other_items");
     if (result.code === "invalid_request") throw refuse("invalid_request");
     return { status: "not_eligible", reason: result.code, retryable: false };

@@ -9,7 +9,13 @@ const { namesSandbox } = require('../src/config/platform');
 const { purchaseBindings, purchaseClient } = require('../src/services/mcpPurchaseClients');
 const identity = require('../src/services/mcpPurchaseIdentity');
 const policy = require('../src/services/mcpPlatformPolicy');
-const { createShoplineSource } = require('../src/services/recallShopline');
+const {
+  createShoplineSource,
+  isReservedScopedSource,
+  parseAgentBindings,
+  resolveShoplineAgentBinding,
+  scopedModeConfigured,
+} = require('../src/services/recallShopline');
 const { createAffiliateSource } = require('../src/services/recallAffiliate');
 const { cloudRunAudience } = require('../src/services/cloudRunIdentityToken');
 
@@ -127,17 +133,42 @@ async function checkHostedCatalogEnrollment(input) {
   // Ranked results can come from the existing index with both optional feeds off.
   // Exercise the actual first-page source gates. No SQL is executed.
   const plain = { query: 'fixture', market: 'US' };
+  const market = input.market ?? plain.market;
   const noDb = () => { throw new Error('offline_only'); };
-  const shopline = status({
-    ranked_search_unavailable: commerce_index.configured,
-    shopline_disabled: createShoplineSource(noDb, env).enabled(plain),
-    shopline_source_missing: !!env.RECALL_SHOPLINE_SOURCE?.trim(),
-  });
+  const federatedIds = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
+  const federatedAgentListed = typeof federatedIds === 'string' && federatedIds.length <= 8192 &&
+    federatedIds.split(',').some(id => id.trim() === agent);
+
+  let shopline;
+  if (scopedModeConfigured(env)) {
+    const parsedBindings = parseAgentBindings(env);
+    const agentBinding = parsedBindings ? parsedBindings.find(b => b.agent_id === agent && b.market === market) : null;
+    const scopedFlagOn = env.RECALL_SOURCE_SHOPLINE === 'on' && env.RECALL_SHOPLINE_AGENT_SCOPED === 'on' && !namesSandbox(env);
+    shopline = status({
+      ranked_search_unavailable: commerce_index.configured,
+      shopline_disabled: scopedFlagOn,
+      // Federated discovery routes listed agents through rankedPrimary (extraSources: []), which excludes SHOPLINE.
+      shopline_federation_conflict: !federatedAgentListed,
+      shopline_bindings_invalid: parsedBindings !== null,
+      shopline_agent_unlisted: parsedBindings === null || Boolean(agentBinding),
+      shopline_binding_disabled: !agentBinding || agentBinding.enabled === true,
+      shopline_source_unready: !scopedFlagOn || !agentBinding || agentBinding.enabled !== true
+        || (Boolean(resolveShoplineAgentBinding(env, agent, market))
+          && createShoplineSource(noDb, env).enabled({ ...plain, market }, { agentId: agent })),
+    });
+  } else {
+    shopline = status({
+      ranked_search_unavailable: commerce_index.configured,
+      shopline_disabled: createShoplineSource(noDb, env).enabled(plain),
+      shopline_source_missing: !!env.RECALL_SHOPLINE_SOURCE?.trim(),
+      shopline_reserved_source: !isReservedScopedSource(env.RECALL_SHOPLINE_SOURCE),
+    });
+  }
   const affiliate = status({
     ...common,
     // Affiliate federation uses the private agent/market grant, not the ranked-search list.
     affiliate_unavailable: !namesSandbox(env) &&
-      createAffiliateSource(noDb, env, () => agent).enabled({ ...plain, market: input.market ?? plain.market }),
+      createAffiliateSource(noDb, env, () => agent).enabled({ ...plain, market }),
   });
 
   // Assess authenticated supplemental results independently of ranked search.
@@ -151,11 +182,9 @@ async function checkHostedCatalogEnrollment(input) {
     shopify_profile_invalid: validShopifyProfile(profile),
   });
   // Existing hosted Shopify eligibility is independent of federated discovery.
-  const federatedIds = env.MCP_FEDERATED_DISCOVERY_AGENT_IDS;
   const federated_shopify = status({
     shopify_unavailable: shopify.configured && serveAgentIds(env).has(agent),
-    federation_agent_unlisted: typeof federatedIds === 'string' && federatedIds.length <= 8192 &&
-      federatedIds.split(',').some(id => id.trim() === agent),
+    federation_agent_unlisted: federatedAgentListed,
   });
   // #2776 is optional. Never instantiate a cloud provider or read metadata.
   let proofReader = false;

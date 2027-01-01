@@ -167,6 +167,11 @@ test('backend refusals: a reused reference and a bad body are thrown, a store re
   const { state, error, call } = await fixture(t);
   state.answer = [409, { error: 'idempotency_conflict' }];
   assert.equal((await error(args)).detail.reason, 'client_reference_used_for_other_items');
+  state.answer = [409, { error: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' }];
+  const goLive = await error(args);
+  assert.deepEqual(goLive.detail, { reason: 'agent_go_live_required', go_live_url: 'https://developer.pivota.cc/go-live' });
+  assert.match(goLive.message, /developer\.pivota\.cc\/go-live/);
+  assert.match(goLive.recovery, /developer\.pivota\.cc\/go-live/);
   state.answer = [400, { error: 'invalid_request' }];
   assert.equal((await error(args)).detail.reason, 'invalid_request');
   state.answer = [401, { error: 'unauthorized' }];
@@ -216,4 +221,11 @@ test('the schema refuses what the tool does not accept', async t => {
     await assert.rejects(surface.callTool('create_basket', bad, session), JSON.stringify(bad).slice(0, 80));
   }
   assert.equal(state.calls.length, 0);
+});
+
+test('do not direct a basket to onboarding on HTTP 429', async t => {
+  const { state, error } = await fixture(t);
+  state.answer = [429, { error: 'agent_go_live_required' }];
+  const out = await error(args);
+  assert.ok(!out?.detail?.go_live_url);
 });

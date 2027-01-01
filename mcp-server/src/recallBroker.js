@@ -181,7 +181,7 @@ export function createRecallBroker({
 
   async function recall({ query, market } = {}, context) {
     const started = now();
-    const selected = ordered.filter((s) => !s.enabled || s.enabled(context?.args));
+    const selected = ordered.filter((s) => !s.enabled || s.enabled(context?.args, context));
     const perSource = await Promise.all(selected.map(async (source) => {
       const h = health.get(source.name);
       const t0 = now();

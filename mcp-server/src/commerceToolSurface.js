@@ -1502,6 +1502,8 @@ export function createCommerceToolSurface(executor, { log, cache: cacheOpt = tru
   };
 }
 
+const DEVELOPER_GO_LIVE_URL = "https://developer.pivota.cc/go-live";
+
 // prepare_purchase's definite answers, by reason (purchaseLink.js preparePurchase). Read-only: none opened anything.
 const PREPARE_REFUSAL_COPY = Object.freeze({
   agent_api_key_required: {
@@ -1511,6 +1513,10 @@ const PREPARE_REFUSAL_COPY = Object.freeze({
   caller_credentials_rejected: {
     message: "The caller's credentials were rejected, so the selection was not checked.",
     recovery: "check the partner's agent API key and the buyer's token; retrying with the same credentials cannot work",
+  },
+  agent_go_live_required: {
+    message: `Production purchases are not enabled for this agent yet. Finish onboarding on the Pivota Developer Go-Live page (${DEVELOPER_GO_LIVE_URL}).`,
+    recovery: `do not retry in production until onboarding is complete and live access is active at ${DEVELOPER_GO_LIVE_URL} (use the sandbox for test orders)`,
   },
   prepare_not_authorized: {
     message: "This caller is not authorized to check product links, or the service is not configured for it.",
@@ -1531,6 +1537,7 @@ const PREPARE_REFUSAL_COPY = Object.freeze({
 const SELECTION_REFUSAL_COPY = Object.freeze({
   agent_api_key_required: PREPARE_REFUSAL_COPY.agent_api_key_required,
   caller_credentials_rejected: PREPARE_REFUSAL_COPY.caller_credentials_rejected,
+  agent_go_live_required: PREPARE_REFUSAL_COPY.agent_go_live_required,
   client_reference_used_for_another_product: {
     message: "This client_reference already names a selection for a different product URL.",
     recovery: "use a new client_reference for a different product; the same one always returns its first selection",
@@ -1550,6 +1557,7 @@ const SELECTION_REFUSAL_COPY = Object.freeze({
 const BASKET_REFUSAL_COPY = Object.freeze({
   agent_api_key_required: PREPARE_REFUSAL_COPY.agent_api_key_required,
   caller_credentials_rejected: PREPARE_REFUSAL_COPY.caller_credentials_rejected,
+  agent_go_live_required: PREPARE_REFUSAL_COPY.agent_go_live_required,
   buyer_identity_unsupported: SELECTION_REFUSAL_COPY.buyer_identity_unsupported,
   agent_identity_unsupported: {
     message: "This agent's id cannot be bound to a basket link.",
@@ -2770,6 +2778,7 @@ export function toToolError(error) {
   if (error instanceof PivotaCommerceError && error.detail?.op === CREATE_PRODUCT_SELECTION
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
+    if (error.detail.reason === "agent_go_live_required") body.detail.go_live_url = DEVELOPER_GO_LIVE_URL;
     const answer = Object.hasOwn(SELECTION_REFUSAL_COPY, error.detail.reason)
       ? SELECTION_REFUSAL_COPY[error.detail.reason] : SELECTION_REFUSAL_COPY.default;
     body.message = answer.message;
@@ -2778,6 +2787,7 @@ export function toToolError(error) {
   if (error instanceof PivotaCommerceError && error.detail?.op === CREATE_BASKET
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
+    if (error.detail.reason === "agent_go_live_required") body.detail.go_live_url = DEVELOPER_GO_LIVE_URL;
     if (Number.isSafeInteger(error.detail.line)) body.detail.line = error.detail.line;
     if (typeof error.detail.url_reason === "string" && /^[a-z_]{1,32}$/.test(error.detail.url_reason)) {
       body.detail.url_reason = error.detail.url_reason;
@@ -2790,6 +2800,7 @@ export function toToolError(error) {
   if (error instanceof PivotaCommerceError && error.detail?.op === PREPARE_PURCHASE
       && /^[a-z0-9_]{1,64}$/.test(error.detail.reason)) {
     body.detail = { reason: error.detail.reason };
+    if (error.detail.reason === "agent_go_live_required") body.detail.go_live_url = DEVELOPER_GO_LIVE_URL;
     const answer = Object.hasOwn(PREPARE_REFUSAL_COPY, error.detail.reason)
       ? PREPARE_REFUSAL_COPY[error.detail.reason] : PREPARE_REFUSAL_COPY.default;
     body.message = answer.message;
@@ -2870,6 +2881,11 @@ export function toToolError(error) {
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "agent_daily_limit_reached") {
       body.message = "This purchase can't be placed right now: the shopping assistant has reached its daily purchase limit, so this call opened nothing. Try again tomorrow, or buy directly from the store.";
       body.recovery = "nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise do not retry today (the limit counts from 00:00 UTC): give the buyer this error's message as it stands";
+    }
+    if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "agent_go_live_required") {
+      body.detail.go_live_url = DEVELOPER_GO_LIVE_URL;
+      body.message = `Production purchases are not enabled for this agent yet, so this call opened nothing. Finish onboarding on the Pivota Developer Go-Live page (${DEVELOPER_GO_LIVE_URL}).`;
+      body.recovery = `nothing was opened by this call; if it retries an earlier call whose outcome was unknown, that purchase may exist: check it with get_order before starting another; otherwise finish onboarding and check live access at ${DEVELOPER_GO_LIVE_URL} before retrying in production`;
     }
     // Raised before any write, but after the key lookup: the same "check first" hedge as the refusals above.
     if (error.detail.reason === "purchase_refused" && error.detail.refusal_code === "invalid_address"

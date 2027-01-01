@@ -98,6 +98,31 @@ function defaultSearchByNameLoader() {
   };
 }
 
+// Only the enrolled name route opts in to the marked parser per call. The
+// legacy first-number fallback treats ordinary counts and identifiers as
+// spending caps. Leave the parser's global rollout and other callers alone.
+// Preserve monetary scope even where the shared parser cannot produce a
+// numeric price (e.g. Korean won, Japanese ten-thousands or a zero cap).
+// This is a delegation check only. Never strip constraints or infer a price.
+function hasBudgetScope(query) {
+  if (query.length > 500) return true; // The shared parser would truncate the query.
+  const text = query.normalize("NFKC").replace(/\s+/gu, " ").trim();
+  if (text.length > 500) return true;
+  if (catalogIntent.parseBudgetToPriceConstraint(text, { requireMarker: true })) return true;
+  if (!/\p{Nd}/u.test(text)) return false;
+  // Won may be followed by a particle. A syllable at the beginning of
+  // a different word, such as 원형, is not a currency suffix.
+  const won = /\d ?[천만억]? ?원(?=$|[^\p{Script=Hangul}]|이하|이상|미만|이내|까지|부터|대|선|짜리|정도|내|으로|에|만|보다|초과|전후)/u;
+  // Korean bounds can omit 원. Require adjacency to the number or
+  // magnitude, so a classifier or measurement (3개 이하, 20kg 미만)
+  // keeps its own meaning.
+  const wonBound = /\d ?[천만억]? ?(?:이하|이상|미만|이내|초과|까지|부터)/u;
+  return won.test(text) || wonBound.test(text) || /\p{Sc}|\b(?:budget|price|priced|cost|spend|afford)\b|預算|预算|价格|價格|予算|価格|値段|예산|가격|비용/iu.test(text) ||
+    /(?:^|[^a-z])(?:usd|sgd|gbp|eur|aud|cad|krw|jpy|cny|rmb|hkd|twd|nzd|chf)(?![a-z])/iu.test(text) ||
+    /\d ?(?:[十百千萬万]? ?(?:円|元|塊|块)|台幣|臺幣|달러)/u.test(text) ||
+    /(?:\bmax(?:imum)? |[<>]=? )\d+(?:[.,]\d+)?$/iu.test(text);
+}
+
 /**
  * Only unscoped, validly typed general searches may be answered or supplemented by `catalogNameSearch`.
  * Any store, merchant, brand, category, UCP filter, URL/site restriction, or mismatched currency stays on
@@ -108,13 +133,7 @@ export function isUnscopedSearchArgs(toolArgs, env = process.env) {
   if (!Object.keys(toolArgs).every((k) => UNSCOPED_SEARCH_KEYS.has(k))) return false;
   if (typeof toolArgs.query !== "string" || !toolArgs.query.trim()) return false;
   if (/(?:^|\s)site:\S+|\bhttps?:\/\//i.test(toolArgs.query)) return false;
-  if (
-    catalogIntent.parseBudgetToPriceConstraint(toolArgs.query, {
-      requireMarker: catalogIntent.generalCatalogEnabled(),
-    })
-  ) {
-    return false;
-  }
+  if (hasBudgetScope(toolArgs.query)) return false;
   if (toolArgs.market !== undefined && (typeof toolArgs.market !== "string" || !toolArgs.market.trim())) return false;
   if (toolArgs.currency !== undefined) {
     const expectedCurrency = buyerMarket.resolveServingCurrency(toolArgs.market, env);
@@ -308,9 +327,9 @@ function degradedPrimaryAnswer(page = 1) {
  *
  * @param {object} surface  MCP tool surface ({ tools, callTool, ... })
  * @param {{ env?: object|(() => object), invokeContext?: () => object, isSynthetic?: () => boolean,
- *           searchByName?: (params: object, deps?: object) => Promise<object>, nameRecovery?: object, log?: object }} [options]
+ *           searchByName?: (params: object, deps?: object) => Promise<object>, translateCatalogIntent?: Function, semanticCatalogCandidates?: Function, catalogProductEvidence?: Function, nameRecovery?: object, log?: object }} [options]
  */
-export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthetic, searchByName, nameRecovery, log } = {}) {
+export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthetic, searchByName, translateCatalogIntent, semanticCatalogCandidates, catalogProductEvidence, nameRecovery, log } = {}) {
   if (!surface || typeof surface.callTool !== "function") {
     throw new Error("partnerNameSearchSurface requires a surface with callTool");
   }
@@ -320,11 +339,47 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
     try { if (log && typeof log.warn === "function") log.warn(fields, msg); } catch { /* ignore */ }
   };
 
+  // A process-supplied local translator is available only on the primary
+  // path without a recovery ticket. Tool arguments cannot install one.
+  const runPrimary = typeof translateCatalogIntent === "function" || typeof semanticCatalogCandidates === "function" || typeof catalogProductEvidence === "function"
+    ? params => runSearch(params, { translateCatalogIntent, semanticCatalogCandidates, catalogProductEvidence }) : runSearch;
+
+  // Called only for a withheld native model/local shopping query. Recheck scope here
+  // because the remote adapter serves other tools and caller classes.
+  const localOnly = async (toolArgs) => {
+    const currentEnv = envOf();
+    if (nameSearchModeFor({ env: currentEnv, invokeContext, isSynthetic, warn }) !== "primary") return null;
+    const model = privacy.localCatalogQuery(toolArgs?.query);
+    let screened = null;
+    if (model) {
+      screened = { ...toolArgs, query: model.query };
+    } else if (typeof catalogProductEvidence === "function") {
+      const reviewed = privacy.localReviewedCatalogQuery(toolArgs?.query);
+      if (!reviewed) return null;
+      if (/(?:^|\s)site:\S+|\bhttps?:\/\//i.test(toolArgs.query) || hasBudgetScope(toolArgs.query)) return null;
+      screened = { ...toolArgs, query: "catalog item" };
+    } else {
+      return null;
+    }
+    if (privacy.privateRetailArgs(SEARCH_TOOL, screened) || !isUnscopedSearchArgs(screened, currentEnv)) return null;
+    try {
+      // The direct reader independently rechecks the full query. No
+      // wrapper fallback or recovery, even on errors or empty results.
+      const value = await runPrimary(extractSearchParams(toolArgs));
+      if (!isObj(value) || !Array.isArray(value.products) ||
+          value.metadata?.name_search?.reason === "query_sensitive") return null;
+      return value;
+    } catch {
+      return null;
+    }
+  };
   const view = {};
   const descriptors = Object.getOwnPropertyDescriptors(surface);
   delete descriptors.callTool;
+  delete descriptors[privacy.LOCAL_MODEL_SEARCH];
   delete descriptors.tools;
   Object.defineProperties(view, descriptors);
+  Object.defineProperty(view, privacy.LOCAL_MODEL_SEARCH, { value: localOnly });
   Object.defineProperty(view, "tools", {
     enumerable: true,
     get() { return surface.tools; },
@@ -339,6 +394,8 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
       // Name-primary reads bypass the wrapped commerce surface. Never
       // forward mixed/private fields to it, the SQL reader or recovery.
       if (privacy.privateRetailArgs(toolName, toolArgs)) {
+        const local = await localOnly(toolArgs);
+        if (local) return local;
         return { status: "error", success: false, products: [], total: 0, has_more: false,
           empty_reason: "invalid_request", message: "Provide a product description without personal or trip details." };
       }
@@ -348,7 +405,7 @@ export function partnerNameSearchSurface(surface, { env, invokeContext, isSynthe
       if (mode === "primary") {
         try {
           const recovery = prepareNameRecovery(nameRecovery, { toolArgs, params, envOf, invokeContext, isSynthetic });
-          const primary = recovery ? await runSearch(recovery.params, recovery.deps) : await runSearch(params);
+          const primary = recovery ? await runSearch(recovery.params, recovery.deps) : await runPrimary(params);
           const answer = recovery ? await recovery.finish(primary) : primary;
           if (!isObj(answer)) return degradedPrimaryAnswer(params.page);
           return {

@@ -259,6 +259,7 @@ describe('payment partners never use the relay', () => {
     'src/services/magentoGuestCart.js', // Guest cart preparation on the authorized merchant's own REST and GraphQL endpoints.
     'src/services/cafe24GlobalCatalog.js',
     'src/services/liveMerchantSearchPrice.js',
+    'src/services/shoplineLiveLookup.js', // Signed, read-only catalog Lookup for an authorized Agent.
     'src/services/shopifyVariantResolver.js',
     // Anonymous product discovery only, with the same relay switch and no direct fallback.
     'mcp-server/src/federatedStorefront.js',
@@ -410,6 +411,8 @@ describe('merchant-facing outbound tripwire', () => {
     'src/services/magentoShopper.js': { door_fetch: 1 },
     'src/services/cafe24GlobalCatalog.js': { door_fetch: 1 },
     'src/services/liveMerchantSearchPrice.js': { door_fetch: 1 },
+    // SHOPLINE product and variant verification must follow the merchant relay switch.
+    'src/services/shoplineLiveLookup.js': { door_fetch: 1 },
     'src/services/shopifyVariantResolver.js': { door_fetch: 1 },
     'mcp-server/src/federatedStorefront.js': { door_fetch: 1 }, // One merchant's localized product query.
     'src/services/storefrontProductPage.js': { door_fetch: 1 },
@@ -657,6 +660,62 @@ describe('moved merchant reads follow the switch', () => {
     const doorFetch = createMerchantDoorFetch(PUBLIC_LOOKUP, { logger: { warn() {} } });
     await assert.rejects(doorFetch('https://merchant.example/x'), { code: 'PIVOTA_RELAY_UNCONFIGURED' });
     assert.equal(fetchCalls.length + httpsCalls.length, 0);
+  });
+
+  test('SHOPLINE Lookup follows the relay switch without losing its signed request or time budget', async () => {
+    const { createShoplineLookup } = require('../src/services/shoplineLiveLookup');
+    const { generateKeyPairSync, createHash } = require('node:crypto');
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const kid = 'shopline-test';
+    const agentProfile = 'https://agent.example/.well-known/ucp-agent-feed/chanceai';
+    const env = {
+      UCP_AGENT_PUBLISH_JWKS: '1',
+      UCP_AGENT_SIGNING_KEY_ID: kid,
+      UCP_AGENT_SIGNING_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      UCP_AGENT_FEED_PROFILES_JSON: JSON.stringify([{
+        slug: 'chanceai', enabled: true, profile_url: agentProfile,
+        public_jwk: { ...publicKey.export({ format: 'jwk' }), kid, use: 'sig' },
+      }]),
+      RECALL_SHOPLINE_LOOKUP_ENABLED: 'on',
+      RECALL_SHOPLINE_LOOKUP_HOSTS: 'catalog.example',
+    };
+    const client = createShoplineLookup({ env, lookup: PUBLIC_LOOKUP });
+    const args = {
+      agentSlug: 'chanceai', agentProfile, lookupEndpoint: 'https://catalog.example/v1/lookup',
+      market: 'US', currency: 'USD', timeoutMs: 850,
+      candidates: [{ merchant_id: 'm1', product_id: 'p1', variant_ids: ['v1'] }],
+    };
+    await assert.rejects(client.lookupBatch(args), { code: 'SHOPLINE_LOOKUP_LIVE_DISPATCH_DISABLED' });
+    assert.equal(httpsCalls.length + fetchCalls.length, 0);
+
+    env.RECALL_SHOPLINE_LOOKUP_LIVE_DISPATCH_ENABLED = 'on';
+    await assert.rejects(client.lookupBatch(args), { code: 'ECONNRESET' });
+    assert.equal(httpsCalls.length, 1);
+    assert.equal(httpsCalls[0].hostname, 'catalog.example');
+    assert.equal(fetchCalls.length, 0);
+
+    process.env.MERCHANT_DOOR_RELAY = 'on';
+    await assert.rejects(client.lookupBatch(args), { code: 'PIVOTA_RELAY_UNCONFIGURED' });
+    assert.equal(httpsCalls.length, 1, 'a missing relay URL cannot trigger direct fallback');
+    assert.equal(fetchCalls.length, 0);
+
+    process.env.MERCHANT_DOOR_RELAY_URL = RELAY;
+    stubFetch(() => ({ json: { items: [] } }));
+    assert.deepEqual(await client.lookupBatch(args), { status: 200, items: [] });
+    assert.equal(httpsCalls.length, 1, 'no direct socket while the relay is on');
+    assert.equal(relayHops().length, 1);
+    const payload = JSON.parse(relayHops()[0].init.body);
+    assert.equal(payload.url, args.lookupEndpoint);
+    assert.equal(payload.method, 'POST');
+    assert.equal(payload.timeout_ms, args.timeoutMs);
+    const body = Buffer.from(payload.body_b64, 'base64');
+    assert.deepEqual(JSON.parse(body.toString()), { market: 'US', currency: 'USD', items: args.candidates });
+    const headers = Object.fromEntries(payload.headers);
+    assert.equal(headers['ucp-agent'], `profile="${agentProfile}"`);
+    assert.match(headers['signature-input'], /"ucp-agent"/);
+    assert.ok(headers.signature);
+    assert.equal(headers['content-digest'], `sha-256=:${createHash('sha256').update(body).digest('base64')}:`);
+    assert.equal(headers.authorization, undefined);
   });
 
   test('the buyer client sends its per-call budget (default 15 s) to the relay', async () => {

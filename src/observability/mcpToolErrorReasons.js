@@ -66,6 +66,8 @@ const MCP_TOOL_ERROR_REASONS = Object.freeze([
   'order_cancel_not_available',
   // A used session whose claim names no order.
   'checkout_session_order_outcome_unknown',
+  // Production purchases are not enabled for this agent yet: finish onboarding on the developer Go-Live page.
+  'agent_go_live_required',
 ]);
 
 const LISTED = new Set(MCP_TOOL_ERROR_REASONS);

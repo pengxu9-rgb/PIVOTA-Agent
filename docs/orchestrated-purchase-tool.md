@@ -615,15 +615,25 @@ buyer. Never substitute catalog values, change the payment route, infer
 buyer consent or send these fields to `start_purchase`. Only report a
 completed order after `get_order` confirms completion.
 
-Keep long numeric IDs and UUIDs as strings. A SHOPLINE result requires an
-exact single-tenant host and a matching variant in the backend witness.
+Keep long numeric IDs and UUIDs as strings. For a one-unit US guest preview,
+`prepare_purchase` can also take a literal `/products/<handle>?sku=<long-id>`
+SHOPLINE link or a Shoplazza `/products/<handle>?variant=<uuid>` link.
+Use a single selector and no fragment. Only a direct SHOPLINE tenant
+(`<store>.myshopline.com`) may also include one literal `country=US`
+before or after `sku`. The gateway preserves the requested US market and
+requires fresh tenant evidence from the plain URL. Localized paths stay
+unsupported. Never strip a locale or infer the buyer's market. A separate variant ID
+must agree. The signed preview must identify the corresponding SHOPLINE
+tenant or pinned domain, or a matching Shoplazza AJAX selection. If this
+evidence is missing, stop. For a later authorized start use the returned
+plain product URL and approved variant ID. Never pass the advisory as input.
 Shoplazza and independent merchants with supported static forms return
 `form`. A read can succeed while preparation remains unavailable. Do not
 construct a cart link or retry with a default variant. The merchant retains
 payment and fulfillment. ACP and partner execution retain their separate gates.
 
 Use a clean canonical product URL. The backend supports exact Shopify variants,
-simple WooCommerce products, single-SKU BigCommerce products and verified
+simple WooCommerce products and fully specified variations, single-SKU BigCommerce products and verified
 platform-independent Product and Offer markup. A checkout template is optional.
 The backend can bind a single add-to-cart form instead. Examples include
 `/p/<slug>`, `/shop/<category>/<slug>` and `/catalog/product/<slug>.html`.
