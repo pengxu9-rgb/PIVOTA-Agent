@@ -950,6 +950,35 @@ function makeGetOffers(deps = {}) {
     offers = await mintLiveCarts(offers, {
       fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
     });
+    // The synchronous supplier lane owns its entire decision, including vetoes.
+    // Never run another seller search after a refused seller, mismatched option,
+    // suppressed listing or withheld candidate. Neither lane can undo the other.
+    let discovered = false;
+    const catalogCap = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 10, 10));
+    const available = offers.some(o => o?.merchant_price_verified === true && o.stock_verified === true && o.in_stock === true);
+    if (typeof deps.discoverCatalogSeller === 'function' && variantIdEnabled && hasProductId && !partner
+        && liveLaneCall?.mode !== 'on' && !withheldOtherVariant && !withheldUnverified && !withheld
+        && !res?.suppression_reason && !res?.suppressed && !res?.commerce_suppressed && !liveReadThrew
+        && !servedOrFlagged.some(o => o?.suppression_reason || o?.suppressed || o?.commerce_suppressed || o?.serving_eligible === false)
+        && !p.merchant_id && !p.product_group_id && market === 'US' && marketCurrency === 'USD'
+        && p.market_assumed !== true && (!p.variant_id || namedVariant) && !links?.size
+        && fetchArgs.include_live_verification && typeof readOffersLive === 'function'
+        && (!available || offers.length < catalogCap)) {
+      try {
+        const extra = await deps.discoverCatalogSeller({
+          productId, namedVariant, existing: [...servedOrFlagged, ...offers], fetchOffers, readOffersLive,
+          stillEligible: agent => liveVerificationOptIn() && (!ctx?.catalogSellerEligible || ctx.catalogSellerEligible(agent)),
+          offerIsVariant, checkSellerOffers: ctx?.checkSellerOffers, log,
+        });
+        if (extra?.current()) {
+          const kept = offers.filter(o => !extra.replaces.includes(o));
+          offers = available ? [...kept, extra.offer] : [extra.offer, ...kept].slice(0, catalogCap);
+          discovered = true;
+        }
+      } catch {
+        log('get_offers_catalog_discovery', { error: true });
+      }
+    }
     const subjectStatus = subjectResolution ? subjectResolution.status : null;
     // LIVE_LANE_SERVE=on or LIVE_LANE_SERVE_AGENT_IDS: bounded synchronous serve before returning.
     // Unsampled; runs only on eligible partner-door calls with a declared market and status not unavailable/ambiguous.
@@ -1039,30 +1068,6 @@ function makeGetOffers(deps = {}) {
         } catch {
           liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'error' };
         }
-      }
-    }
-    // Only for an unscoped signature. Keep verified results and
-    // seller refusals intact. Do not recurse into get_offers or its cart signer.
-    let discovered = false;
-    const catalogCap = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 10, 10));
-    const available = offers.some(o => o?.merchant_price_verified === true && o.stock_verified === true && o.in_stock === true);
-    if (typeof deps.discoverCatalogSeller === 'function' && variantIdEnabled && hasProductId && !partner
-        && !p.merchant_id && !p.product_group_id && market === 'US' && marketCurrency === 'USD'
-        && p.market_assumed !== true && (!p.variant_id || namedVariant) && !links?.size
-        && fetchArgs.include_live_verification && typeof readOffersLive === 'function'
-        && (!available || offers.length < catalogCap)) {
-      try {
-        const extra = await deps.discoverCatalogSeller({
-          productId, namedVariant, existing: [...servedOrFlagged, ...offers], fetchOffers, readOffersLive,
-          offerIsVariant, checkSellerOffers: ctx?.checkSellerOffers, log,
-        });
-        if (extra) {
-          const kept = offers.filter(o => !extra.replaces.includes(o));
-          offers = available ? [...kept, extra.offer] : [extra.offer, ...kept].slice(0, catalogCap);
-          discovered = true;
-        }
-      } catch {
-        log('get_offers_catalog_discovery', { error: true });
       }
     }
     const offerCount = offers.length + (links?.size || 0);

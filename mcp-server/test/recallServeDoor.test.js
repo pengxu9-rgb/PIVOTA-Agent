@@ -571,3 +571,25 @@ test("other sources' rows are shown as they come, whatever our own search remove
   assert.deepEqual(await titles({}), all);
   assert.deepEqual(await titles({ safety: { risk_level: "warn", contraindications_blocked: ["contraindicated_products:2"] } }), all);
 });
+
+test("catalog proof eligibility follows current recall enrollment, caller and deadline", async () => {
+  const env = { ...ENV, RECALL_SELLER_PROOF: "on" };
+  let agent = AGENT;
+  let time = 0;
+  const door = recallServeSurface({ callTool: (_name, _args, _request, context) => context.catalogSellerEligible },
+    { env, invokeContext: () => ctx(agent)(), now: () => time, getSellerProof: () => ({}) });
+  const eligible = await door.callTool("get_offers", {});
+  assert.equal(eligible(AGENT), true);
+  assert.equal(eligible(OTHER), false);
+  env.RECALL_SERVE_AGENT_IDS = OTHER;
+  assert.equal(eligible(AGENT), false);
+  env.RECALL_SERVE_AGENT_IDS = AGENT;
+  agent = OTHER;
+  assert.equal(eligible(AGENT), false);
+  agent = AGENT;
+  env.RECALL_SELLER_PROOF = "off";
+  assert.equal(eligible(AGENT), false);
+  env.RECALL_SELLER_PROOF = "on";
+  time = 5001;
+  assert.equal(eligible(AGENT), false);
+});

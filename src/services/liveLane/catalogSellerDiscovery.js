@@ -15,9 +15,30 @@ const RUN = Symbol('catalog seller discovery');
 const bare = host => String(host || '').toLowerCase().replace(/^www\./, '');
 const text = value => typeof value === 'string' ? value.trim() : '';
 
+function usPage(url) {
+  const seen = new Set();
+  for (const [raw, value] of url.searchParams) {
+    const key = raw.trim().toLowerCase();
+    if (key === 'selling_plan') return false;
+    if (!['country', 'currency', 'market', 'variant', 'sku'].includes(key)) continue;
+    if (seen.has(key) || raw !== key) return false;
+    seen.add(key);
+    if (key === 'currency' && value !== 'USD') return false;
+    if ((key === 'country' || key === 'market') && value !== 'US') return false;
+  }
+  return !(seen.has('variant') && seen.has('sku'));
+}
+
+function usEvidence(row) {
+  return !row || ((row.country == null || row.country === 'US')
+    && (row.market == null || row.market === 'US')
+    && (row.currency == null || row.currency === 'USD'));
+}
+
 function productPage(raw, variant, anchor = false) {
   try {
     const url = new URL(raw);
+    if (!usPage(url)) return null;
     const handle = productHandleFromUrl(url.href);
     const selector = urlPinnedVariant(url.href);
     if (selector.conflict || (selector.variantId && ((!anchor && selector.selectorParam !== 'variant') || selector.variantId !== variant))) return null;
@@ -26,6 +47,28 @@ function productPage(raw, variant, anchor = false) {
     if ((!handle && !(anchor && selector.variantId === variant && selector.selectorParam === 'sku')) || url.protocol !== 'https:' || url.port || url.username || url.password) return null;
     return { host: bare(url.hostname), handle };
   } catch { return null; }
+}
+
+// A URL supplying a variant is also a claim about its store and product.
+// Relative JSON-LD identifiers resolve against the listing's own page.
+function sameOption(raw, variant, page, base) {
+  if (numericVariantId(raw) !== variant) return false;
+  if (!String(raw).includes('variant=')) return true;
+  return matchesPage(raw, variant, page, base);
+}
+
+function matchesPage(raw, variant, page, base) {
+  if (raw == null) return true;
+  try {
+    const other = productPage(new URL(raw, base).href, variant);
+    return Boolean(page?.handle && other?.handle === page.handle && other.host === page.host);
+  } catch { return false; }
+}
+
+function eligibleRow(row) {
+  return row && usEvidence(row) && !row.suppression_reason && !row.suppressed
+    && !row.commerce_suppressed && row.transaction_ready !== false && !row.source_unavailable_v1
+    && row.current_own_offer_status !== 'unavailable' && row.sync_status !== 'archived' && row.serving_eligible !== false;
 }
 
 // Do not truncate at separators: a trailing word may mean refill, set or
@@ -56,16 +99,17 @@ function implicitItem(product, option) {
   const variant = text(option?.variant_id);
   if (product.variants.length !== 1 || option?.hidden_from_selector !== true
       || option.title !== '' || !Array.isArray(option.options) || option.options.length
-      || option.current_own_offer_status === 'unavailable' || product.product_line_options?.length > 1
+      || product.product_line_options?.length > 1
       || !/^[0-9]{6,20}$/.test(variant) || product.default_variant_id !== variant
       || !/^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9_-]{5,40}$/.test(sku)) return null;
   const page = productPage(product.destination_url, variant);
-  return page ? { product, variant, sku, label: '', ...page } : null;
+  return page && matchesPage(option.url, variant, page, product.destination_url)
+    ? { product, variant, sku, label: '', ...page } : null;
 }
 
 function selected(product, signature, id, label) {
   if (!SIGNATURE.test(signature) || product?.pivota_signature_id !== signature
-      || product.serving_eligible !== true || product.source !== 'external_seed'
+      || !eligibleRow(product) || product.serving_eligible !== true || product.source !== 'external_seed'
       || !text(product.merchant_id) || !text(product.brand) || !text(product.title)
       || !Array.isArray(product.variants)) return null;
   const variants = product.variants;
@@ -73,7 +117,7 @@ function selected(product, signature, id, label) {
   if (!id && !label && variants.length !== 1) return null;
   const matching = variants.filter(v => label ? literal(v?.title) === label
     : !id || numericVariantId(v?.variant_id) === id);
-  if (matching.length !== 1) return null;
+  if (matching.length !== 1 || !eligibleRow(matching[0])) return null;
   if (matching[0]?.hidden_from_selector) {
     const item = !id && !label && implicitItem(product, matching[0]);
     return item ? { signature, ...item } : null;
@@ -85,7 +129,8 @@ function selected(product, signature, id, label) {
       || variants.filter(v => literal(v?.title) === name).length !== 1
       || variants.filter(v => numericVariantId(v?.variant_id) === variant).length !== 1) return null;
   const page = productPage(product.destination_url, variant, !label);
-  if (!page) return null;
+  if (!page || !sameOption(option.variant_id, variant, page, product.destination_url)
+      || !matchesPage(option.url, variant, page, product.destination_url)) return null;
   return { signature, product, variant, name, label: option.title, ...page };
 }
 
@@ -100,7 +145,7 @@ function listingRefs(anchor, pages) {
   const refs = new Map();
   for (const page of pages) {
     for (const row of (page?.products || []).slice(0, 10)) {
-      if (!row) continue;
+      if (!eligibleRow(row)) continue;
       // Search display prefixes may differ from the seller's actual title.
       // Relax only candidate retrieval. Recheck the full detail before offers.resolve.
       const unprefixed = p => ({ ...p, title: text(p.title).replace(/^\[[^\]]+\]\s*/, '') });
@@ -108,7 +153,8 @@ function listingRefs(anchor, pages) {
           && !sameTitle(unprefixed(anchor.product), unprefixed(row))) continue;
       const siblings = Array.isArray(row.other_seller_listings) ? row.other_seller_listings.slice(0, MAX_DETAILS) : [];
       for (const listing of [row, ...siblings]) {
-        const id = listing?.pivota_signature_id;
+        if (!eligibleRow(listing)) continue;
+        const id = listing.pivota_signature_id;
         const merchant = text(listing?.merchant_id);
         if (!merchant || !SIGNATURE.test(id) || id === anchor.signature || refs.has(id)
             || merchant === anchor.product.merchant_id) continue;
@@ -135,14 +181,18 @@ function candidateFor(anchor, ref, product) {
     platform: 'external_seed', merchant_id: ref.merchant, product_url: product.destination_url,
     source_variant_id: candidate.variant, merchant_domain: candidate.host,
   }, { servingMarket: 'US', servingCurrency: 'USD' });
-  return { ...candidate, binding };
+  return { ...candidate, binding, merchant: ref.merchant };
 }
 
 function boundOffer(offer, candidate, offerIsVariant) {
   const spec = offer?.execution_spec;
   const id = candidate.binding.source_variant_id;
   if (candidate.binding.store_domain !== candidate.host || id !== candidate.variant) return false;
-  if (!spec || offer.purchase_route !== 'affiliate_outbound' || offer.currency !== 'USD'
+  if (!eligibleRow(offer) || !eligibleRow(offer.source) || !eligibleRow(spec)
+      || !usEvidence(offer.requires_live_verification) || !usEvidence(offer.live_read)
+      || (spec.expected_currency != null && spec.expected_currency !== 'USD')
+      || (offer.source.domain && bare(offer.source.domain) !== candidate.host)
+      || offer.purchase_route !== 'affiliate_outbound' || offer.currency !== 'USD'
       || offer.source?.type !== 'external_seed' || offer.source.variant_match !== 'exact'
       || !offerIsVariant(offer, id) || bare(spec.merchant_domain) !== candidate.host
       || bare(offer.merchant_id) !== candidate.host) return false;
@@ -151,22 +201,43 @@ function boundOffer(offer, candidate, offerIsVariant) {
       || spec.variant_id || offer.cart_prefilled || offer.requires_live_verification)) return false;
   const ids = [spec.variant_id, offer.source.live_lookup_variant_id,
     offer.requires_live_verification?.lookup_variant_id].filter(v => v != null);
-  if (!ids.length || ids.some(v => numericVariantId(v) !== id) || numericVariantId(offer.source.variant_id) !== id) return false;
-  if (String(offer.source.variant_id).includes('variant=')) {
-    const source = productPage(new URL(offer.source.variant_id, spec.pdp_url).href, id);
-    if (source?.host !== candidate.host || source.handle !== candidate.handle) return false;
-  }
+  if (!ids.length || ![...ids, offer.source.variant_id].every(v =>
+    sameOption(v, id, candidate, spec.pdp_url))) return false;
   for (const raw of [spec.pdp_url, offer.source.canonical_url, offer.source.destination_url]) {
     const page = productPage(raw, id);
     if (page?.host !== candidate.host || page.handle !== candidate.handle) return false;
   }
   if (spec.cart_url) {
     const cart = new URL(spec.cart_url);
-    if (cart.protocol !== 'https:' || cart.port || cart.username || cart.password
+    if (!usPage(cart) || cart.searchParams.has('variant') || cart.searchParams.has('sku')
+        || cart.protocol !== 'https:' || cart.port || cart.username || cart.password
         || bare(cart.hostname) !== candidate.host || cart.searchParams.getAll('country').join() !== 'US'
         || cart.pathname !== '/cart/' + id + ':1' || cart.searchParams.has('selling_plan')) return false;
   }
   return true;
+}
+
+// Inspect the seller's actual option before the common reader projects
+// price and stock. A matching parent title cannot overrule an option label.
+function acceptsAnswer(payload, candidate) {
+  if (!usEvidence(payload) || !Array.isArray(payload?.products)) return false;
+  let found = false;
+  for (const product of payload.products) {
+    for (const variant of product?.variants || []) {
+      if (numericVariantId(variant?.id) !== candidate.variant) continue;
+      if (found || !usEvidence(product) || !usEvidence(variant)
+          || !matchesPage(variant.url, candidate.variant, candidate, candidate.product.destination_url)
+          || !sameOption(variant.id, candidate.variant, candidate, candidate.product.destination_url)
+          || !usEvidence(variant.price) || variant.price?.currency !== 'USD') return false;
+      found = true;
+      const label = literal(variant.title);
+      if (candidate.sku) {
+        if (label && !['default', 'defaulttitle'].includes(label)) return false;
+        if (variant.sku != null && variant.sku !== candidate.sku) return false;
+      } else if (label && label !== candidate.name) return false;
+    }
+  }
+  return found;
 }
 
 function verified(offer, candidate, now) {
@@ -187,13 +258,15 @@ function verified(offer, candidate, now) {
 // unavailability is a refusal for a newly introduced seller.
 function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process.env, now = Date.now }) {
   return async function discover({ productId, namedVariant, existing, fetchOffers, readOffersLive,
-    offerIsVariant, checkSellerOffers, log }) {
+    offerIsVariant, checkSellerOffers, stillEligible, log }) {
     const call = doorCall?.();
     if (!call?.door || call.synthetic || call.memo.has(RUN) || !SIGNATURE.test(productId)
         || typeof checkSellerOffers !== 'function' || !env.GET_OFFERS_CATALOG_SELLER_AGENT_IDS
         || isSandbox(env) || stopDialOn(env)) return null;
-    const agent = servedAgentIdOf(context());
-    if (!agent || !env.GET_OFFERS_CATALOG_SELLER_AGENT_IDS.split(',').map(s => s.trim()).includes(agent)) return null;
+    const initial = context();
+    const mode = initial?.auth_mode;
+    const agent = servedAgentIdOf(initial);
+    if (!agent) return null;
     if (namedVariant && !/^(?:gid:\/\/shopify\/ProductVariant\/)?[0-9]{6,20}$/.test(namedVariant)) return null;
     const requested = namedVariant ? numericVariantId(namedVariant) : null;
     const deadline = call.startedAtMs + 5000;
@@ -201,12 +274,22 @@ function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process
     call.memo.set(RUN, true);
     const controller = new AbortController();
     const { signal } = controller;
-    const active = () => !signal.aborted && !stopDialOn(env) && now() < deadline;
+    // Bind this operation to the same door, identity and current controls.
+    // Re-evaluate at dispatch and delivery, including after async seller proof.
+    const eligible = () => {
+      const current = context();
+      return doorCall() === call && !call.synthetic && current?.auth_mode === mode
+        && servedAgentIdOf(current) === agent && (!stillEligible || stillEligible(agent))
+        && !isSandbox(env) && !stopDialOn(env) && now() < deadline
+        && (env.GET_OFFERS_CATALOG_SELLER_AGENT_IDS || '').split(',').some(s => s.trim() === agent);
+    };
+    const active = () => !signal.aborted && eligible();
     const counts = { queries: 0, listings: 0, matched: 0, reads: 0 };
     const detail = async id => {
       if (!active()) return null;
       const result = await invoke('get_product_detail', { product: { product_id: id }, market: 'US' }, {}, { signal });
-      return result?.degraded_reads?.length ? null : result?.product;
+      return !eligibleRow(result) || result.degraded_reads?.length || result.actions?.length === 0
+        ? null : result.product;
     };
     async function attempt() {
       const anchor = selected(await detail(productId), productId, requested);
@@ -214,7 +297,7 @@ function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process
       const queries = queriesFor(anchor);
       counts.queries = queries.length;
       const pages = await Promise.allSettled(queries.map(query =>
-        invoke('find_products_multi', { search: { query, page_size: 10, market: 'US' } }, {}, { signal })));
+        active() && invoke('find_products_multi', { search: { query, page_size: 10, market: 'US' } }, {}, { signal })));
       const refs = listingRefs(anchor, pages.map(r => r.value));
       counts.listings = refs.length;
       const details = await Promise.allSettled(refs.map(async ref => candidateFor(anchor, ref, await detail(ref.id))));
@@ -230,28 +313,51 @@ function createCatalogSellerDiscovery({ invoke, context, doorCall, env = process
       counts.matched = candidates.length;
       if (!candidates.length || !active()) return null;
       const resolved = await Promise.allSettled(candidates.map(async candidate => {
+        if (!active()) return null;
         const result = await fetchOffers({ product_id: candidate.signature, variant_id: candidate.variant,
           market: 'US', limit: 3, include_live_verification: true, signal });
+        if (!eligibleRow(result) || result.degraded_reads?.length) return null;
         // The resolver cuts its result before the gateway checks the requested variant.
         const matches = result?.offers?.slice(0, 3).filter(o => boundOffer(o, candidate, offerIsVariant));
         return matches?.length === 1 ? { offer: matches[0], candidate } : null;
       }));
       const pairs = resolved.map(r => r.value).filter(Boolean);
       if (!pairs.length || !active()) return null;
+      const remainsBound = (o, c) => {
+        const original = selected(anchor.product, productId, requested);
+        const same = (x, y) => x && x.host === y.host && x.handle === y.handle
+          && x.variant === y.variant && x.name === y.name && x.sku === y.sku;
+        if (!same(original, anchor)) return false;
+        const ref = { id: c.signature, merchant: c.merchant };
+        return same(candidateFor(original, ref, c.product), c) && boundOffer(o, c, offerIsVariant);
+      };
+      const byOffer = new Map(pairs.map(p => [p.offer, p.candidate]));
+      const catalogGuard = {
+        allowed(offer, host, variant) {
+          const c = byOffer.get(offer);
+          return active() && c && c.host === bare(host) && c.variant === variant
+            && remainsBound(offer, c);
+        },
+        accepts: (offer, payload) => acceptsAnswer(payload, byOffer.get(offer)),
+      };
       counts.reads = pairs.length;
-      const live = await readOffersLive(pairs.map(p => p.offer), { market: 'US', currency: 'USD', freshMerchantRead: true });
+      const live = await readOffersLive(pairs.map(p => p.offer),
+        { market: 'US', currency: 'USD', freshMerchantRead: true, catalogGuard });
       if (!active() || live?.offers?.length !== pairs.length) return null;
-      const valid = live.offers.filter((o, i) => boundOffer(o, pairs[i].candidate, offerIsVariant)
-        && verified(o, pairs[i].candidate, now()));
-      if (!valid.length) return null;
+      const approved = (o, c) => remainsBound(o, c) && verified(o, c, now());
+      const valid = live.offers.filter((o, i) => approved(o, pairs[i].candidate));
+      if (!valid.length || !active()) return null;
+      const prices = new Map(valid.map(o => [o, o.price]));
       const denied = await checkSellerOffers(valid, 'US', { requireDecision: true });
       if (!active() || !(denied instanceof Map)) return null;
-      const accepted = live.offers.find((o, i) => valid.includes(o) && !denied.has(o)
-        && verified(o, pairs[i].candidate, now()));
-      if (!accepted) return null;
+      const index = live.offers.findIndex((o, i) => prices.get(o) === o.price && !denied.has(o)
+        && approved(o, pairs[i].candidate));
+      if (index < 0) return null;
+      const accepted = live.offers[index];
       const store = bare(accepted.execution_spec.merchant_domain);
-      return { offer: accepted, replaces: existing.filter(o => o?.live_read?.status === 'skipped'
-        && bare(o?.execution_spec?.merchant_domain || o?.merchant_id) === store) };
+      return { offer: accepted, current: () => eligible() && prices.get(accepted) === accepted.price && approved(accepted, pairs[index].candidate),
+        replaces: existing.filter(o => o?.live_read?.status === 'skipped'
+          && bare(o?.execution_spec?.merchant_domain || o?.merchant_id) === store) };
     }
     let timer;
     let result = null;

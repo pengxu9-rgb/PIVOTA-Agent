@@ -47,23 +47,31 @@ function setup(change = () => {}) {
     },
   });
   const reader = createUcpLiveOfferReader({ now: clock, mode: 'enforce', ucpClient: {
-    discoverEndpoint: async origin => ({ mcpEndpoint: origin + '/api/ucp/mcp' }),
+    discoverEndpoint: async origin => {
+      state.atEndpoint?.();
+      return { mcpEndpoint: origin + '/api/ucp/mcp' };
+    },
     lookupCatalog: async (_url, { ids }) => {
       state.lookups++;
+      state.atLookup?.();
       assert.deepEqual(ids, ['gid://shopify/ProductVariant/' + other]);
       const data = { ucp: { version: '2026-08-25' }, products: [{
         id: 'gid://shopify/Product/12345', handle: state.handle, variants: [{
-          id: ids[0], price: { amount: 1799, currency: state.currency }, availability: { available: state.stock },
+          id: ids[0], title: state.liveTitle || '40ml', price: { amount: 1799, currency: state.currency }, availability: { available: state.stock },
         }],
       }] };
       return { ok: true, status: 200, response: { jsonrpc: '2.0', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } } };
     },
   } });
-  const get = makeGetOffers({ now: clock, discoverCatalogSeller, readOffersLive: state.readOffersLive || reader.readOffers,
-    liveVerificationOptIn: () => true, variantIdEnabled: true, log: (event, fields) => state.events.push([event, fields]),
+  const get = makeGetOffers({ now: clock, liveLane: state.liveLane, discoverCatalogSeller, readOffersLive: state.readOffersLive || reader.readOffers,
+    liveVerificationOptIn: () => true, variantIdEnabled: true, log: (event, fields) => {
+      state.events.push([event, fields]);
+      if (event === 'get_offers_catalog_discovery') state.atDelivery?.();
+    },
     fetchOffers: async args => {
       if (args.product_id === a) return { offers: state.empty ? [] : [base] };
       state.resolved++;
+      state.atResolve?.();
       assert.equal(args.product_id, b);
       assert.equal(args.variant_id, other);
       assert.equal(args.limit, 3);
@@ -71,7 +79,8 @@ function setup(change = () => {}) {
     },
   });
   const proof = async (offers, market, options) => {
-    if (!options?.requireDecision) return new Map();
+    if (!options?.requireDecision) return state.refuseBase ? new Map([[offers[0], { reason: 'seller_blocked' }]]) : new Map();
+    state.atProof?.(offers[0]);
     assert.equal(market, 'US');
     return state.seller === 'missing' ? null : state.seller === 'deny' ? new Map([[offers[0], {}]]) : new Map();
   };
@@ -248,4 +257,105 @@ test('implicit referrals still require stock, handle and an affirmative seller d
     assert.equal(state.lookups, 1);
     assert.equal(answer.metadata.catalog_seller_discovery, undefined);
   }
+});
+
+test('the same API key or hosted caller must remain eligible through dispatch, proof and delivery', async () => {
+  const hosted = () => ({ auth_mode: 'mcp_oauth', hostedAgentId: () => agent });
+  assert.equal((await setup(s => { s.auth = hosted(); }).run()).metadata.catalog_seller_discovery.verified, 1);
+  for (const step of ['atResolve', 'atEndpoint', 'atLookup', 'atProof', 'atDelivery']) {
+    const revokeHosted = s => { s.auth.hostedAgentId = () => null; };
+    for (const revoke of [
+      s => { s.env.GET_OFFERS_CATALOG_SELLER_AGENT_IDS = ''; },
+      s => { s.env.LIVE_LANE_STOP = 'on'; },
+      s => { s.auth.auth_degraded = true; },
+      s => { s.auth.agent_id = 'agent_1111111111111111'; },
+      s => { s.alt.commerce_suppressed = true; },
+      s => { s.product.variants[0].title = '20ml'; },
+      s => { s.offer.source.canonical_url = 'https://alien.example/products/serum'; },
+      revokeHosted,
+    ]) {
+      const { state, run } = setup(s => {
+        if (revoke === revokeHosted) s.auth = hosted();
+        s[step] = () => revoke(s);
+      });
+      const result = await run();
+      assert.equal(result.metadata.catalog_seller_discovery, undefined, step);
+      assert.equal(result.best_offer.value.merchant_id, 'first.example');
+      assert.equal(state.lookups, ['atResolve', 'atEndpoint'].includes(step) ? 0 : 1);
+    }
+  }
+});
+
+test('a URL variant must independently name its own store, page, option and US market', async () => {
+  for (const side of ['product', 'alt']) {
+    const id = side === 'product' ? v : other;
+    const domain = side === 'product' ? 'first.example' : host;
+    for (const wrong of ['https://alien.example/products/serum', 'https://' + domain + '/products/other',
+      '/products/serum?currency=EUR', '?country=CA', '?country=US&country=CA', '?currency=USD&Currency=CAD']) {
+      const { run, state } = setup(s => {
+        s[side].variants[0].variant_id = wrong + (wrong.includes('?') ? '&' : '?') + 'variant=' + id;
+      });
+      assert.equal((await run()).metadata.catalog_seller_discovery, undefined);
+      assert.equal(state.lookups, 0);
+    }
+  }
+  const { run } = setup(s => {
+    s.product.variants[0].variant_id = '?variant=' + v;
+    s.alt.variants[0].variant_id = url + '?variant=' + other;
+  });
+  assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
+});
+
+test('page, seller, product, option or currency contradictions veto a new seller', async () => {
+  for (const change of [
+    s => { s.alt.destination_url += '?country=CA'; },
+    s => { s.offer.execution_spec.pdp_url += '?currency=EUR'; },
+    s => { s.offer.source.destination_url += '?country=CA&currency=CAD'; },
+    s => { s.offer.execution_spec.cart_url += '&currency=EUR'; },
+    s => { s.offer.source.canonical_url += '?selling_plan=1'; },
+    s => { s.alt.variants[0].url = '/products/other'; },
+    s => { s.alt.sync_status = 'archived'; },
+    s => { s.product.suppression_reason = 'removed'; },
+    s => { s.offer.commerce_suppressed = true; },
+    s => { s.alt.current_own_offer_status = 'unavailable'; },
+    s => { s.liveTitle = '10ml'; },
+    s => { s.atProof = o => { o.price = 1; }; },
+    s => { s.atProof = o => { o.execution_spec.pdp_url += '?country=CA'; }; },
+  ]) {
+    const { run } = setup(change);
+    assert.equal((await run()).metadata.catalog_seller_discovery, undefined);
+  }
+});
+
+test('catalog discovery cannot undo a supplier decision, suppression, option veto or seller refusal', async () => {
+  for (const change of [
+    s => { s.base.source.variant_id = '99999999'; },
+    s => { s.base.commerce_suppressed = true; },
+    s => { s.refuseBase = true; },
+    s => { s.liveLane = { observe() {}, mode: () => 'on', doorCall: partnerDoorCall,
+      serve: async () => ({ offers: [], metadata: { status: 'no_candidates' } }) }; },
+  ]) {
+    const { run, state } = setup(change);
+    const answer = await run();
+    assert.equal(state.calls.length, 0);
+    assert.equal(answer.metadata.catalog_seller_discovery, undefined);
+    assert(answer.signals.length <= request.limit);
+  }
+});
+
+test('a queued seller lookup checks permission again when the slot becomes available', async () => {
+  const { createLookupCore } = require('../src/services/ucpLiveOfferRead');
+  let release;
+  const block = new Promise(resolve => { release = resolve; });
+  let sent = 0;
+  const core = createLookupCore({ maxConcurrent: 1, now: () => now,
+    ucpClient: { lookupCatalog: async () => { sent++; await block; return { ok: false }; } } });
+  const first = core.lookup(host, url, [v], 'US', { requestOnly: true }).catch(() => {});
+  let allowed = true;
+  const queued = core.lookup(host, url, [other], 'US', { requestOnly: true, canRead: () => allowed });
+  allowed = false;
+  release();
+  await first;
+  await assert.rejects(queued, /read_cancelled/);
+  assert.equal(sent, 1);
 });

@@ -482,8 +482,14 @@ export function recallServeSurface(surface, { dialect = "mcp", log, invokeContex
       const { id: agentId, shoplineId: shoplineAgentId } = caller;
       if (toolName === "get_offers") {
         const deadline = now() + BUDGET_MS;
-        rest[1] = { ...rest[1], checkSellerOffers: (offers, market, { requireDecision = false } = {}) =>
-          checkOffers(offers, market, { getSellerProof: proof, deadline, now, requireDecision }) };
+        rest[1] = { ...rest[1],
+          catalogSellerEligible: (id) => {
+            const current = currentCaller();
+            return id === agentId && current?.id === agentId && current.mode === caller.mode
+              && env.RECALL_SELLER_PROOF === "on" && !platform.isSandbox(env) && now() < deadline;
+          },
+          checkSellerOffers: (offers, market, { requireDecision = false } = {}) =>
+            checkOffers(offers, market, { getSellerProof: proof, deadline, now, requireDecision }) };
         return surface.callTool(toolName, toolArgs, ...rest);
       }
       let args = isObj(toolArgs) ? toolArgs : {};
