@@ -132,18 +132,200 @@ function numericVariantId(v) {
  *   - a `selling_plan` makes it a SUBSCRIPTION offer of the variant, priced at the plan: nothing.
  */
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const SELECTOR_FRAGMENT_RE = /(?:^|[&#;?])(?:(?:selected_?)?(?:variant|sku)(?:_?id)?|product_variant|selling_?plan(?:_?id)?|option_?values(?:\[\])?)\s*=/i;
-const SELECTOR_ASSIGN_RE = /(?:(?:selected_?)?(?:variant|sku)(?:_?id)?|product_variant|selling_?plan(?:_?id)?|option_?values(?:\[\])?)\s*=/i;
-// Same keys as unsupported_url_selector in handover_variant_identity.py.
-// Option value IDs require a separate mapping even when variant= is also present.
+const TRAILING_BRACKETS_RE = /(?:\[[^\]]*\])+$/;
+const SELECTOR_KEY_SEP_RE = /[\s_+-]+/g;
+const FRAGMENT_SPLIT_RE = /[&#;?!,/]+/;
+const FRAGMENT_KEY_TRIM_RE = /^[ \t\r\n"'{}()]+|[ \t\r\n"'{}()]+$/g;
+// Same keys as _UNSUPPORTED_SELECTOR_KEYS in handover_variant_identity.py.
+// Option value IDs, SKUs, subscription plans, and alternate variant keys require
+// independent proof even when `variant=` is also present.
 const FORBIDDEN_SELECTOR_PARAMS = new Set([
-  'sellingplan', 'sellingplanid', 'optionvalues', 'optionvalues[]',
-  'sku', 'sku[]', 'skuid', 'selectedsku', 'selectedskuid', 'productsku', 'variantsku',
-  'variant[]', 'variantid', 'selectedvariant', 'selectedvariantid', 'productvariant',
+  'sellingplan', 'sellingplanid',
+  'optionvalue', 'optionvalues', 'optionvalueid', 'optionvalueids',
+  'selectedoption', 'selectedoptions',
+  'sku', 'skuid', 'selectedsku', 'selectedskuid',
+  'productsku', 'productskuid', 'variantsku', 'variantskuid',
+  'merchantsku', 'retailersku', 'itemsku', 'skucode', 'skunumber', 'skukey',
+  'variantid', 'selectedvariant', 'selectedvariantid',
+  'productvariant', 'productvariantid',
+  'shopifyvariantid', 'sourcevariantid', 'retailervariantid',
+  'attachedvariantid', 'defaultvariantid',
+  'lookupvariantid', 'livelookupvariantid', 'cartvariantid',
 ]);
+const FRAGMENT_SELECTOR_KEYS = new Set([...FORBIDDEN_SELECTOR_PARAMS, 'variant']);
+const MERCHANT_SKU_KEYS = [
+  'sku', 'sku_id', 'skuId',
+  'variant_sku', 'variantSku',
+  'selected_sku', 'selectedSku', 'selected_sku_id', 'selectedSkuId',
+  'merchant_sku', 'merchantSku',
+  'retailer_sku', 'retailerSku',
+];
+// Extra spellings can contradict an already identified option, never select one.
+const EXTRA_VARIANT_KEYS = [
+  'selectedVariantId',
+  'retailer_variant_id', 'retailerVariantId',
+  'shopifyVariantId', 'sourceVariantId',
+  'lookup_variant_id', 'lookupVariantId',
+  'live_lookup_variant_id', 'liveLookupVariantId',
+  'attached_variant_id', 'attachedVariantId',
+  'product_variant_id', 'productVariantId',
+  'cart_variant_id', 'cartVariantId',
+];
+const RETURNED_LINK_KEYS = [
+  'url', 'online_store_url', 'onlineStoreUrl',
+  'canonical_url', 'canonicalUrl',
+  'destination_url', 'destinationUrl',
+  'pdp_url', 'pdpUrl',
+  'product_url', 'productUrl',
+];
+
+function safeUnquote(text) {
+  return String(text).replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+  });
+}
+
+function decodeUrlVariants(text, maxPasses = 5) {
+  const out = [text];
+  let cur = text;
+  for (let i = 0; i < maxPasses; i += 1) {
+    const nxt = safeUnquote(cur);
+    if (nxt === cur) break;
+    out.push(nxt);
+    cur = nxt;
+  }
+  return out;
+}
+
+function normalizeSelectorKey(rawKey) {
+  return String(rawKey || '').trim().toLowerCase()
+    .replace(TRAILING_BRACKETS_RE, '')
+    .replace(SELECTOR_KEY_SEP_RE, '');
+}
+
+function fragmentKeyMatches(left, keys) {
+  const cleaned = String(left || '').replace(FRAGMENT_KEY_TRIM_RE, '');
+  if (!cleaned) return null;
+  const norm = normalizeSelectorKey(cleaned);
+  if (keys.has(norm)) return norm;
+  if (/\s/.test(cleaned)) {
+    const tokens = cleaned.split(/\s+/);
+    const tail = tokens[tokens.length - 1].replace(FRAGMENT_KEY_TRIM_RE, '');
+    const tailNorm = normalizeSelectorKey(tail);
+    if (keys.has(tailNorm)) return tailNorm;
+  }
+  return null;
+}
+
+function hasSelectorFragment(fragment, selectors = null) {
+  if (fragment == null) return false;
+  let raw = String(fragment);
+  if (raw.startsWith('#')) raw = raw.slice(1);
+  if (!raw) return false;
+  const selectorKeys = selectors ? new Set(Object.keys(selectors)) : null;
+  for (const form of decodeUrlVariants(raw)) {
+    if (CONTROL_CHAR_RE.test(form)) return true;
+    if (form.includes('/')) {
+      const segments = form.split('/');
+      for (let i = 0; i < segments.length - 1; i += 1) {
+        if (segments[i + 1].trim() && fragmentKeyMatches(segments[i], FRAGMENT_SELECTOR_KEYS)) {
+          return true;
+        }
+      }
+    }
+    for (const part of form.split(FRAGMENT_SPLIT_RE)) {
+      if (!part) continue;
+      for (const sep of ['=', ':']) {
+        const idx = part.indexOf(sep);
+        if (idx < 0) continue;
+        const left = part.slice(0, idx);
+        const right = part.slice(idx + 1);
+        if (fragmentKeyMatches(left, FRAGMENT_SELECTOR_KEYS)) return true;
+        if (selectorKeys) {
+          const matchedSel = fragmentKeyMatches(left, selectorKeys);
+          if (matchedSel) {
+            const expected = selectors[matchedSel];
+            const val = right.replace(/\+/g, ' ').replace(FRAGMENT_KEY_TRIM_RE, '').toUpperCase();
+            if (!expected || val !== expected.toUpperCase()) return true;
+          }
+        }
+        if (right.includes('=') || right.includes(':')) {
+          for (const sub of right.split(FRAGMENT_SPLIT_RE)) {
+            for (const subSep of ['=', ':']) {
+              const subIdx = sub.indexOf(subSep);
+              if (subIdx >= 0 && fragmentKeyMatches(sub.slice(0, subIdx), FRAGMENT_SELECTOR_KEYS)) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
 
 function unsupportedSelector(key) {
-  return FORBIDDEN_SELECTOR_PARAMS.has(key.replaceAll('_', ''));
+  if (typeof key !== 'string') return true;
+  for (const form of decodeUrlVariants(key)) {
+    if (CONTROL_CHAR_RE.test(form) || hasSelectorFragment(form)) return true;
+    for (const candidate of [form, form.replace(/\+/g, ' ')]) {
+      if (FORBIDDEN_SELECTOR_PARAMS.has(normalizeSelectorKey(candidate))) return true;
+    }
+  }
+  return false;
+}
+
+function inspectUrlQuery(rawQuery, { expectedVariant = null, selectors = null } = {}) {
+  if (!rawQuery) return { ok: true, variants: [] };
+  const variants = [];
+  const selectorKeys = selectors ? new Set(Object.keys(selectors)) : null;
+  for (const ampPair of rawQuery.split('&')) {
+    if (!ampPair) continue;
+    const semicolonParts = ampPair.split(';');
+    const hasSemicolon = semicolonParts.length > 1;
+    for (const pair of semicolonParts) {
+      if (!pair) continue;
+      const eqIdx = pair.indexOf('=');
+      const hasEq = eqIdx >= 0;
+      const rawK = hasEq ? pair.slice(0, eqIdx) : pair;
+      const rawV = hasEq ? pair.slice(eqIdx + 1) : '';
+      const keyForms = decodeUrlVariants(rawK);
+      const valForms = hasEq ? decodeUrlVariants(rawV) : [''];
+      if (keyForms.some((f) => CONTROL_CHAR_RE.test(f)) || valForms.some((f) => CONTROL_CHAR_RE.test(f))) {
+        return { ok: false, variants: [] };
+      }
+      if (hasSelectorFragment(rawK, selectors)) return { ok: false, variants: [] };
+      if (rawK !== 'variant' && hasSelectorFragment(pair, selectors)) return { ok: false, variants: [] };
+      let isVariantKey = false;
+      let matchedSelector = null;
+      for (const form of keyForms) {
+        for (const candidate of [form, form.replace(/\+/g, ' ')]) {
+          const norm = normalizeSelectorKey(candidate);
+          if (FORBIDDEN_SELECTOR_PARAMS.has(norm)) return { ok: false, variants: [] };
+          if (norm === 'variant') isVariantKey = true;
+          else if (selectorKeys && selectorKeys.has(norm)) matchedSelector = norm;
+        }
+      }
+      if (isVariantKey) {
+        if (hasSemicolon || !hasEq || rawK !== 'variant' || !/^[0-9]+$/.test(rawV)) {
+          return { ok: false, variants: [] };
+        }
+        if (expectedVariant !== null && rawV !== expectedVariant) return { ok: false, variants: [] };
+        variants.push(rawV);
+      } else if (matchedSelector !== null) {
+        if (hasSemicolon || !hasEq) return { ok: false, variants: [] };
+        const expected = selectors[matchedSelector];
+        const decodedV = safeUnquote(rawV.replace(/\+/g, ' ')).trim().toUpperCase();
+        if (!expected || decodedV !== expected.toUpperCase()) return { ok: false, variants: [] };
+      }
+    }
+  }
+  return { ok: true, variants };
 }
 
 function urlNamedVariantId(raw) {
@@ -158,17 +340,9 @@ function urlNamedVariantId(raw) {
   } catch {
     return null;
   }
-  if (SELECTOR_FRAGMENT_RE.test(parsed.hash || '')) return null;
-  const values = [];
-  for (const [rawKey, value] of parsed.searchParams) {
-    const key = rawKey.trim().toLowerCase();
-    if (unsupportedSelector(key)) return null;
-    if (key === 'variant') {
-      if (rawKey !== 'variant' || !/^[0-9]+$/.test(value)) return null;
-      values.push(value);
-    }
-  }
-  if (!values.length) return null;
+  if (hasSelectorFragment(parsed.hash || '')) return null;
+  const { ok, variants: values } = inspectUrlQuery(parsed.search.slice(1));
+  if (!ok || !values.length) return null;
   const distinct = [...new Set(values)];
   return distinct.length === 1 && /^\d{6,20}$/.test(distinct[0]) ? distinct[0] : null;
 }
@@ -271,7 +445,7 @@ function cleanSkuToken(value) {
   const token = String(value).trim();
   if (!token) return { valid: true, token: null };
   if (token.length > 512 || Array.from(token).length > 256 || /[\ud800-\udfff]/u.test(token)
-      || CONTROL_CHAR_RE.test(token) || /[/?:]/.test(token) || SELECTOR_ASSIGN_RE.test(token)) {
+      || CONTROL_CHAR_RE.test(token) || /[/?:]/.test(token) || hasSelectorFragment(token)) {
     return { valid: false, token: null };
   }
   return { valid: true, token };
@@ -282,11 +456,19 @@ function looksUrlLike(raw, gid) {
 }
 
 function rawUrlMentionsVariant(raw, id) {
-  if (typeof raw !== 'string' || !/[/?]/.test(raw)) return false;
+  if (typeof raw !== 'string' || !/[/?#]/.test(raw)) return false;
   try {
     const parsed = new URL(raw.trim(), 'https://variant.invalid');
-    for (const [key, value] of parsed.searchParams) {
-      if (key.trim().toLowerCase() === 'variant' && value.trim() === id) return true;
+    for (const blob of [parsed.search.slice(1), parsed.hash.slice(1)]) {
+      if (!blob) continue;
+      for (const form of decodeUrlVariants(blob)) {
+        const sp = new URLSearchParams(form.replace(/;/g, '&'));
+        for (const [key, value] of sp) {
+          const normKey = normalizeSelectorKey(key);
+          if ((normKey === 'variant' || normKey === 'variantid' || normKey === 'selectedvariantid')
+              && value.trim() === id) return true;
+        }
+      }
     }
   } catch {
     return false;
@@ -304,19 +486,14 @@ function validReferralUrl(raw, { bare, handle, id, country, currency, baseUrl, a
   } catch {
     return false;
   }
+  const selectors = { country, market: country, currency };
   const pathCountry = localeCountryFromPath(page.pathname);
   if (page.protocol !== 'https:' || page.username || page.password || page.port
       || bareHost(page.hostname) !== bare || productHandleFromUrl(page.href) !== handle
       || (pathCountry && (!country || pathCountry !== country))
-      || SELECTOR_FRAGMENT_RE.test(page.hash || '')) return false;
-  for (const [rawKey, value] of page.searchParams) {
-    const name = rawKey.trim().toLowerCase();
-    if (unsupportedSelector(name)) return false;
-    if (name === 'variant' && (rawKey !== 'variant' || value !== id)) return false;
-    if ((name === 'country' || name === 'market') && (!country || value.trim().toUpperCase() !== country)) return false;
-    if (name === 'currency' && (!currency || value.trim().toUpperCase() !== currency)) return false;
-  }
-  return true;
+      || hasSelectorFragment(page.hash || '', selectors)) return false;
+  const { ok } = inspectUrlQuery(page.search.slice(1), { expectedVariant: id, selectors });
+  return ok;
 }
 
 function skuDigest(sku) {
@@ -347,14 +524,15 @@ function referralBinding(source) {
 
 function referralSkuAgrees(offer, id, binding) {
   const source = (offer && offer.source) || {};
+  const spec = (offer && offer.execution_spec) || {};
   const variants = Array.isArray(offer && offer.variants) ? offer.variants : [];
   const matched = variants.filter((v) => v && typeof v === 'object'
     && [v.variant_id, v.variantId, v.id, v.shopify_variant_id, v.source_variant_id, v.selected_variant_id, v.url]
       .some((x) => numericVariantId(x) === id || rawUrlMentionsVariant(x, id)));
-  const candidates = [offer?.sku, offer?.sku_id, source.sku, source.sku_id];
-  if (matched.length === 1) candidates.push(matched[0].sku, matched[0].sku_id);
+  const rows = [offer, source, spec];
+  if (matched.length === 1) rows.push(matched[0]);
   const skus = new Set();
-  for (const value of candidates) {
+  for (const value of rows.flatMap((row) => MERCHANT_SKU_KEYS.map((k) => row?.[k]))) {
     const { valid, token } = cleanSkuToken(value);
     if (!valid) return false;
     if (token) skus.add(token);
@@ -375,7 +553,8 @@ function merchantSkuAgrees(payload, id, digest) {
       if (numericVariantId(variant?.id) !== id) continue;
       const sku = cleanSkuToken(variant.sku);
       if (!sku.valid || (digest != null && (!sku.token || skuDigest(sku.token) !== digest))) return false;
-      for (const value of [sku.token, variant.sku_id, variant.skuId]) {
+      const values = [sku.token, ...MERCHANT_SKU_KEYS.filter((k) => k !== 'sku').map((k) => variant[k])];
+      for (const value of values) {
         const { valid, token } = cleanSkuToken(value);
         if (!valid || (token && observed && token !== observed)) return false;
         if (token) observed = token;
@@ -383,6 +562,44 @@ function merchantSkuAgrees(payload, id, digest) {
     }
   }
   return digest == null || Boolean(observed);
+}
+
+// Inspect raw returned merchant links and variant alias claims on every matched
+// product/variant before certifying price or stock.
+function merchantLinksAndIdentityAgree(payload, id, urlCtx) {
+  const gid = variantGid(id);
+  const checkReturnedLink = (raw, allowRelative) => {
+    if (raw == null) return true;
+    if (typeof raw !== 'string') return false;
+    if (!raw.trim()) return true;
+    return validReferralUrl(raw, { ...urlCtx, allowRelative });
+  };
+  const checkReturnedVariantClaim = (raw) => {
+    if (raw == null) return true;
+    if (typeof raw !== 'string' && !Number.isSafeInteger(raw)) return false;
+    const text = String(raw).trim();
+    if (!text) return true;
+    if (CONTROL_CHAR_RE.test(text) || numericVariantId(text) !== id) return false;
+    if (looksUrlLike(text, gid) && !validReferralUrl(text, { ...urlCtx, allowRelative: true })) return false;
+    return true;
+  };
+  for (const product of payload.products || []) {
+    if (!Array.isArray(product?.variants)) continue;
+    const matched = product.variants.filter((v) => numericVariantId(v?.id) === id);
+    if (!matched.length) continue;
+    for (const key of RETURNED_LINK_KEYS) {
+      if (!checkReturnedLink(product[key], false)) return false;
+    }
+    for (const variant of matched) {
+      for (const key of RETURNED_LINK_KEYS) {
+        if (!checkReturnedLink(variant[key], true)) return false;
+      }
+      for (const key of ['id', 'variant_id', 'variantId', 'shopify_variant_id', 'source_variant_id', 'selected_variant_id', ...EXTRA_VARIANT_KEYS]) {
+        if (!checkReturnedVariantClaim(variant[key])) return false;
+      }
+    }
+  }
+  return true;
 }
 
 // A fresh external referral can have an exact storefront option but no cart.
@@ -423,12 +640,19 @@ function referralLookupId(offer, country, currency) {
   // Every sibling variant selector carried on the offer, source, or spec must agree with `id`.
   const siblingClaims = [
     offer.variant_id, offer.variantId, offer.shopify_variant_id, offer.source_variant_id,
-    offer.live_lookup_variant_id, offer.lookup_variant_id, offer.selected_variant_id,
+    offer.selected_variant_id, ...EXTRA_VARIANT_KEYS.map((k) => offer[k]),
     source.variant_id, source.variantId, source.shopify_variant_id, source.source_variant_id,
-    source.lookup_variant_id, source.selected_variant_id, source.retailer_variant_id,
-    spec.lookup_variant_id, spec.shopify_variant_id, spec.source_variant_id,
+    source.selected_variant_id, ...EXTRA_VARIANT_KEYS.map((k) => source[k]),
+    spec.variantId, spec.shopify_variant_id, spec.source_variant_id,
+    spec.selected_variant_id, ...EXTRA_VARIANT_KEYS.map((k) => spec[k]),
   ];
-  if (source.variant_match == null) siblingClaims.push(offer.default_variant_id, source.default_variant_id);
+  if (source.variant_match == null) {
+    siblingClaims.push(
+      offer.default_variant_id, offer.defaultVariantId,
+      source.default_variant_id, source.defaultVariantId,
+      spec.default_variant_id, spec.defaultVariantId,
+    );
+  }
   if (siblingClaims.some((claim) => !checkVariantClaim(claim))) return null;
 
   // When option entries are listed on the offer, they must corroborate `id` without contradicting it.
@@ -443,19 +667,29 @@ function referralLookupId(offer, country, currency) {
     }
     const chosen = matching[0];
     if (!chosen || typeof chosen !== 'object') return null;
-    if (keys.some((k) => !checkVariantClaim(chosen[k]))) return null;
-    if (chosen.url != null && !validReferralUrl(chosen.url, { ...urlCtx, allowRelative: true })) return null;
+    // Extra spellings can contradict an already identified option, never select one.
+    if ([...keys, ...EXTRA_VARIANT_KEYS].some((k) => !checkVariantClaim(chosen[k]))) return null;
+    if (offer.variants.some((v) => v && v !== chosen && typeof v === 'object'
+      && [...EXTRA_VARIANT_KEYS.map((k) => v[k]), ...RETURNED_LINK_KEYS.map((k) => v[k])]
+        .some((x) => numericVariantId(x) === id || rawUrlMentionsVariant(x, id)))) return null;
+    for (const urlKey of RETURNED_LINK_KEYS) {
+      if (chosen[urlKey] != null && !validReferralUrl(chosen[urlKey], { ...urlCtx, allowRelative: true })) return null;
+    }
   }
 
-  // SKU fields on offer, source, and matched option must be well-formed and mutually consistent.
+  // SKU fields on offer, source, spec, and matched option must be well-formed and mutually consistent.
   if (!referralSkuAgrees(offer, id, binding)) return null;
 
-  // All mandatory listing pages and any optional offer/source URLs must be absolute HTTPS URLs
+  // All mandatory listing pages and any optional offer/source/spec URLs must be absolute HTTPS URLs
   // for this exact storefront product with no contradictory variant, SKU, subscription, or market params.
   for (const raw of [spec.pdp_url, source.canonical_url, source.destination_url]) {
     if (!validReferralUrl(raw, { ...urlCtx, allowRelative: false })) return null;
   }
-  for (const raw of [offer.url, offer.product_url, offer.canonical_url, offer.destination_url, source.url, source.product_url]) {
+  for (const raw of [
+    ...RETURNED_LINK_KEYS.map((k) => offer[k]),
+    ...RETURNED_LINK_KEYS.map((k) => source[k]),
+    ...RETURNED_LINK_KEYS.filter((k) => k !== 'pdp_url').map((k) => spec[k]),
+  ]) {
     if (raw != null && !validReferralUrl(raw, { ...urlCtx, allowRelative: false })) return null;
   }
   return id;
@@ -946,10 +1180,9 @@ function createUcpLiveOfferReader(deps = {}) {
         if (referral) {
           const bare = bareHost(host);
           const urlCtx = { bare, handle: want, id: ids[0], country, currency, baseUrl: offer.execution_spec?.pdp_url };
-          if (own.productUrl && !validReferralUrl(own.productUrl, { ...urlCtx, allowRelative: false })) {
-            return { status: STATUS.ERROR, host, reason: 'other_product' };
-          }
-          if (own.variantUrl && !validReferralUrl(own.variantUrl, { ...urlCtx, allowRelative: true })) {
+          if ((own.productUrl && !validReferralUrl(own.productUrl, { ...urlCtx, allowRelative: false }))
+              || (own.variantUrl && !validReferralUrl(own.variantUrl, { ...urlCtx, allowRelative: true }))
+              || !merchantLinksAndIdentityAgree(rawPayload, ids[0], urlCtx)) {
             return { status: STATUS.ERROR, host, reason: 'other_product' };
           }
           if (!stillBound() || !merchantSkuAgrees(rawPayload, ids[0], digest)) {

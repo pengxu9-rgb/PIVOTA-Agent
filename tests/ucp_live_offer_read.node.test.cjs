@@ -1068,10 +1068,20 @@ test('read-only referral lookup rejects contradictory merchant UCP URL or SKU an
   for (const [name, prodOver, varOver, offerEdit] of [
     ['merchant_product_url_other_product', { url: 'https://' + RB + '/products/other' }, {}, null],
     ['merchant_product_url_sku', { url: page + '?sku=SHADE-2' }, {}, null],
+    ['merchant_product_url_encoded_fragment', { url: page + '#%76ariant=' + HOPE }, {}, null],
+    ['merchant_product_url_product_sku_fragment', { url: page + '#product_sku=RED-S' }, {}, null],
+    ['merchant_product_url_encoded_eq_fragment', { url: page + '#variant%3D' + HOPE }, {}, null],
+    ['merchant_product_url_array', { url: [page] }, {}, null],
+    ['merchant_product_online_store_url_fragment', { online_store_url: page + '#option%5Fvalues=1,2' }, {}, null],
     ['merchant_variant_url_other_variant', {}, { url: page + '?variant=' + HOPE }, null],
     ['merchant_variant_url_sku', {}, { url: page + '?variant=' + BLISS + '&sku=SHADE-2' }, null],
     ['merchant_variant_options', {}, { url: page + '?option_values=1,2' }, null],
     ['merchant_variant_url_selling_plan', {}, { url: page + '?variant=' + BLISS + '&selling_plan=9' }, null],
+    ['merchant_variant_url_encoded_fragment', {}, { url: page + '?variant=' + BLISS + '#%76ariant=' + HOPE }, null],
+    ['merchant_variant_url_matching_fragment', {}, { url: page + '#variant=' + BLISS }, null],
+    ['merchant_variant_url_encoded_opt_fragment', {}, { url: page + '#option%5Fvalues=990001%2C990002' }, null],
+    ['merchant_variant_url_product_sku_fragment', {}, { url: page + '#product_sku=RED-S' }, null],
+    ['merchant_variant_selectedVariantId_conflict', {}, { selectedVariantId: HOPE }, null],
     ['merchant_sku_mismatch', {}, { sku: 'SKU-MERCHANT-B' }, o => { o.source.sku = 'SKU-SEED-A'; o.source.referral_lookup_v2 = boundSku(o.source.sku); }],
   ]) {
     const r = makeCustomReader(prodOver, varOver);
@@ -1081,6 +1091,15 @@ test('read-only referral lookup rejects contradictory merchant UCP URL or SKU an
     assert.equal(out.live_read.status, 'error', name);
     assert.notEqual(out.merchant_price_verified, true, name);
     assert.notEqual(out.stock_verified, true, name);
+  }
+
+  // Harmless anchors on returned merchant links are preserved and still verify.
+  {
+    const r = makeCustomReader({ url: page + '#reviews' }, { url: page + '?variant=' + BLISS + '#reviews' });
+    const { offers: [out] } = await r.readOffers([freshReferral()], { market: 'US', currency: 'USD' });
+    assert.equal(out.live_read.status, 'verified');
+    assert.equal(out.merchant_price_verified, true);
+    assert.equal(out.stock_verified, true);
   }
 
   // Duplicate merchant copies with conflicting SKU or URL are rejected as parseLookup errors.
@@ -1128,6 +1147,27 @@ for (const [reason, edit] of [
   ['absent with digest', o => { o.source.referral_lookup_v2.sku_sha256 = 'a'.repeat(64); }],
   ['absent with hidden SKU', o => { o.variants = [{ selected_variant_id: BLISS, sku_id: 'RED-S' }]; }],
   ['absent with visible SKU', o => { o.source.sku = 'RED-S'; }],
+  ['absent with offer skuId', o => { o.skuId = 'RED-S'; }],
+  ['absent with source skuId', o => { o.source.skuId = 'RED-S'; }],
+  ['absent with spec skuId', o => { o.execution_spec.skuId = 'RED-S'; }],
+  ['absent with option skuId', o => { o.variants = [{ variant_id: BLISS, skuId: 'RED-S' }]; }],
+  ['absent with option variant_sku', o => { o.variants = [{ variant_id: BLISS, variant_sku: 'RED-S' }]; }],
+  ['other offer selection', o => { o.selectedVariantId = HOPE; }],
+  ['other source selection', o => { o.source.selectedVariantId = HOPE; }],
+  ['other spec selection', o => { o.execution_spec.selectedVariantId = HOPE; }],
+  ['other option selection', o => { o.variants = [{ variant_id: BLISS, selectedVariantId: HOPE }]; }],
+  ['other option retailer_variant_id', o => { o.variants = [{ variant_id: BLISS, retailer_variant_id: HOPE }]; }],
+  ['new alias alone cannot select option', o => { o.variants = [{ selectedVariantId: BLISS }]; }],
+  ['encoded variant fragment on canonical_url', o => { o.source.canonical_url += '#%76ariant=' + HOPE; }],
+  ['double-encoded variant fragment on canonical_url', o => { o.source.canonical_url += '#%2576ariant=' + HOPE; }],
+  ['encoded equals fragment on destination_url', o => { o.source.destination_url += '#variant%3D' + HOPE; }],
+  ['encoded underscore fragment on pdp_url', o => { o.execution_spec.pdp_url += '#variant%5Fid=' + HOPE; }],
+  ['encoded option fragment on canonical_url', o => { o.source.canonical_url += '#option%5Fvalues=990001%2C990002'; }],
+  ['product_sku fragment on destination_url', o => { o.source.destination_url += '#product_sku=RED-S'; }],
+  ['encoded equals query on canonical_url', o => { o.source.canonical_url += '?variant%3D' + HOPE; }],
+  ['semicolon query selector on destination_url', o => { o.source.destination_url += '?foo=1;variant=' + HOPE; }],
+  ['encoded ampersand query selector on canonical_url', o => { o.source.canonical_url += '?%26variant=' + HOPE; }],
+  ['country mismatch fragment on canonical_url', o => { o.source.canonical_url += '#country=GB'; }],
   ['missing digest', o => { o.source.referral_lookup_v2.sku_state = 'sha256'; }],
   ['unexpected extra field', o => { o.source.referral_lookup_v2.extra = true; }],
   ['conflicting option', o => { o.source.referral_lookup_v2.variant_id = HOPE; }],
@@ -1169,7 +1209,9 @@ for (const [reason, fields, expected] of [
   ['array', { sku: ['RED-S'] }, false],
   ['different SKU alias', { sku: 'RED-S', sku_id: 'BLUE-M' }, false],
   ['different camel-case alias', { sku: 'RED-S', skuId: 'BLUE-M' }, false],
+  ['different variant_sku alias', { sku: 'RED-S', variant_sku: 'BLUE-M' }, false],
   ['only an alias', { sku: undefined, sku_id: 'RED-S' }, false],
+  ['only camel-case alias', { sku: undefined, skuId: 'RED-S' }, false],
 ]) {
   test('raw referral SKU evidence checks ' + reason, async () => {
     const input = freshReferral();

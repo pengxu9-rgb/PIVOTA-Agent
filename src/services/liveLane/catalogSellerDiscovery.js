@@ -119,7 +119,7 @@ function evidence(previous, ...rows) {
       if (gtin && gtin !== id) return null;
       gtin = id;
     }
-    for (const raw of [row.sku_id, row.sku]) {
+    for (const raw of [row.sku_id, row.sku, row.skuId, row.variant_sku, row.variantSku]) {
       if (raw == null || raw === '') continue;
       const id = Number.isSafeInteger(raw) ? String(raw) : text(raw);
       if (!id || (sku && sku !== id)) return null;
@@ -132,6 +132,8 @@ function evidence(previous, ...rows) {
 function listingEvidence(product, option, variant, previous = {}) {
   const explicit = product.selected_variant_id;
   if (explicit != null && numericVariantId(explicit) !== variant) return null;
+  if (product.selectedVariantId != null && numericVariantId(product.selectedVariantId) !== variant) return null;
+  if (option.selectedVariantId != null && numericVariantId(option.selectedVariantId) !== variant) return null;
   // An unselected multi-option parent can carry a sibling's default identifiers.
   const scoped = explicit != null || product.variants.length === 1;
   return evidence(previous, option, option.variant_attributes, scoped && product);
