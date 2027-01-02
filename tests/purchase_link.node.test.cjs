@@ -2391,3 +2391,72 @@ test('a SHOPLINE tenant market link needs a separate exact SKU and fresh tenant 
       item_source: 'cart_link', quantity: 1, market_country: 'US' });
   }
 });
+
+test('verified Shoplazza store picker lists a complete matrix without choosing a UUID', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'www.shop.example';
+  const product_url = 'https://' + merchant_domain + '/products/tray';
+  const variants = ['Red-S', 'Red-M', 'Blue-S', 'Blue-M'].map((variant_title, i) => ({
+    variant_id: '22222222-0000-0000-0000-00000000000' + i, variant_title,
+    available: true, unit_price_minor: 1250, currency: 'USD',
+    options: variant_title.split('-').map((value, j) => ({ name: j ? 'Size' : 'Color', value })),
+  }));
+  const options = { storefront_page: true, option_source: 'shoplazza_store_ajax', merchant_domain,
+    market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants };
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  const out = await call('prepare_purchase', { product_url });
+  assert.deepEqual(out, { status: 'selection_required', product_url, merchant_domain, market: 'US',
+    currency: 'USD', product_name: 'Tray', quantity: 1, variants });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls[0].body.variant_id, undefined);
+  // A picker cannot stand in for the subsequent exact read.
+  const variant_id = out.variants[3].variant_id;
+  await error('prepare_purchase', { product_url, variant_id });
+  const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
+  state.prepare = [200, { execution_rail: 'a2a',
+    selection: { ...selection, product_key, merchant_domain, variant_id, unit_price_minor: 1250 },
+    checkout_compatibility: { ...compatibility, native_evidence: 'shoplazza_store_ajax',
+      ucp_catalog: 'unverified', ucp_checkout: 'unverified' } }];
+  const exact = await call('prepare_purchase', { product_url, variant_id });
+  assert.equal(exact.selection.variant_id, variant_id);
+  assert.equal(state.calls.at(-1).body.variant_id, variant_id);
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('option lists cannot cross seller, route, currency, or option boundaries', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'shop.example';
+  const product_url = 'https://' + merchant_domain + '/products/tray';
+  const row = (color, size, n) => ({
+    variant_id: '22222222-0000-0000-0000-' + String(n).padStart(12, '0'), variant_title: color + '-' + size,
+    available: true, unit_price_minor: 1250, currency: 'USD',
+    options: [{ name: 'Color', value: color }, { name: 'Size', value: size }],
+  });
+  const one = row('Red', 'S', 1), two = row('Red', 'M', 2);
+  const options = { storefront_page: true, option_source: 'shoplazza_store_ajax', merchant_domain,
+    market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants: [one, two] };
+  const { option_source, ...unproven } = options;
+  const { storefront_page, ...noPage } = options;
+  const replies = [unproven, noPage, { ...options, storefront_page: false },
+    ...[{ option_source: 'shoplazza_ajax' }, { option_source: 'shopline' }, { option_source: null },
+      { seller: 'private' }, { merchant_domain: 'other.example' }, { quantity: 2 }, { market: 'CA' },
+      { currency: 'JPY' }, { variants: [one] }, { variants: [one, two, row('Blue', 'M', 3)] },
+      { variants: Array.from({ length: 51 }, (_, i) => row('Red', String(i), i)) },
+    ].map(delta => ({ ...options, ...delta })),
+    ...[{ variant_id: '7' }, { variant_id: one.variant_id }, { variant_title: 'Green-M' },
+      { available: false }, { unit_price_minor: 1200 }, { currency: 'CAD' }, { extra: true },
+      { options: [] }, { options: two.options.slice().reverse() }, { options: [{ name: 'Size', value: 'M' }] },
+      { options: [{ name: 'Size', value: 'Red' }, two.options[1]] },
+      { options: [two.options[0], { ...two.options[1], seller: 'private' }] },
+      { ...one, variant_id: two.variant_id }, row('Red', '<M>', 2), row('Red', ' M', 2),
+    ].map(delta => ({ ...options, variants: [one, { ...two, ...delta }] }))];
+  for (const reply of replies) {
+    state.prepare = [200, { execution_rail: 'a2a', options: reply }];
+    await error('prepare_purchase', { product_url });
+  }
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  for (const path of ['/shop/tray', '/en-us/products/tray', '/products/tray/', '/products/tray?_pos=1']) {
+    await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
