@@ -426,10 +426,10 @@ function validVariantPage(page, selected, storefrontPath = null) {
 
 // The backend checked the store, every SKU and the complete radio matrix. This
 // proof permits listing choices only. A subsequent prepare must read the buyer's UUID.
-function validStorePicker(o) {
+function validStorePicker(o, path) {
   const rows = o.variants;
   if (o.option_source !== "shoplazza_store_ajax" || o.market !== "US" || o.currency !== "USD"
-      || !validOptions(rows, o, id => SHOPLAZZA_UUID.test(id)) || rows.length < 2) return false;
+      || !validOptions(rows, o, id => SHOPLAZZA_UUID.test(id) && storefront.isStorefrontSelection(path, id)) || rows.length < 2) return false;
   const names = rows[0].options.map(x => x.name);
   if (names.length < 1 || names.length > 3 || new Set(names).size !== names.length) return false;
   const values = names.map(() => new Set());
@@ -534,7 +534,7 @@ export async function preparePurchase(args, client, hosted = false) {
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
         || Object.keys(o).length !== (picker ? 8 : shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
         || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name)
-        || !(picker ? validStorePicker(o) : validVariantPage(o.variants, o, single ? path : null))
+        || !(picker ? validStorePicker(o, path) : validVariantPage(o.variants, o, single ? path : null))
         || !o.variants.some(v => v.available)
         || o.variants.some(v => [v.variant_title, ...v.options.flatMap(x => [x.name, x.value])].some(s => s?.includes("://")))) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,

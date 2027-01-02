@@ -2410,8 +2410,13 @@ test('verified Shoplazza store picker lists a complete matrix without choosing a
   assert.equal(state.calls.length, 1);
   assert.equal(state.calls[0].body.variant_id, undefined);
   // A picker cannot stand in for the subsequent exact read.
+  for (const { variant_id } of out.variants) {
+    const count = state.calls.length;
+    await error('prepare_purchase', { product_url, variant_id });
+    assert.equal(state.calls.length, count + 1);
+    assert.equal(state.calls.at(-1).body.variant_id, variant_id);
+  }
   const variant_id = out.variants[3].variant_id;
-  await error('prepare_purchase', { product_url, variant_id });
   const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
   state.prepare = [200, { execution_rail: 'a2a',
     selection: { ...selection, product_key, merchant_domain, variant_id, unit_price_minor: 1250 },
@@ -2443,7 +2448,8 @@ test('option lists cannot cross seller, route, currency, or option boundaries', 
       { currency: 'JPY' }, { variants: [one] }, { variants: [one, two, row('Blue', 'M', 3)] },
       { variants: Array.from({ length: 51 }, (_, i) => row('Red', String(i), i)) },
     ].map(delta => ({ ...options, ...delta })),
-    ...[{ variant_id: '7' }, { variant_id: one.variant_id }, { variant_title: 'Green-M' },
+    ...[{ variant_id: '7' }, { variant_id: '00000000-0000-0000-0000-000000000000' },
+      { variant_id: one.variant_id }, { variant_title: 'Green-M' },
       { available: false }, { unit_price_minor: 1200 }, { currency: 'CAD' }, { extra: true },
       { options: [] }, { options: two.options.slice().reverse() }, { options: [{ name: 'Size', value: 'M' }] },
       { options: [{ name: 'Size', value: 'Red' }, two.options[1]] },
