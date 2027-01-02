@@ -229,7 +229,9 @@ export function marketProblemsDetail(problems, single = false) {
 
 const SHOPLINE_SKU = /^[1-9][0-9]{20,31}$/;
 const SHOPLAZZA_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const CAMPAIGN_FIELD = /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|gclid|fbclid|srsltid)=[A-Za-z0-9._~-]{1,128}$/;
+// Only literal, bounded tags on previews. Never decode campaign values into query fields.
+const CAMPAIGN_FIELD = /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|utm_id|gclid|fbclid|srsltid|gad_source|gad_campaignid|msclkid|ttclid)=[A-Za-z0-9._~-]{1,128}$/;
+const PAGE_EVIDENCE = ["woocommerce", "bigcommerce", "multipart_form", "structured", "form"];
 
 // Only discard literal, unique advertising fields alongside one explicit option.
 // Do not decode a second selector, market hint or internal attribution token.
@@ -556,8 +558,9 @@ export async function preparePurchase(args, client, hosted = false) {
   // The backend's own key for a live Shopify read. Only that read lists the product's variants beside the selection too.
   const live = Array.isArray(variants) || String(core.product_key).startsWith("shopify_live:");
   if ((moved || (link.adopted && link.shopifyOnly)) && !live) throw anotherPage();
-  if (link.merchantEvidence && (!expanded() || !link.merchantEvidence.includes(
-    compatibility.compatibilityFields(result).checkout_compatibility?.native_evidence))) throw anotherPage();
+  const proof = expanded() && result.execution_rail === LINK_PILOT_RAIL ? compatibility.compatibilityFields(result) : {};
+  const evidence = proof.checkout_compatibility?.native_evidence;
+  if (link.merchantEvidence && !link.merchantEvidence.includes(evidence)) throw anotherPage();
   const guest = result.execution_rail === LINK_PILOT_RAIL && guestBrowserGatewayOn();
   const selection = guest ? witness.readStorefrontSelectionWitness(core) : witness.readSelectionWitness(core);
   if (guest && storefront.SHOPIFY_PATH.test(new URL(selector.product_url).pathname)
@@ -573,14 +576,18 @@ export async function preparePurchase(args, client, hosted = false) {
   // returned here when the pasted link was reduced to it.
   if (hosted && (result.consent_mode !== "hosted" || result.consent_required !== true ||
       typeof result.consent_version !== "string" || !/^[!-~]{1,32}$/.test(result.consent_version))) throw unavailable();
+  // When the selector already stripped campaign fields, include the verified
+  // address alongside the exact ID for the buyer's follow-up.
+  const taggedPage = PAGE_EVIDENCE.includes(evidence) && args.product_url.startsWith(selector.product_url + "?")
+    && campaignFields(args.product_url.slice(selector.product_url.length + 1).split("&"));
   return {
     ...(hosted ? { consent_mode: "hosted", consent_required: true, consent_version: result.consent_version } : {}),
     ...(result.execution_rail === LINK_PILOT_RAIL ? {
       ...promotions.promotionFields(result.promotion, selection.currency),
       ...promotions.explainedCartCheckFields(result, selection),
-      ...(expanded() ? compatibility.compatibilityFields(result) : {}),
+      ...proof,
     } : {}),
-    ...(link.read || moved ? { product_url: selector.product_url } : {}),
+    ...(link.read || moved || taggedPage ? { product_url: selector.product_url } : {}),
     selection: {
       merchant_domain: selection.merchant_domain, variant_id: selection.variant_id, quantity: selection.quantity,
       product_name, variant_title, market: selection.market, currency: selection.currency, unit_price_minor: selection.unit_price_minor,
