@@ -669,6 +669,44 @@ suite('the served listing is the product\'s best offer across its listings', () 
     expect(second.cursor_info.has_next_page).toBe(false);
   });
 
+  test('page offer counts include all members but ignore suppressed SKUs and other pages', async () => {
+    const card = { title: 'Oat Gel Cream', offers: [{ price: 21 }] };
+    await seed([
+      { ...card, key: 'a', contentKey: 'ck_a' },
+      { ...card, key: 'b', contentKey: 'ck_a', offers: [{ price: 24 }, { price: 25 }] },
+      { ...card, key: 'c', contentKey: 'ck_b' },
+    ]);
+    await db.query(`
+      INSERT INTO catalog_skus(sku_key, product_key, source_variant_id, suppressed_at)
+        VALUES ('retired', 'a', '111111', now()), ('unsold', 'b', '222222', NULL);
+      INSERT INTO catalog_offers(offer_id, sku_key, product_key, merchant_effective_price, currency, market)
+        VALUES ('ignore', 'retired', 'a', 1, 'USD', 'US');
+    `);
+    const page = cursor => getProductEntityIndexFeed({ market: 'US', limit: 1, cursor },
+      { query: (sql, args) => db.query(sql, args) });
+    const first = await page();
+    expect(first.products[0]).toMatchObject({ content_key: 'ck_a', offer_count: 3 });
+    expect(first.products[0].member_refs).toHaveLength(2);
+    const next = await page(first.cursor_info.next_cursor);
+    expect(next.products[0]).toMatchObject({ content_key: 'ck_b', offer_count: 1 });
+    expect(next.cursor_info.has_next_page).toBe(false);
+  });
+
+  test('nested lot or copy expiry still vetoes a current outer date', async () => {
+    const card = { title: 'Oat Gel Cream', offers: [{ price: 21 }] };
+    const listing = (key, snapshot) => ({
+      ...card, key, contentKey: 'ck_' + key,
+      payload: { expiration_date: '2099-01-01', expiry_date: '', seed_data: { snapshot } },
+    });
+    await seed([
+      listing('a', { expiry_date: '2020-01-01' }),
+      listing('b', { description: 'eXp 2020年1月1日' }),
+      listing('c', { expiration_date: '2099-03-01' }),
+      listing('d', { description: 'Experience 2020年1月1日' }),
+    ]);
+    expect((await feed()).map(row => row.content_key)).toEqual(['ck_c', 'ck_d']);
+  });
+
   test('a repeated quoted storefront card cannot reappear beyond a content cursor', async () => {
     const url = 'https://store.example/products/oat';
     const card = { title: 'Oat Cream', offers: [{ price: 21 }], url };

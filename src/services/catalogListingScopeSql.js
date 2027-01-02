@@ -16,17 +16,23 @@ function listingCopySql(payload) {
 // Physical lot dates follow this product through its seed projection.
 // Do not inspect other SKUs, nested promotions or credential expiry fields.
 function currentListingLotSql(payload) {
-  return `NOT EXISTS (
-    SELECT 1 FROM unnest(ARRAY[${payload}, ${payload}->'snapshot',
-      ${payload}->'seed_data', ${payload}#>'{seed_data,snapshot}']) AS lot(doc)
-    WHERE NOT ${currentPhysicalLotSql('lot.doc')}
-  )`;
+  // Extract eight scalar text fields instead of building and scanning
+  // an array of four complete (often very large) JSON documents.
+  return currentPhysicalLotSql(payload, ['', 'snapshot,', 'seed_data,', 'seed_data,snapshot,']);
 }
 
 function currentCatalogListingSql(alias, payload = alias + '.product_payload') {
   const feed = alias === 'ranked';
-  const copy = currentListingSql(feed ? 'ranked.product_name' : 'p.title',
-    `concat_ws(' ', ${feed ? 'ranked.product_description' : 'p.description'},
+  if (feed) {
+    // Keep a single copy for the substring, marker and date checks.
+    // The text can be assembled from several large seller snapshots.
+    return `((SELECT ${currentListingSql("''", 'body.listing_text')}
+        FROM (SELECT concat_ws(' ', ranked.product_name, ranked.product_description,
+                    ${listingCopySql(payload)}) AS listing_text OFFSET 0) body)
+      AND ${currentListingLotSql(payload)})`;
+  }
+  const copy = currentListingSql('p.title',
+    `concat_ws(' ', p.description,
       ${listingCopySql(payload)})`);
   return `(${copy} AND ${currentListingLotSql(payload)})`;
 }

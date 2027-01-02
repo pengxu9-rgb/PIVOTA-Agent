@@ -616,24 +616,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   const buildSql = (withElection) => {
     const election = electionFragments(withElection);
     return `
-      WITH offer_stats AS MATERIALIZED (
-        -- A selective storefront filter can reduce the planner estimate to
-        -- one row. Compute each group once even on a nested-loop plan.
-        SELECT
-          s.product_key,
-          -- Same page and price can represent a single shade or a whole range.
-          -- Keep cards separate unless both have complete, comparable Shopify IDs
-          -- across ACTIVE (non-suppressed) variants.
-          CASE WHEN bool_and(s.source_variant_id IS NOT NULL AND s.source_variant_id ~ '^[0-9]{6,}$')
-               THEN array_agg(DISTINCT s.source_variant_id ORDER BY s.source_variant_id)
-          END AS native_variant_ids,
-          COUNT(DISTINCT o.offer_id)::int AS offer_count
-        FROM catalog_skus s
-        LEFT JOIN catalog_offers o ON o.sku_key = s.sku_key
-        WHERE s.suppressed_at IS NULL
-        GROUP BY s.product_key
-      ),
-      canonical_rows AS (
+      WITH canonical_rows AS (
         SELECT
           cp.content_key,
           cp.product_key,
@@ -657,9 +640,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           cp.catalog_track,
           ${election.select}
           pgm.product_group_id AS internal_product_group_id,
-          COALESCE(pgm.is_primary, false) AS is_primary,
-          offer_stats.native_variant_ids,
-          COALESCE(offer_stats.offer_count, 0)::int AS offer_count
+          COALESCE(pgm.is_primary, false) AS is_primary
         FROM catalog_products cp
         INNER JOIN index_pipeline_state ips
           ON ips.content_key = cp.content_key
@@ -669,7 +650,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ON pgm.merchant_id = cp.merchant_id
          AND pgm.platform = cp.platform
          AND pgm.platform_product_id = cp.source_product_id
-        LEFT JOIN offer_stats ON offer_stats.product_key = cp.product_key
         ${election.join}
         WHERE cp.content_key IS NOT NULL
           AND cp.pivota_signature_id LIKE 'sig\\_%' ESCAPE '\\'
@@ -716,7 +696,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           content_key,
           COUNT(*)::int AS member_count,
           COUNT(DISTINCT merchant_id)::int AS seller_count,
-          COALESCE(SUM(offer_count), 0)::int AS offer_count,
           MAX(updated_at) AS sort_updated_at,
           jsonb_agg(
             jsonb_build_object(
@@ -764,7 +743,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.brand,
           ranked.image_url,
           ranked.canonical_url,
-          ranked.native_variant_ids,
           ranked.catalog_track,
           ranked.product_description,
           listing_offer.quoted_variant_id,
@@ -835,7 +813,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           offer_id,
           row_rank
       ),
-      mapped_listings AS (
+      mapped_listings AS MATERIALIZED (
         SELECT
           'catalog_content_key:' || ranked.content_key AS source_listing_ref,
           ranked.pivota_signature_id AS product_entity_id,
@@ -860,7 +838,16 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.merchant_id,
           best_offer.merchant_name,
           ranked.content_key,
-          best_offer.native_variant_ids,
+          -- A malformed quoted ID is part of the active set itself and
+          -- can never qualify for alias collapse. For possible matches,
+          -- compare every active SKU, including SKUs without any offer.
+          CASE WHEN best_offer.quoted_variant_id ~ '^[0-9]{6,}$' THEN (
+            SELECT CASE WHEN bool_and(s.source_variant_id IS NOT NULL AND s.source_variant_id ~ '^[0-9]{6,}$')
+                        THEN array_agg(DISTINCT s.source_variant_id ORDER BY s.source_variant_id)
+                   END
+            FROM catalog_skus s
+            WHERE s.product_key = best_offer.product_key AND s.suppressed_at IS NULL
+          ) END AS native_variant_ids,
           best_offer.quoted_variant_id,
           best_offer.catalog_track,
           -- Copy carries seller-specific stock, delivery and lot deadlines.
@@ -869,7 +856,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.internal_product_group_id,
           stats.seller_count,
           stats.member_count,
-          stats.offer_count,
           stats.member_refs,
           'canonical_catalog'::text AS source
         FROM ranked
@@ -890,14 +876,20 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       -- Never strip variant selectors, infer aliases, or combine differing quotes.
       -- Rank before either cursor so a losing alias cannot return on page two.
       page_ranked AS (
+        -- No active native variant set means this card must remain unique.
+        -- Preserve it without sorting it into the deduplication window.
+        SELECT mapped_listings.*, 1::bigint AS page_rank
+        FROM mapped_listings
+        WHERE native_variant_ids IS NULL
+        UNION ALL
         SELECT mapped_listings.*,
           ROW_NUMBER() OVER (
             PARTITION BY
-              CASE WHEN destination_url ~ '^https?://[^/?#]+/products/[^/?#]+/?$'
+              CASE WHEN native_variant_ids IS NOT NULL AND quoted_variant_id IS NOT NULL
+                     AND destination_url ~ '^https?://[^/?#]+/products/[^/?#]+/?$'
                      AND nullif(trim(brand), '') IS NOT NULL
                      AND nullif(trim(product_name), '') IS NOT NULL
                      AND price_amount > 0 AND price_currency IS NOT NULL
-                     AND native_variant_ids IS NOT NULL AND quoted_variant_id IS NOT NULL
                    THEN regexp_replace(regexp_replace(destination_url, '^https?://(?:www\\.)?', 'https://', 'i'), '/+$', '')
                    ELSE source_listing_ref END,
               native_variant_ids, quoted_variant_id,
@@ -906,6 +898,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
                      member_count DESC, source_listing_ref ASC
           ) AS page_rank
         FROM mapped_listings
+        WHERE native_variant_ids IS NOT NULL
       ),
       mapped AS (
         SELECT * FROM page_ranked
@@ -919,6 +912,21 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         ORDER BY source_listing_ref ASC
         LIMIT $${limitParam}
         ${offsetClause}
+      ),
+      -- Offer count is display-only. Preserve the exact per-member sum,
+      -- including every distinct offer on every non-suppressed SKU.
+      offer_stats AS MATERIALIZED (
+        SELECT page_rows.*, (
+          SELECT coalesce(sum(counts.offer_count), 0)::int
+          FROM jsonb_array_elements(page_rows.member_refs) AS mr(member)
+          CROSS JOIN LATERAL (
+            SELECT count(DISTINCT o.offer_id) AS offer_count
+            FROM catalog_skus s
+            JOIN catalog_offers o ON o.sku_key = s.sku_key
+            WHERE s.product_key = mr.member->>'product_key' AND s.suppressed_at IS NULL
+          ) counts
+        ) AS offer_count
+        FROM page_rows
       )
       -- Redact only the page's JSON, after deduplication, counting and
       -- pagination. Use the exact seller's primary key in this snapshot.
@@ -928,7 +936,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             - ARRAY['price','price_amount','price_currency','currency','offers']
           ELSE COALESCE(delivered.product_payload, '{}'::jsonb)
         END AS seed_data
-      FROM page_rows
+      FROM offer_stats page_rows
       JOIN catalog_products delivered ON delivered.product_key = page_rows.listing_product_key
       ORDER BY page_rows.source_listing_ref ASC
     `;

@@ -13,12 +13,17 @@ const QUOTE_EXPIRY_KEYS = Object.freeze(['expires_at', 'price_valid_until', 'pri
 const PHYSICAL_LOT_EXPIRY_KEYS = Object.freeze(['expiration_date', 'expiry_date']);
 const ALL_OFFER_EXPIRY_KEYS = Object.freeze(['expires_at', 'expiration_date', 'expiry_date', 'price_valid_until', 'priceValidUntil']);
 
-function currentPayloadKeysSql(payload, keys) {
-  const fields = keys.map(k => `${payload}->>'${k}'`).join(', ');
+function currentPayloadKeysSql(payload, keys, paths = null) {
+  const fields = paths
+    ? paths.flatMap(path => keys.map(key => `${payload}#>>'{${path}${key}}'`)).join(', ')
+    : keys.map(key => `${payload}->>'${key}'`).join(', ');
+  const present = paths
+    ? `coalesce(${fields}) IS NOT NULL`
+    : `${payload} ?| ARRAY[${keys.map(k => `'${k}'`).join(', ')}]`;
   // Only look at the price/listing itself. Never inherit another variant's
   // deadline, a merchant credential expiry, or a nested promotion window.
   // Accept YYYY-MM-DD, YYYY.MM.DD, and YYYY/MM/DD date-only strings as well as ISO timestamps.
-  return `(CASE WHEN ${payload} ?| ARRAY[${keys.map(k => `'${k}'`).join(', ')}] THEN NOT EXISTS (
+  return `(CASE WHEN ${present} THEN NOT EXISTS (
     SELECT 1 FROM unnest(ARRAY[${fields}]) AS deadlines(raw)
     CROSS JOIN LATERAL (SELECT btrim(raw) AS dt) d
     WHERE nullif(dt, '') IS NOT NULL AND CASE
@@ -35,8 +40,8 @@ function currentQuoteSql(payload) {
   return currentPayloadKeysSql(payload, QUOTE_EXPIRY_KEYS);
 }
 
-function currentPhysicalLotSql(payload) {
-  return currentPayloadKeysSql(payload, PHYSICAL_LOT_EXPIRY_KEYS);
+function currentPhysicalLotSql(payload, paths = null) {
+  return currentPayloadKeysSql(payload, PHYSICAL_LOT_EXPIRY_KEYS, paths);
 }
 
 function currentOfferSql(payload) {
@@ -56,7 +61,7 @@ function currentListingSql(title, description) {
   // Keep ordinary words like "experience" off the full HTML/date scan.
   // After EXP every accepted marker either begins with 'ir' or a nonletter
   // (including the start of an HTML tag or encoded space).
-  return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0
+  return `(CASE WHEN strpos(lower(${copy} COLLATE "C"), 'exp') > 0
        AND ${copy} ~* '(^|[^a-z])exp([^a-z]|ir)' THEN NOT EXISTS (
     SELECT 1 FROM regexp_matches(
       regexp_replace(${copy}, '<[^>]*>|&(?:nbsp|#0*160|#x0*a0);|[[:space:]\u00a0\u202f]+', ' ', 'gi'), '${pattern}', 'gi') AS labels(parts)
