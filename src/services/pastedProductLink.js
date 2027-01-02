@@ -51,8 +51,8 @@ const refuse = reason => ({ ok: false, reason });
  *   market it did not name is left out, never defaulted by the caller: the link is then read for the US.
  * @returns {{ ok: true, host: string, product_url: string, variant_id: string|null, moved: boolean, shopify_only: boolean }
  *          | { ok: false, reason: string }}
- *   `variant_id` is the one the LINK states, never a guess. Null for a link with our own click tag: we wrote that one, from a
- *   listing, so an option in it is nobody's choice. `moved`: a market or collection prefix was dropped.
+ *   `variant_id` is the one the LINK states, never a guess. A numeric Shopify listing option on our tagged
+ *   link is cleared so the buyer can choose. `moved`: a market or collection prefix was dropped.
  *   `shopify_only`: that, or a field was dropped because Shopify gives it no say in the item. Elsewhere the same part
  *   can name another item, so the caller must not use the result unless the store is proven to be Shopify, or (when
  *   nothing was moved) the caller named the exact variant itself.
@@ -98,8 +98,10 @@ function pastedProductLink(raw, { variantId, market: named } = {}) {
       shopifyOnly = true;
       continue;
     }
-    // In a link of ours any option is dropped below, also one that our card-number filter made unreadable.
-    if (key === 'variant' && (shopify ? ours || NATIVE_ID.test(value) : value === variantId)) {
+    // Shared product paths also serve Shoplazza. A click tag can only mark a
+    // numeric Shopify listing option (including its explicit redaction).
+    const listing = ours && native && value === '[REDACTED_PAN]';
+    if (key === 'variant' && (shopify ? NATIVE_ID.test(value) || listing : value === variantId)) {
       if (stated !== null && stated !== value) return refuse('link_variant_conflict');
       stated = value;
     } else if (native && (key === 'country' || key === 'currency')) {
@@ -108,7 +110,10 @@ function pastedProductLink(raw, { variantId, market: named } = {}) {
     } else return refuse('link_unknown_parameter');
   }
   // Without its option the page is the same product on Shopify only.
-  if (ours && stated !== null) [stated, shopifyOnly] = [null, true];
+  if (ours && shopify && stated !== null) {
+    if (variantId !== undefined && !NATIVE_ID.test(variantId)) return refuse('link_variant_conflict');
+    [stated, shopifyOnly] = [null, true];
+  }
   if (stated !== null && variantId !== undefined && variantId !== stated) return refuse('link_variant_conflict');
   return { ok: true, host, product_url: 'https://' + host + path, variant_id: stated, moved, shopify_only: shopifyOnly };
 }
