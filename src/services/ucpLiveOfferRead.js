@@ -474,7 +474,7 @@ function createLookupCore({
   }
 
   /** One lookup per (host, country, ids) at a time: concurrent callers share the in-flight promise. */
-  function lookup(host, endpoint, ids, country, { deadline, retried = false, freshMerchantRead = false, requestOnly = false } = {}) {
+  function lookup(host, endpoint, ids, country, { deadline, retried = false, freshMerchantRead = false, requestOnly = false, canRead } = {}) {
     const key = `${host}|${country}|${ids.join(',')}`;
     // The listed recall shortlist requires a lookup of its own, even during a concurrent search.
     const hit = requestOnly ? null : memo.get(key);
@@ -496,6 +496,8 @@ function createLookupCore({
     if (refused) return Promise.reject(Object.assign(new Error(refused), { code: 'host_busy' }));
     if (perHostCap !== null) hostInFlight.set(host, (hostInFlight.get(host) || 0) + 1);
     const promise = withSlot(async () => {
+      // Admission may have been withdrawn while this call waited for a slot.
+      if (canRead && !canRead()) throw new Error('read_cancelled');
       const res = await ucpClient.lookupCatalog(endpoint, {
         ids: ids.map(variantGid),
         context: { address_country: country },
@@ -628,7 +630,7 @@ function createUcpLiveOfferReader(deps = {}) {
   const record = cacheRecorder(deps, 'offers');
 
   /** The live read of one offer: { status, live?, liveVariants? }. Never throws. */
-  async function readOne(offer, { country, currency, deadline, freshMerchantRead }) {
+  async function readOne(offer, { country, currency, deadline, freshMerchantRead, catalogGuard }) {
     const host = hostOf(offer);
     const ids = lookupIdsFor(offer);
     if (!host || ids.length === 0) return { status: STATUS.SKIPPED, reason: !host ? 'no_host' : 'no_variant_id' };
@@ -641,9 +643,18 @@ function createUcpLiveOfferReader(deps = {}) {
       });
     try {
       if (remaining() <= 0) return { status: STATUS.TIMEOUT };
+      const canRead = catalogGuard && (() => remaining() > 0 && catalogGuard.allowed(offer, host, ids[0]));
+      if (canRead && !canRead()) return { status: STATUS.SKIPPED };
       const endpoint = await race(endpointFor(host));
       if (!endpoint) return { status: STATUS.NOT_UCP, host };
-      const rawPayload = await race(lookup(host, endpoint, ids, country, { freshMerchantRead }));
+      // A guarded lookup checks only the bound option. It cannot inherit a
+      // pending lookup's permission, or make another caller inherit its own.
+      if (canRead && !canRead()) return { status: STATUS.SKIPPED };
+      const rawPayload = await race(lookup(host, endpoint, canRead ? [ids[0]] : ids, country,
+        canRead ? { freshMerchantRead, requestOnly: true, deadline, canRead } : { freshMerchantRead }));
+      if (canRead && (!canRead() || !catalogGuard.accepts(offer, rawPayload))) {
+        return { status: STATUS.ERROR, host, reason: 'catalog_identity_mismatch' };
+      }
       const observedAt = rawPayload && typeof rawPayload === 'object' && Number.isFinite(rawPayload[UCP_ANSWERED_AT])
         ? rawPayload[UCP_ANSWERED_AT]
         : now();
@@ -773,21 +784,22 @@ function createUcpLiveOfferReader(deps = {}) {
     if (mode === MODES.OFF || !list.length || !/^[A-Z]{2}$/.test(country) || !/^[A-Z]{3}$/.test(currency)) {
       return { offers: list, stats: null };
     }
+    if (ctx.catalogGuard && mode !== MODES.ENFORCE) return { offers: list, stats: null };
     if (mode === MODES.SHADOW) {
       // Shadow never touches the answer: not its latency (the read runs after the answer is returned) and
       // not its content (no stats in it). The comparison exists only in the log.
       readAndLog(list, { country, currency }).catch(() => {});
       return { offers: list, stats: null };
     }
-    const { reads, stats } = await readAndLog(list, { country, currency, freshMerchantRead: ctx.freshMerchantRead === true });
+    const { reads, stats } = await readAndLog(list, { country, currency, freshMerchantRead: ctx.freshMerchantRead === true, catalogGuard: ctx.catalogGuard });
     const applied = list.map((o, i) => (i < reads.length ? applyRead(o, reads[i], { currency, country }) : o));
     return { offers: applied, stats };
   }
 
-  async function readAndLog(list, { country, currency, freshMerchantRead }) {
+  async function readAndLog(list, { country, currency, freshMerchantRead, catalogGuard }) {
     const deadline = now() + budgetMs;
     const targets = list.slice(0, Math.max(0, maxOffers));
-    const reads = await Promise.all(targets.map((o) => readOne(o, { country, currency, deadline, freshMerchantRead })));
+    const reads = await Promise.all(targets.map((o) => readOne(o, { country, currency, deadline, freshMerchantRead, catalogGuard })));
     if (record) {
       reads.forEach((r, i) => {
         if (r.status === STATUS.VERIFIED && r.liveVariants) for (const [id, v] of r.liveVariants) record.verified(r.host, country, id, v);

@@ -2160,9 +2160,12 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
     const proof = { ...compatibility, native_evidence, ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
     const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
     state.prepare = [200, answer];
-    for (const args of [{ product_url }, { ...prepare, merchant_domain: host, product_url, variant_id: id }]) {
+    const tagged = product_url.replace('?', '?utm_source=campaign-test&') + '&utm_medium=mail&gclid=opaque';
+    for (const args of [{ product_url }, { ...prepare, merchant_domain: host, product_url, variant_id: id },
+      { product_url: tagged }, { product_url: product_url + '&utm_campaign=campaign-test', variant_id: id }]) {
       const result = await call('prepare_purchase', args);
       assert.equal(result.product_url, plain);
+      assert.doesNotMatch(JSON.stringify(result), /campaign-test|opaque|utm_source/);
       assert.equal(result.selection.variant_id, id);
       assert.deepEqual(result.checkout_compatibility, proof);
       assert.deepEqual(state.calls.at(-1).body, { merchant_domain: host, product_url: plain, variant_id: id,
@@ -2171,6 +2174,7 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
     for (const invalid of [undefined, { ...proof, payment: 'verified' }, { ...proof, native_evidence: 'form' }]) {
       state.prepare = [200, { ...answer, checkout_compatibility: invalid }];
       await error('prepare_purchase', { product_url });
+      await error('prepare_purchase', { product_url: tagged });
     }
     const before = state.calls.length;
     for (const extra of [{ variant_id: '123' }, { merchant_domain: 'other.example' }, { quantity: 2 },
@@ -2179,10 +2183,41 @@ test('pasted SHOPLINE and Shoplazza selectors require a matching signed one-unit
       { product_url: product_url.replace('?', '?%73') }, { product_url: product_url.replace('tray', 'cart-add') }]) {
       await error('prepare_purchase', { product_url, ...extra });
     }
+    for (const suffix of ['&utm_source=again', '&utm_term=', '&utm_campaign=a%26size%3DL',
+      '&utm_content=' + 'x'.repeat(129), '&quantity=2', '&country=US', '&discount=red', '#red',
+      '&pvt_rk=tracking', '&' + field + '=' + id, '&' + (field === 'sku' ? 'variant' : 'sku') + '=' + id]) {
+      await error('prepare_purchase', { product_url: tagged + suffix });
+      assert.equal(state.calls.length, before, host + suffix);
+    }
+    await error('prepare_purchase', { product_url: tagged, variant_id: '123' });
+    await error('start_purchase', { ...start, merchant_domain: host, product_url: tagged, variant_id: id });
     await error('start_purchase', { ...start, merchant_domain: host, product_url, variant_id: id });
     assert.equal(state.calls.length, before);
   }
   assert.ok(state.calls.every(c => c.route === 'prepare' && c.headers[compatibilityHeader] === 'v2'));
+});
+
+test('internal tags cannot override an exact Shoplazza option on prepare or start', async t => {
+  const { state, call } = await fixture(t, GUEST_ON, policyIdentity);
+  const option = '22222222-0000-0000-0000-000000000002';
+  const other = '33333333-0000-0000-0000-000000000003';
+  for (const hosted of [false, true]) {
+    const context = { ...session, hosted_purchase: hosted };
+    state.auth = hosted ? { 'X-API-Key': 'test', 'X-Pivota-Purchase-OAuth': 'test' } : auth;
+    for (const key of ['pvt_rk', 'pvt_click_id']) {
+      const tag = key + '=tag';
+      for (const query of ['?utm_source=badge&variant=' + option + '#' + tag,
+        '?' + tag + '&variant=' + option + '#reviews', '?variant=' + option + '&' + tag,
+        '?' + tag + '#variant=' + option]) {
+        for (const variant_id of [option, other]) {
+          const input = { product_url: pdp + query, variant_id };
+          await assert.rejects(call('prepare_purchase', { ...prepare, ...input }, context));
+          await assert.rejects(call('start_purchase', { ...start, ...input }, context));
+        }
+      }
+    }
+  }
+  assert.equal(state.calls.length, 0);
 });
 
 test('agent_go_live_required on prepare_purchase and start_purchase directs partners to the developer Go-Live page', async t => {
@@ -2304,5 +2339,180 @@ test('SHOPLINE market and identity refusals stop at the original preview', async
       assert.deepEqual(request.body, { merchant_domain: host, product_url: plain, variant_id: id,
         item_source: 'cart_link', quantity: 1, market_country: 'US' });
     }
+  }
+});
+
+
+test('a SHOPLINE tenant market link needs a separate exact SKU and fresh tenant evidence', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'demo.myshopline.com';
+  const plain = 'https://' + merchant_domain + '/products/tray';
+  const variant_id = '18074622181712579854172275';
+  const product_url = plain + '?country=US';
+  const input = { product_url, variant_id };
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + variant_id;
+  const exact = { ...selection, merchant_domain, variant_id, product_key };
+  const proof = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+  const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
+  state.prepare = [200, answer];
+  const missing = await error('prepare_purchase', { product_url });
+  assert.match(JSON.stringify(missing), /long numeric SKU/);
+  for (const override of [
+    { variant_id: '123' }, { variant_id: '0' + variant_id }, { variant_id: Number(variant_id) },
+    { variant_id: '22222222-0000-0000-0000-000000000002' }, { variant_id: variant_id + '\n' },
+    { quantity: 2 }, { market_country: 'CA' }, { merchant_domain: 'other.myshopline.com' },
+    { product_url: product_url.replace(merchant_domain, 'custom.example') },
+    { product_url: product_url.replace('/products/', '/en-us/products/') },
+    ...['country=JP', 'country=us', 'country=%55S', 'country=US&country=US', 'country=US#x',
+      'country=US&x=1', 'country=US&', 'country=US&sku=' + variant_id + '1'].map(q => ({ product_url: plain + '?' + q })),
+  ]) await error('prepare_purchase', { ...input, ...override });
+  await error('start_purchase', { ...start, merchant_domain, ...input });
+  assert.equal(state.calls.length, 0);
+  const out = await call('prepare_purchase', input);
+  assert.equal(out.product_url, plain);
+  assert.equal(out.selection.variant_id, variant_id);
+  assert.deepEqual(out.checkout_compatibility, proof);
+  const failures = [
+    [409, { detail: { error: 'row_variant_unverified', verification_reason: 'price_unverified' } }],
+    [200, { ...answer, checkout_compatibility: undefined }],
+    [200, { ...answer, checkout_compatibility: { ...proof, native_evidence: 'shopline_domain' } }],
+    [200, { ...answer, selection: { ...exact, variant_id: variant_id + '1' } }],
+    [200, { ...answer, selection: { ...exact, currency: 'JPY' } }],
+  ];
+  for (const response of failures) {
+    state.prepare = response;
+    await error('prepare_purchase', input);
+  }
+  assert.equal(state.calls.length, failures.length + 1);
+  for (const request of state.calls) {
+    assert.equal(request.route, 'prepare');
+    assert.equal(request.headers[compatibilityHeader], 'v2');
+    assert.deepEqual(request.body, { merchant_domain, product_url: plain, variant_id,
+      item_source: 'cart_link', quantity: 1, market_country: 'US' });
+  }
+});
+
+test('verified Shoplazza store picker lists a complete matrix without choosing a UUID', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'www.shop.example';
+  const product_url = 'https://' + merchant_domain + '/products/tray';
+  const variants = ['Red-S', 'Red-M', 'Blue-S', 'Blue-M'].map((variant_title, i) => ({
+    variant_id: '22222222-0000-0000-0000-00000000000' + i, variant_title,
+    available: true, unit_price_minor: 1250, currency: 'USD',
+    options: variant_title.split('-').map((value, j) => ({ name: j ? 'Size' : 'Color', value })),
+  }));
+  const options = { storefront_page: true, option_source: 'shoplazza_store_ajax', merchant_domain,
+    market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants };
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  const out = await call('prepare_purchase', { product_url });
+  assert.deepEqual(out, { status: 'selection_required', product_url, merchant_domain, market: 'US',
+    currency: 'USD', product_name: 'Tray', quantity: 1, variants });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls[0].body.variant_id, undefined);
+  // A picker cannot stand in for the subsequent exact read.
+  for (const { variant_id } of out.variants) {
+    const count = state.calls.length;
+    await error('prepare_purchase', { product_url, variant_id });
+    assert.equal(state.calls.length, count + 1);
+    assert.equal(state.calls.at(-1).body.variant_id, variant_id);
+  }
+  const variant_id = out.variants[3].variant_id;
+  const product_key = 'storefront_live:v1:formpost.' + 'a'.repeat(64) + ':' + variant_id;
+  state.prepare = [200, { execution_rail: 'a2a',
+    selection: { ...selection, product_key, merchant_domain, variant_id, unit_price_minor: 1250 },
+    checkout_compatibility: { ...compatibility, native_evidence: 'shoplazza_store_ajax',
+      ucp_catalog: 'unverified', ucp_checkout: 'unverified' } }];
+  const exact = await call('prepare_purchase', { product_url, variant_id });
+  assert.equal(exact.selection.variant_id, variant_id);
+  assert.equal(state.calls.at(-1).body.variant_id, variant_id);
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('option lists cannot cross seller, route, currency, or option boundaries', async t => {
+  const { state, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'shop.example';
+  const product_url = 'https://' + merchant_domain + '/products/tray';
+  const row = (color, size, n) => ({
+    variant_id: '22222222-0000-0000-0000-' + String(n).padStart(12, '0'), variant_title: color + '-' + size,
+    available: true, unit_price_minor: 1250, currency: 'USD',
+    options: [{ name: 'Color', value: color }, { name: 'Size', value: size }],
+  });
+  const one = row('Red', 'S', 1), two = row('Red', 'M', 2);
+  const options = { storefront_page: true, option_source: 'shoplazza_store_ajax', merchant_domain,
+    market: 'US', currency: 'USD', quantity: 1, product_name: 'Tray', variants: [one, two] };
+  const { option_source, ...unproven } = options;
+  const { storefront_page, ...noPage } = options;
+  const replies = [unproven, noPage, { ...options, storefront_page: false },
+    ...[{ option_source: 'shoplazza_ajax' }, { option_source: 'shopline' }, { option_source: null },
+      { seller: 'private' }, { merchant_domain: 'other.example' }, { quantity: 2 }, { market: 'CA' },
+      { currency: 'JPY' }, { variants: [one] }, { variants: [one, two, row('Blue', 'M', 3)] },
+      { variants: Array.from({ length: 51 }, (_, i) => row('Red', String(i), i)) },
+    ].map(delta => ({ ...options, ...delta })),
+    ...[{ variant_id: '7' }, { variant_id: '00000000-0000-0000-0000-000000000000' },
+      { variant_id: one.variant_id }, { variant_title: 'Green-M' },
+      { available: false }, { unit_price_minor: 1200 }, { currency: 'CAD' }, { extra: true },
+      { options: [] }, { options: two.options.slice().reverse() }, { options: [{ name: 'Size', value: 'M' }] },
+      { options: [{ name: 'Size', value: 'Red' }, two.options[1]] },
+      { options: [two.options[0], { ...two.options[1], seller: 'private' }] },
+      { ...one, variant_id: two.variant_id }, row('Red', '<M>', 2), row('Red', ' M', 2),
+    ].map(delta => ({ ...options, variants: [one, { ...two, ...delta }] }))];
+  for (const reply of replies) {
+    state.prepare = [200, { execution_rail: 'a2a', options: reply }];
+    await error('prepare_purchase', { product_url });
+  }
+  state.prepare = [200, { execution_rail: 'a2a', options }];
+  for (const path of ['/shop/tray', '/en-us/products/tray', '/products/tray/', '/products/tray?_pos=1']) {
+    await error('prepare_purchase', { product_url: 'https://' + merchant_domain + path });
+  }
+  assert.ok(state.calls.every(c => c.route === 'prepare'));
+});
+
+test('tagged US tenant links use the separately supplied SHOPLINE SKU only on a verified preview', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'demo.myshopline.com';
+  const plain = 'https://' + merchant_domain + '/products/tray';
+  const variant_id = '18074622181712579854172275';
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + variant_id;
+  const exact = { ...selection, merchant_domain, variant_id, product_key };
+  const proof = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+  const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
+  const query = 'utm_source=tagged&country=US&gclid=abc';
+  const product_url = plain + '?' + query;
+  const input = { product_url, variant_id };
+  state.prepare = [200, answer];
+
+  for (const suffix of ['&utm_source=other', '&gclid=abc', '&utm_term=', '&utm_medium=blue%26size', '&',
+    '&country=CA', '&country=US', '&currency=USD', '&pvt_rk=tag', '#pvt_rk=tag', '&quantity=2',
+    '&sku=' + variant_id, '&sku=' + variant_id + '1', '&variant=123', '&%73ku=123', '&discount=sale']) {
+    await error('prepare_purchase', { ...input, product_url: product_url + suffix });
+  }
+  for (const change of [{ product_url: product_url.replace('country=US', 'country=JP') },
+    { product_url: product_url.replace('country=US', 'country=%55S') },
+    { product_url: product_url.replace(merchant_domain, 'other.example') },
+    { quantity: 2 }, { market_country: 'JP' }, { variant_id: '123' }, { variant_id: '0' + variant_id },
+    { merchant_domain: 'other.myshopline.com' }]) await error('prepare_purchase', { ...input, ...change });
+  await error('prepare_purchase', { product_url });
+  await error('start_purchase', { ...start, merchant_domain, ...input });
+  assert.equal(state.calls.length, 0);
+
+  for (const fields of [query, 'country=US&utm_campaign=tagged', 'srsltid=tagged&country=US']) {
+    const out = await call('prepare_purchase', { ...input, product_url: plain + '?' + fields });
+    assert.equal(out.product_url, plain);
+    assert.equal(out.selection.variant_id, variant_id);
+    assert.deepEqual(out.checkout_compatibility, proof);
+    assert.doesNotMatch(JSON.stringify(out), /tagged|utm_|gclid|srsltid/);
+  }
+  for (const change of [{ checkout_compatibility: undefined },
+    { checkout_compatibility: { ...proof, native_evidence: 'shopline_domain' } },
+    { selection: { ...exact, currency: 'JPY' } }, { selection: { ...exact, variant_id: variant_id + '1' } }]) {
+    state.prepare = [200, { ...answer, ...change }];
+    await error('prepare_purchase', input);
+  }
+  assert.equal(state.calls.length, 7);
+  for (const request of state.calls) {
+    assert.equal(request.route, 'prepare');
+    assert.equal(request.headers[compatibilityHeader], 'v2');
+    assert.deepEqual(request.body, { merchant_domain, product_url: plain, variant_id,
+      item_source: 'cart_link', quantity: 1, market_country: 'US' });
   }
 });

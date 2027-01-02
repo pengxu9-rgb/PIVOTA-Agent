@@ -1052,6 +1052,7 @@ test('wiring: every user of a live-lane module, in-folder and ESM included, and 
       'src/services/liveLane/evalExpect.js', 'src/services/liveLane/getOffersLiveShadow.js',
       'src/services/liveLane/sellerDoorFacts.js', 'src/services/shopifyGlobalCatalogLane.js',
     ],
+    catalogSellerDiscovery: ['src/server.js'],
     claimers: ['src/services/shopifyGlobalCatalogLane.js'],
     evalExpect: ['src/services/liveLane/evalExpectScope.js', 'src/services/liveLane/getOffersLiveShadow.js'],
     evalExpectScope: ['src/server.js'],
@@ -1059,7 +1060,7 @@ test('wiring: every user of a live-lane module, in-folder and ESM included, and 
       'src/agentSignals/intelligenceReads.js', 'src/services/liveLane/getOffersLiveLane.js',
       'src/services/liveLane/getOffersLiveShadow.js',
     ],
-    getOffersLiveLane: ['src/server.js'],
+    getOffersLiveLane: ['src/server.js', 'src/services/liveLane/catalogSellerDiscovery.js'],
     getOffersLiveShadow: [
       'src/server.js', 'src/services/liveLane/getOffersLiveLane.js', 'src/services/liveLane/liveShadowReport.js',
     ],

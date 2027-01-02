@@ -227,9 +227,34 @@ export function marketProblemsDetail(problems, single = false) {
   };
 }
 
+const SHOPLINE_SKU = /^[1-9][0-9]{20,31}$/;
+const SHOPLAZZA_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const CAMPAIGN_FIELD = /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|gclid|fbclid|srsltid)=[A-Za-z0-9._~-]{1,128}$/;
+
+// Only discard literal, unique advertising fields alongside one explicit option.
+// Do not decode a second selector, market hint or internal attribution token.
+function merchantSelector(query) {
+  const pairs = query.split("&");
+  const index = pairs.findIndex(pair => (pair.startsWith("sku=") && SHOPLINE_SKU.test(pair.slice(4)))
+    || (pair.startsWith("variant=") && SHOPLAZZA_UUID.test(pair.slice(8))));
+  if (index < 0) return null;
+  const [field, id] = pairs.splice(index, 1)[0].split("=");
+  return campaignFields(pairs) ? { field, id } : { reason: "link_unknown_parameter" };
+}
+
+function campaignFields(pairs) {
+  const seen = new Set();
+  for (const pair of pairs) {
+    const tag = CAMPAIGN_FIELD.exec(pair);
+    if (!tag || seen.has(tag[1])) return false;
+    seen.add(tag[1]);
+  }
+  return true;
+}
+
 // A single literal storefront selector on a preview. Keep the product address and
 // exact ID together and require the corresponding signed native proof on return.
-// No tracking, fragments, default options, aliasing, or purchase-start normalization.
+// No fragments, default options, aliasing, or purchase-start normalization.
 function merchantPreview(args) {
   const url = args.product_url;
   if (args.quantity !== 1 || args.market_country !== "US" || typeof url !== "string"
@@ -241,14 +266,28 @@ function merchantPreview(args) {
   const tenant = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopline\.com$/.test(host);
   // A US market hint must agree with the request. Only the plain page's
   // independent US/USD proof can support this preview.
-  const selector = /^(sku|variant)=([a-f0-9-]+)$/.exec(query);
   const market = tenant && /^(?:country=US&sku=([0-9]+)|sku=([0-9]+)&country=US)$/.exec(query);
-  if (!selector && !market) return null;
-  const field = selector ? selector[1] : "sku";
-  const id = selector ? selector[2] : market[1] || market[2];
-  const shopline = field === "sku";
-  if (tenant && !shopline) return null;
-  if (shopline ? !/^[1-9][0-9]{20,31}$/.test(id) : !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+  // A tenant link can carry just the market. Never discover or default a SKU
+  // from the plain page when the caller supplied no exact selection.
+  // A tagged market link also needs the exact SKU separately. Reject duplicate
+  // hints and mixed selectors here, before generic Shopify URL handling.
+  const fields = query.split("&");
+  const separate = tenant && !market && fields.includes("country=US");
+  if (separate) {
+    fields.splice(fields.indexOf("country=US"), 1);
+    if (!campaignFields(fields)) return { args, reason: "link_unknown_parameter" };
+  }
+  const selector = !market && !separate && merchantSelector(query);
+  if (!selector && !market && !separate) return null;
+  // Never fall through to the generic reader, which accepts internal attribution tags.
+  if (selector?.reason) return { args, reason: selector.reason };
+  const shopline = !selector || selector.field === "sku";
+  if (tenant && !shopline) return { args, reason: "link_unknown_parameter" };
+  const id = separate ? args.variant_id : selector ? selector.id : market[1] || market[2];
+  if (separate && (!Object.hasOwn(args, "variant_id") || typeof id !== "string" || !SHOPLINE_SKU.test(id))) {
+    return { args, reason: "link_shopline_sku_required" };
+  }
+  if (market && !SHOPLINE_SKU.test(id)) return null;
   if (Object.hasOwn(args, "variant_id") && args.variant_id !== id) return { args, reason: "link_variant_conflict" };
   return { args: { ...args, product_url: "https://" + host + path, variant_id: id }, reason: null, read: true,
     merchantEvidence: shopline ? [tenant ? "shopline" : "shopline_domain"] : ["shoplazza_ajax", "shoplazza_store_ajax"] };
@@ -387,14 +426,36 @@ function matchesPreparedHost(host, selector, guest) {
 // is proved by its own node and may be outside that page. Never choose from this list,
 // publish it as the selection, or let it contradict the exact variant's proof.
 function validVariantPage(page, selected, storefrontPath = null) {
-  // A store's own page has one item, or several options that the buyer can tell apart. A page on Shopify's own route
-  // still has one: only Shopify lists options there.
+  // Shared paths still allow only one generic item. A pinned Shoplazza picker has its own proof below.
   if (storefrontPath && (!Array.isArray(page) || (page.length === 1 ? page[0]?.available !== true
     : storefront.isSharedProductPage(storefrontPath)
       || !page.every(v => v?.options?.length > 0 && (v.variant_title === null) === (page[0].variant_title === null))
       || new Set(page.map(v => JSON.stringify([v.variant_title, v.options]))).size !== page.length))) return false;
   return validOptions(page, selected, id => (storefrontPath
     ? storefront.isStorefrontSelection(storefrontPath, id) : storefront.NATIVE_ID.test(id)));
+}
+
+// The backend checked the store, every SKU and the complete radio matrix. This
+// proof permits listing choices only. A subsequent prepare must read the buyer's UUID.
+function validStorePicker(o, path) {
+  const rows = o.variants;
+  if (o.option_source !== "shoplazza_store_ajax" || o.market !== "US" || o.currency !== "USD"
+      || !validOptions(rows, o, id => SHOPLAZZA_UUID.test(id) && storefront.isStorefrontSelection(path, id)) || rows.length < 2) return false;
+  const names = rows[0].options.map(x => x.name);
+  if (names.length < 1 || names.length > 3 || new Set(names).size !== names.length) return false;
+  const values = names.map(() => new Set());
+  const titles = new Set();
+  const label = s => s.trim() === s && !/[<>]|:\/\//.test(s);
+  for (const row of rows) {
+    if (!row.available || row.unit_price_minor !== rows[0].unit_price_minor
+        || row.options.length !== names.length || row.options.some((x, i) =>
+          x.name !== names[i] || !label(x.name) || !label(x.value))
+        || row.variant_title !== row.options.map(x => x.value).join("-")
+        || titles.has(row.variant_title)) return false;
+    titles.add(row.variant_title);
+    row.options.forEach((x, i) => values[i].add(x.value));
+  }
+  return values.reduce((n, set) => n * set.size, 1) === rows.length;
 }
 
 /** Up to 50 different options, each with an ID `validId` takes, a price in `selected.currency` and its own stock. */
@@ -474,15 +535,17 @@ export async function preparePurchase(args, client, hosted = false) {
     // Require the backend's page proof and the literal page path. Only an advertising field, or the slash at the end
     // of a link that has one, may have been dropped. The backend proves the page at the address that is returned.
     const shared = o?.storefront_page === true;
+    const picker = shared && Object.hasOwn(o, "option_source");
     if (shared && link.shopifyOnly) throw anotherPage();
     if (shared && (!storefront.isSharedProductPage(path) || args.product_url !== selector.product_url
-        || o.variants?.[0]?.variant_title !== null || o.variants?.[0]?.options?.length !== 0)) throw unavailable();
+        || (!picker && (o.variants?.[0]?.variant_title !== null || o.variants?.[0]?.options?.length !== 0)))) throw unavailable();
     const single = shared || !storefront.SHOPIFY_PATH.test(path);
     if (single && (args.market_country !== "US" || o?.merchant_domain !== page.hostname)) throw unavailable();
     if (!expanded() || result.execution_rail !== LINK_PILOT_RAIL || !o || !matchesPreparedHost(o.merchant_domain, selector, true)
         || o.market !== args.market_country || o.currency !== pairs[o.market] || o.quantity !== 1
-        || Object.keys(o).length !== (shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
-        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name) || !validVariantPage(o.variants, o, single ? path : null)
+        || Object.keys(o).length !== (picker ? 8 : shared ? 7 : 6) || typeof o.product_name !== "string" || !o.product_name.trim() || o.product_name.length > 1024
+        || /[\x00-\x1f\x7f]|:\/\//.test(o.product_name)
+        || !(picker ? validStorePicker(o, path) : validVariantPage(o.variants, o, single ? path : null))
         || !o.variants.some(v => v.available)
         || o.variants.some(v => [v.variant_title, ...v.options.flatMap(x => [x.name, x.value])].some(s => s?.includes("://")))) throw unavailable();
     return { status: "selection_required", merchant_domain: o.merchant_domain, product_url: selector.product_url,
