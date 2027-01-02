@@ -1227,6 +1227,7 @@ test('offerless signature must independently prove the requested variant before 
     ['matching', '910001', {}, true],
     ['GID', 'gid://shopify/ProductVariant/910001', {}, true],
     ['sibling', '910002', {}, false],
+    ['verification omitted SKU', '910001', {}, true, { live_read: { status: 'verified' } }],
     ['verification swapped SKU', '910001', {}, true, { variant_id: 'gid://shopify/ProductVariant/910002' }],
     ['verification swapped seller', '910001', {}, true, { merchant_domain: 'different.invalid' }],
     ['missing', '910001', { canonical_url: url }, false],
@@ -1257,6 +1258,7 @@ test('offerless signature must independently prove the requested variant before 
       readOffersLive: async list => {
         const read = makeLiveVerifier({ [host]: { status: 'verified', currency: 'USD', price: 19, in_stock: true } });
         const result = await read(list);
+        if (result.offers.length) result.offers[0].live_read.variant_id = '910001';
         if (substitution && result.offers.length) Object.assign(result.offers[0], substitution);
         return result;
       },

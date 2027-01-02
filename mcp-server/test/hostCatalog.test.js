@@ -31,7 +31,7 @@ function fixture() {
     merchant_id: "shop.example", offer_id: "of:retail:1", price: 18, currency: "USD", in_stock: true,
     execution_spec: { merchant_domain: "shop.example", variant_id: chosen.variant_id },
     source: { type: "catalog_offer", variant_match: "exact", variant_id: chosen.variant_id },
-    merchant_price_verified: true, stock_verified: true, live_read: { status: "verified", checked_at: timestamp },
+    merchant_price_verified: true, stock_verified: true, live_read: { status: "verified", checked_at: timestamp, variant_id: chosen.variant_id },
     affiliate_url: "https://private.example/secret-never-relay", contact_email: "private@example.test",
   };
   const calls = [];
@@ -96,6 +96,18 @@ test("structured catalog references, exact variant matching, and the same seller
   assert.equal(selection.variant_id, f.chosen.variant_id);
   assert.equal(selection.seller_host, fixtureSeller);
   assert.equal((await live(f, result.offer_ref, 3)).quantity_verified, false);
+});
+
+test("a verified label cannot attach another seller's price without the selected SKU", async () => {
+  for (const id of [undefined, "sibling"]) {
+    const f = fixture();
+    if (id) f.equivalent.live_read.variant_id = id;
+    else delete f.equivalent.live_read.variant_id;
+    const card = await search(f);
+    const result = await f.catalog.compare_offers({ product_id: card.product_id, merchant_id: card.merchant_id,
+      variant_ref: card.variants[0].variant_ref, market }, buyer);
+    assert.deepEqual(result.offers.map(o => o.seller_domain), [fixtureSeller]);
+  }
 });
 
 test("revalidation declines stale, held, other-market and inconsistent variant evidence", async () => {

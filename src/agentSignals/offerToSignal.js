@@ -479,4 +479,4 @@ function offersToSignals(offers, opts = {}) {
   return { best_offer, signals: servedSignals };
 }
 
-module.exports = { offerToSignal, offersToSignals };
+module.exports = { offerToSignal, offersToSignals, verifiedRetailerPdp };

@@ -24,6 +24,7 @@ const code = (text) => text.split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.te
 
 test('the files that send through a harness are the ones this covers', () => {
   assert.deepEqual(SENDERS.sort(), [
+    'chance_gtin_mcp.node.test.cjs',
     'get_offers_empty_reason_mcp_door.node.test.cjs',
     'get_offers_empty_reason_off_mcp_door.node.test.cjs',
     'mcp_market_reads_refuse_non_string.node.test.cjs',

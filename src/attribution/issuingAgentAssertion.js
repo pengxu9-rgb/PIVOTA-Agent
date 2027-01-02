@@ -58,6 +58,7 @@
 //     req.invokeAuth, which only the gateway's own auth code writes.
 
 const crypto = require('crypto');
+const offersPartnerAccess = require('../services/offersPartnerAccess');
 
 const ISSUING_AGENT_ASSERTION_HEADER = 'X-Pivota-Issuing-Agent';
 const ISSUING_AGENT_ASSERTION_VERSION = 'v1';
@@ -134,6 +135,7 @@ function storefrontCartReferralFlagOn(env = process.env) {
 }
 
 function isBoundOp(operation, env = process.env) {
+  if (operation === offersPartnerAccess.OP) return offersPartnerAccess.authenticated(env);
   if (STOREFRONT_HANDOFF_OPS.has(operation)) return storefrontHandoffRecordEnabled(env);
   if (operation === STOREFRONT_CART_REFERRAL_OP) return storefrontCartReferralFlagOn(env) && partnerIdentityForwardingEnabled(env);
   return PARTNER_IDENTITY_OPS.has(operation) && partnerIdentityForwardingEnabled(env);
@@ -260,7 +262,8 @@ function boundIssuingAgentAssertionHeaders({
     const path = new URL(String(url || '')).pathname;
     const bodyHash = crypto.createHash('sha256').update(Buffer.from(String(rawBody ?? ''), 'utf8')).digest('hex');
     return {
-      [ISSUING_AGENT_ASSERTION_HEADER]: signBoundIssuingAgentAssertion({
+      // Keep the original offers.resolve v1 attribution independent of v2 authorization.
+      [operation === offersPartnerAccess.OP ? offersPartnerAccess.HEADER : ISSUING_AGENT_ASSERTION_HEADER]: signBoundIssuingAgentAssertion({
         subject,
         op: operation,
         secret,

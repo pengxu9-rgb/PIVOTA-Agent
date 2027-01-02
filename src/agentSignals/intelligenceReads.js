@@ -7,7 +7,7 @@
 // INJECTED so the kernel/executor never imports app DB code and these factories stay unit-testable.
 
 const { relationshipEdgesToSignals } = require('./relationshipEdgeToSignal');
-const { offersToSignals } = require('./offerToSignal');
+const { offersToSignals, verifiedRetailerPdp } = require('./offerToSignal');
 const { intelToSignal, addReviewedMerchantClaims } = require('./intelToSignal');
 const { normalizeBuyerRegion, currencyForBuyerRegion } = require('../auroraBff/buyerRegion');
 const liveVerification = require('../services/offerLiveVerification');
@@ -25,6 +25,7 @@ const { marketIsUnnamed } = require('../services/requestMarket');
 const { isCatalogSignatureShape } = require('../services/partnerDoorOneProductId');
 // P5: a partner names the product by gtin / product_url / product (GET_OFFERS_PARTNER_INPUT, default off).
 const partnerInput = require('./getOffersPartnerInput');
+const { inspectUrlVariant, hostOf: anchorHostOf } = require('../services/liveLane/getOffersAnchor');
 
 // When a get_alternatives row's stored price was last READ, as the graph edge carries it: the candidate snapshot's
 // price_checked_at (the graph build copies it from the source row's price read under
@@ -448,6 +449,8 @@ const UNREADABLE_CART = '\u0000unreadable-cart';
 
 function offerCartVariant(offer) {
   const spec = (offer && offer.execution_spec) || {};
+  // An empty ID leaves the single-line permalink authoritative. Never coerce an array or an unsafe number.
+  if (spec.variant_id != null && typeof spec.variant_id !== 'string' && !Number.isSafeInteger(spec.variant_id)) return UNREADABLE_CART;
   const named = spec.variant_id != null ? String(spec.variant_id).trim() : '';
   const raw = String(spec.cart_url || '').trim();
   if (named) {
@@ -479,6 +482,7 @@ function cartUrlVariant(raw) {
  * backend's `source.variant_id` is often that form while an agent names the bare number).
  */
 function sameVariant(a, b) {
+  if ([a, b].some(v => typeof v !== 'string' && !Number.isSafeInteger(v))) return false;
   const x = String(a == null ? '' : a).trim();
   const y = String(b == null ? '' : b).trim();
   if (!x || !y) return false;
@@ -490,7 +494,7 @@ function sameVariant(a, b) {
 function offerIsVariant(offer, vid) {
   if (!offer || typeof offer !== 'object') return false;
   const cart = offerCartVariant(offer);
-  // WHEN THERE IS A CART, THE CART DECIDES: it is what the buyer would buy. An attached seed can build its
+  // A cart must match, even if the source claims a match. An attached seed can build its
   // cart from the operator's attached variant whatever shade was asked for, while the backend still calls
   // the offer an `exact` match -- so a different cart is never this variant (review round 4 of #2438).
   if (cart) return cart !== UNREADABLE_CART && sameVariant(cart, vid);
@@ -500,6 +504,90 @@ function offerIsVariant(offer, vid) {
   if (offer.source && offer.source.variant_match === 'exact' && sameVariant(offer.source.variant_id, vid)) return true;
   const items = Array.isArray(offer.internal_checkout_items) ? offer.internal_checkout_items : [];
   return items.length > 0 && items.every((it) => it && sameVariant(it.variant_id, vid));
+}
+
+// Compare the buyer's original listing, not the resolver's echo. Tracking
+// parameters and fragments do not identify a page. Selectors are checked separately.
+function agreesWithListing(offer, requestedUrl, sku, ids) {
+  if (!requestedUrl) return true;
+  const source = offer.source || {};
+  const spec = offer.execution_spec || {};
+  const host = anchorHostOf(requestedUrl);
+  if (!host) return false;
+  const hosts = [offer.merchant_domain, offer.domain, source.domain, source.merchant_domain, spec.merchant_domain, spec.cart_url,
+    offer.requires_live_verification?.host, offer.requires_live_verification?.merchant_domain,
+    offer.live_read?.host, offer.live_verification?.host];
+  if (hosts.some(value => value != null && anchorHostOf(value) !== host)) return false;
+  const path = u => u.pathname.replace(/\/$/, '');
+  try {
+    const requested = new URL(requestedUrl);
+    const pages = [offer.url, offer.product_url, offer.canonical_url, offer.destination_url,
+      source.product_url, source.canonical_url, source.destination_url, spec.pdp_url];
+    // JSON-LD @ids may repeat the option as a full URL. Numeric equivalence
+    // alone loses the seller, path and any contradictory second selector.
+    for (const value of ids) {
+      if (typeof value !== 'string' || !value.includes('?')) continue;
+      const pin = inspectUrlVariant(value);
+      if (pin.invalid || !pin.variantId || !sameVariant(pin.variantId, sku)) return false;
+      pages.push(value.startsWith('/') ? new URL(value, requested).href : value);
+    }
+    for (const value of pages) {
+      if (value == null) continue;
+      if (typeof value !== 'string' || !partnerInput.productUrlAcceptable(value)) return false;
+      const page = new URL(value);
+      if (anchorHostOf(value) !== host || page.port !== requested.port || path(page) !== path(requested)) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+// Explicit IDs, product URL pins and GTIN-resolved SKUs constrain every stage of the response.
+// An exact cart alone cannot override contradictory price, stock, checkout or verification evidence.
+function exactSkuOffer(offer, sku, explicit, requestedUrl) {
+  if (!offerIsVariant(offer, sku)) return null;
+  const source = offer.source || {};
+  const items = offer.internal_checkout_items;
+  if (items != null && (!Array.isArray(items) || items.some((item) => !item || !sameVariant(item.variant_id, sku)))) return null;
+  const ids = [
+    source.variant_id, source.live_lookup_variant_id, source.lookup_variant_id, source.shopify_variant_id,
+    offer.execution_spec?.lookup_variant_id,
+    offer.live_lookup_variant_id, offer.variant_id, offer.shopify_variant_id, offer.requires_live_verification?.lookup_variant_id,
+    offer.live_read?.variant_id, offer.live_verification?.variant_id,
+  ];
+  if (source.variant_match != null && source.variant_match !== 'exact') {
+    // Fallback alone proves nothing. Preserve the explicit-ID permalink contract only with a
+    // matching single-line cart and source ID. A copied variant ID by itself cannot qualify.
+    const permalink = explicit && sameVariant(source.variant_id, sku)
+      && sameVariant(cartUrlVariant(offer.execution_spec?.cart_url), sku);
+    const internal = items?.length && !offerCartVariant(offer) && ids.every((id) => id == null);
+    if (source.variant_match !== 'fallback' || (!permalink && !internal)) return null;
+  }
+  if (ids.some((id) => id != null && !sameVariant(id, sku))) return null;
+  if (offer.live_read?.status === 'verified' && !offer.live_read.variant_id) return null;
+  const spec = offer.execution_spec || {};
+  const variants = Array.isArray(offer.variants)
+    ? offer.variants.filter(v => v && sameVariant(v.variant_id, sku)) : null;
+  if (requestedUrl && !agreesWithListing(offer, requestedUrl, sku, [
+    ...ids, sku, spec.variant_id, source.retailer_variant_id,
+    ...(items || []).map(item => item.variant_id),
+    ...(variants || []).map(v => v.variant_id),
+  ])) return null;
+  // The exact affiliate referral maps a canonical selection to a seller-local URL.
+  // Only the mapped destination may use that selector. Never translate a buyer URL
+  // or barcode, a cart, or the price/stock evidence through this mapping.
+  const mappedPdp = explicit && sameVariant(source.variant_id, sku)
+    && !offer.execution_spec && !items?.length && verifiedRetailerPdp(offer);
+  if (!mappedPdp && source.retailer_variant_id != null && !sameVariant(source.retailer_variant_id, sku)) return null;
+  for (const url of [offer.url, offer.product_url, offer.affiliate_url, offer.canonical_url, offer.destination_url,
+    source.product_url, source.canonical_url, source.destination_url, spec.pdp_url, spec.cart_url]) {
+    if (mappedPdp && url === mappedPdp) continue;
+    if (url != null && (typeof url !== 'string' || url.length > 4096)) return null;
+    const pin = inspectUrlVariant(url);
+    if (pin.invalid || (pin.variantId && !sameVariant(pin.variantId, sku))) return null;
+  }
+  // Never read, cache or project the sibling options and their prices along with the selected SKU.
+  if (!Array.isArray(offer.variants)) return offer;
+  return { ...offer, variants, variant_count: variants.length };
 }
 
 function makeGetOffers(deps = {}) {
@@ -559,7 +647,7 @@ function makeGetOffers(deps = {}) {
    * SHADOW never waits: the second call (a dry run, so the backend records no issued clicks) is fired and
    * logged when it settles, and the first pass is returned at once.
    */
-  async function mintLiveCarts(offers, { fetchArgs, market, currency, mode, secret }) {
+  async function mintLiveCarts(offers, { fetchArgs, market, currency, mode, secret, bindSku }) {
     // No secret: the signer signs nothing, so nothing is asserted and no second call is made.
     if (mode !== liveVerification.MODES.SHADOW && mode !== liveVerification.MODES.ON) return offers;
     const shadow = mode === liveVerification.MODES.SHADOW;
@@ -586,7 +674,9 @@ function makeGetOffers(deps = {}) {
       for (const x of asserted) {
         const accepted = liveVerification.acceptedSecondPassOffer(second.offers, x.claims);
         if (!accepted) continue;
-        replacements.push({ index: x.index, offer: liveVerification.adoptLiveCartOffer(offers[x.index], accepted, { market }) });
+        const adopted = liveVerification.adoptLiveCartOffer(offers[x.index], accepted, { market });
+        const offer = bindSku ? bindSku(adopted) : adopted;
+        if (offer) replacements.push({ index: x.index, offer });
       }
       log('get_offers_live_cart', {
         mode,
@@ -947,7 +1037,12 @@ function makeGetOffers(deps = {}) {
     // A MALFORMED gtin / product_url / product is refused by name, before any backend call and after the market
     // checks above (the backend's order: a bad market is refused first).
     const partner = partnerAsked ? partnerInput.readPartnerInput(p) : null;
-    if (partner && partner.refused) {
+    // A URL pin constrains the initial stored offers too. Read the original request before
+    // any lookup, never an optional echoed URL that could omit or change the selection.
+    const requestedUrl = partner?.forward?.product_url;
+    const urlPin = requestedUrl ? inspectUrlVariant(requestedUrl) : null;
+    const urlSku = urlPin?.variantId;
+    if (partner?.refused || urlPin?.invalid || (urlSku && /[%\uFFFD]/.test(urlSku))) {
       return {
         subject,
         best_offer: null,
@@ -956,7 +1051,7 @@ function makeGetOffers(deps = {}) {
           offer_count: 0,
           product_group_id: null,
           ...(market ? { market, market_currency: marketCurrency, withheld_other_currency_count: 0 } : {}),
-          reason: partner.refused,
+          reason: partner.refused || 'product_url_invalid',
           // GET_OFFERS_EMPTY_REASON, the reason door only: the same value is refused the same way.
           ...(emptyReasonDoor() ? { reason_retriable: false } : {}),
         },
@@ -1017,13 +1112,18 @@ function makeGetOffers(deps = {}) {
     const resolvedPartner = partner ? partnerInput.resolvedSubjectOf(res) : null;
     const resolvedPartnerId = resolvedPartner ? resolvedPartner.productId : null;
     if (resolvedPartnerId) subject.id = resolvedPartnerId;
+    // Sending a SKU on the first fetch would bypass exact URL resolution. Once the product
+    // is known, carry the pin to the cart lookup and reject a contradictory resolver result.
+    const skuConflict = urlSku && (!resolvedPartner ||
+      (resolvedPartner.variantId && !sameVariant(resolvedPartner.variantId, urlSku)));
+    const resolvedSku = resolvedPartner?.variantId || urlSku;
     let liveCartArgs = fetchArgs;
     if (resolvedPartner) {
       const { gtin: _gtin, product_url: _url, partner_product: _described, ...byId } = fetchArgs;
       liveCartArgs = {
         ...byId,
         product_id: resolvedPartner.productId,
-        ...(resolvedPartner.variantId ? { variant_id: resolvedPartner.variantId } : {}),
+        ...(resolvedSku ? { variant_id: resolvedSku } : {}),
       };
     }
     const fetchedAll = res && Array.isArray(res.offers) ? res.offers : [];
@@ -1032,8 +1132,11 @@ function makeGetOffers(deps = {}) {
     // picks its own first eligible variant -- either would hand the agent another shade's cart (review of
     // #2438). Matched on the offer's own variant (execution_spec / source) or its checkout items.
     const namedVariant = variantIdEnabled && nonEmpty(p.variant_id) ? String(p.variant_id).trim() : '';
-    const fetched = namedVariant ? fetchedAll.filter((o) => offerIsVariant(o, namedVariant)) : fetchedAll;
-    const withheldOtherVariant = fetchedAll.length - fetched.length;
+    const requiredSku = namedVariant || resolvedSku;
+    const bindSku = requiredSku ? (offer) => exactSkuOffer(offer, requiredSku, Boolean(namedVariant), requestedUrl) : null;
+    const candidates = skuConflict ? [] : fetchedAll;
+    const fetched = bindSku ? candidates.map(bindSku).filter(Boolean) : candidates;
+    let withheldOtherVariant = fetchedAll.length - fetched.length;
     // No market declared: today's referral-only answer, every offer the backend returned.
     const { kept, withheld } = market
       ? offersInMarketCurrency(fetched, marketCurrency)
@@ -1059,6 +1162,12 @@ function makeGetOffers(deps = {}) {
         liveReadThrew = true;
       }
     }
+    // Check the merchant's answer before seller links, signing and projection.
+    if (bindSku && market && typeof readOffersLive === 'function') {
+      offers = offers.map(bindSku).filter(Boolean);
+      withheldOtherVariant += cut.length - offers.length;
+    }
+    const lostSkuOnRead = requiredSku && cut.length > 0 && offers.length === 0;
     // A FLAGGED offer (its stored facts are stale; pivota-backend #2629) is served only when the merchant's
     // live read just verified it; otherwise it is withheld exactly as offers.resolve used to drop it.
     const beforeUnverified = offers.length;
@@ -1075,12 +1184,16 @@ function makeGetOffers(deps = {}) {
     // THE CART FOR A STALE OFFER THE LIVE READ JUST VERIFIED (GET_OFFERS_LIVE_CART). Fail-open: any failure
     // serves the answer above. (No declared market: no live read ran, so nothing can be asserted.)
     offers = await mintLiveCarts(offers, {
-      fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(),
+      fetchArgs: liveCartArgs, market, currency: marketCurrency, mode: liveCartMode(), secret: liveVerificationSecret(), bindSku,
     });
     // The synchronous supplier lane owns its entire decision, including vetoes.
     // Never run another seller search after a refused seller, mismatched option,
     // suppressed listing or withheld candidate. Neither lane can undo the other.
-    let discovered = false;
+    let discovered = null;
+    // A separately proved seller has its own SKU and page. Its proof binds both
+    // independently of the first seller, also after the asynchronous checks.
+    const bindSellerSku = (row, id) => id && row?.execution_spec?.pdp_url
+      ? exactSkuOffer(row, id, false, row.execution_spec.pdp_url) : null;
     const catalogCap = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 10, 10));
     const available = offers.some(o => o?.merchant_price_verified === true && o.stock_verified === true && o.in_stock === true);
     if (typeof deps.discoverCatalogSeller === 'function' && variantIdEnabled && hasProductId && !partner
@@ -1095,12 +1208,17 @@ function makeGetOffers(deps = {}) {
         const extra = await deps.discoverCatalogSeller({
           productId, namedVariant, existing: [...servedOrFlagged, ...offers], fetchOffers, readOffersLive,
           stillEligible: agent => liveVerificationOptIn() && (!ctx?.catalogSellerEligible || ctx.catalogSellerEligible(agent)),
-          offerIsVariant, checkSellerOffers: ctx?.checkSellerOffers, log,
+          offerIsVariant: (row, id) => Boolean(bindSellerSku(row, id)), checkSellerOffers: ctx?.checkSellerOffers, log,
         });
         if (extra?.current()) {
-          const kept = offers.filter(o => !extra.replaces.includes(o));
-          offers = available ? [...kept, extra.offer] : [extra.offer, ...kept].slice(0, catalogCap);
-          discovered = true;
+          // current() has verified live_read.variant_id against this seller's catalog option.
+          const sku = extra.offer.live_read?.variant_id;
+          const checked = bindSellerSku(extra.offer, sku);
+          if (checked) {
+            const kept = offers.filter(o => !extra.replaces.includes(o));
+            offers = available ? [...kept, checked] : [checked, ...kept].slice(0, catalogCap);
+            discovered = { row: checked, sku };
+          }
         }
       } catch {
         log('get_offers_catalog_discovery', { error: true });
@@ -1124,8 +1242,6 @@ function makeGetOffers(deps = {}) {
             anchorFromServedOffers,
             anchorFromFallbackOffers,
             anchorFromCatalogProduct,
-            inspectUrlVariant,
-            hostOf: anchorHostOf,
           } = require('../services/liveLane/getOffersAnchor');
           const prelim = offers.length
             ? offersToSignals(offers, {
@@ -1162,7 +1278,7 @@ function makeGetOffers(deps = {}) {
               if (!storedAnchor) anchorSource = 'none';
             }
           }
-          const requestedVariant = namedVariant || resolvedPartner?.variantId || null;
+          const requestedVariant = requiredSku || null;
           // Main-route identity resolution when offers.resolve returned zero local offers for a known product ID:
           // resolve product identity directly from local catalog intelligence so live cross-platform seller
           // discovery can run without depending on a stale cached commercial offer.
@@ -1170,6 +1286,7 @@ function makeGetOffers(deps = {}) {
             !storedAnchor
             && subjectStatus !== 'unresolved'
             && resolveProductAnchor
+            && !resolvedSku
             && !(requestedVariant && withheldOtherVariant > 0)
             && nonEmpty(resolvedPartnerId || productId)
           ) {
@@ -1207,7 +1324,7 @@ function makeGetOffers(deps = {}) {
           }
           const partnerAnchorObj = partner ? partnerInput.partnerAnchorOf(res) : null;
           const rawPartnerUrl = partner
-            ? ((partnerAnchorObj && partnerAnchorObj.product_url) || partner.forward.product_url || null)
+            ? (requestedUrl || (partnerAnchorObj && partnerAnchorObj.product_url) || null)
             : null;
           const partnerUrlVar = rawPartnerUrl ? inspectUrlVariant(rawPartnerUrl) : { variantId: null, invalid: false };
           const partnerUrlHost = rawPartnerUrl ? anchorHostOf(rawPartnerUrl) : null;
@@ -1223,9 +1340,13 @@ function makeGetOffers(deps = {}) {
             && anchorOffersForStockCheck.length > 0
             && anchorOffersForStockCheck.every((o) => o && o.in_stock === false),
           );
+          // Keep the unresolved URL lane only when its result can prove the same store and SKU.
+          const unresolvedUrl = urlSku && subjectStatus === 'unresolved' && subjectResolution.by === 'product_url';
           const missingSelection = requestedVariant && subjectStatus !== 'unresolved'
             && !sameVariant(storedAnchor?.variant_id, requestedVariant);
-          if (partnerUrlVar.invalid || missingSelection || soldOutUngroundedNamedVariant) {
+          // Only an independently proved catalog anchor may recover an explicit ID with no offers.
+          const provedId = namedVariant && anchorSource === 'catalog_identity' && !withheldOtherVariant;
+          if ((requiredSku && !unresolvedUrl && !provedId) || partnerUrlVar.invalid || missingSelection || soldOutUngroundedNamedVariant) {
             liveLaneMeta = { mode: 'serve', added_offers_count: 0, status: 'skipped' };
           } else {
             const partnerProductUrl = subjectStatus === 'unresolved' ? rawPartnerUrl : null;
@@ -1252,14 +1373,16 @@ function makeGetOffers(deps = {}) {
               partnerGtin,
               maxOffers: serveCandidateCap,
             });
-            let liveOffers = served && Array.isArray(served.offers) ? served.offers.slice(0, serveCandidateCap) : [];
-            if (partnerUrlVar.variantId && partnerUrlHost && liveOffers.length > 0) {
-              liveOffers = liveOffers.filter((o) => {
-                const offerHost = anchorHostOf(o && (o.merchant_domain || o.product_url || o.url));
-                if (!offerHost || offerHost !== partnerUrlHost) return true;
-                return sameVariant(o.variant_id || (o.execution_spec && o.execution_spec.variant_id), partnerUrlVar.variantId);
-              });
-            }
+            const candidates = served && Array.isArray(served.offers) ? served.offers : [];
+            const keepUrlSelection = (rows) => {
+              if (!partnerUrlVar.variantId) return rows;
+              if (!partnerUrlHost) return [];
+              return rows.filter((o) => {
+                const names = [o?.merchant_domain, o?.product_url, o?.url, o?.execution_spec?.pdp_url].filter(Boolean);
+                return names.length && names.every((name) => anchorHostOf(name) === partnerUrlHost);
+              }).map((o) => exactSkuOffer(o, partnerUrlVar.variantId, false, rawPartnerUrl)).filter(Boolean);
+            };
+            let liveOffers = keepUrlSelection(candidates).slice(0, serveCandidateCap);
             const serveStatus = served && served.metadata && typeof served.metadata.status === 'string'
               ? served.metadata.status
               : 'error';
@@ -1267,7 +1390,7 @@ function makeGetOffers(deps = {}) {
             let displacedLocalCount = 0;
             if (liveOffers.length > 0) {
               const verifiedOutcome = await verifyLiveLaneOffers(liveOffers, { market, marketCurrency, ctx, call: liveLaneCall });
-              liveOffers = verifiedOutcome.offers;
+              liveOffers = keepUrlSelection(verifiedOutcome.offers);
               let droppedSellerRefused = 0;
               if (market && liveOffers.length > 0 && typeof ctx?.checkSellerOffers === 'function') {
                 try {
@@ -1322,6 +1445,16 @@ function makeGetOffers(deps = {}) {
         }
       }
     }
+    // The last asynchronous seller check or live lane may have changed a row.
+    if (bindSku) {
+      const before = offers.length;
+      offers = offers.map(row => discovered && row === discovered.row
+        ? bindSellerSku(row, discovered.sku)
+        : bindSku(row)).filter(Boolean);
+      withheldOtherVariant += before - offers.length;
+      if (links?.size) links = new Map([...links].filter(([row, link]) =>
+        bindSku(row) && (!link?.url || bindSku({ ...row, url: link.url }))));
+    }
     const offerCount = liveLaneDisplaced
       ? offers.length + Math.min(links?.size || 0, Math.max(0, cap - offers.length))
       : offers.length + (links?.size || 0);
@@ -1340,7 +1473,7 @@ function makeGetOffers(deps = {}) {
     // nothing the currency filter had nothing to judge.
     let emptyReason = null;
     if (offerCount === 0) {
-      if (namedVariant && fetched.length === 0 && withheldOtherVariant > 0) emptyReason = 'variant_not_offered';
+      if (lostSkuOnRead || (requiredSku && fetched.length === 0 && withheldOtherVariant > 0)) emptyReason = 'variant_not_offered';
       // The LAST filter that emptied the answer names it: the live-verification one runs after currency.
       else if (withheldUnverified > 0) emptyReason = 'offer_needs_live_verification';
       else if (market && withheld > 0) emptyReason = 'no_offer_in_market_currency';

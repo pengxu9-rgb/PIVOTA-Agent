@@ -53,12 +53,8 @@ function httpsUrl(value) {
   return hostOf(s) ? s : null;
 }
 
-/**
- * Inspect `?variant=` on a URL or URL-shaped variant ID.
- * Returns `{ variantId: null, invalid: false }` when no `variant` parameter is present,
- * `{ variantId: '<id>', invalid: false }` when a single valid `variant` is present without `selling_plan`,
- * or `{ variantId: null, invalid: true }` on `selling_plan`, blank `variant=`, or conflicting `variant=` values.
- */
+// Keep selectors as strings, including 21–32 digit SHOPLINE SKUs. A SKU and
+// a variant are separate namespaces. Never let one hide the other.
 function inspectUrlVariant(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) {
     return { variantId: null, invalid: false };
@@ -72,24 +68,23 @@ function inspectUrlVariant(value) {
   } catch {
     return { variantId: null, invalid: true };
   }
-  for (const [k] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() === 'selling_plan') {
-      return { variantId: null, invalid: true };
-    }
-  }
-  const found = [];
-  let sawVariantParam = false;
-  for (const [k, rawVal] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() !== 'variant') continue;
-    sawVariantParam = true;
+  const invalid = { variantId: null, invalid: true };
+  let selector = null;
+  let variantId = null;
+  for (const [k, rawVal] of u.searchParams) {
+    const key = k.trim().toLowerCase();
+    if (key === 'selling_plan') return invalid;
+    if (key !== 'variant' && key !== 'sku') continue;
+    if (selector && key !== selector) return invalid;
+    selector = key;
     const clean = id(rawVal);
-    if (!clean) return { variantId: null, invalid: true };
-    found.push(clean);
+    if (!clean || clean !== rawVal || /[%\uFFFD?#&]/u.test(clean)) return invalid;
+    if (key === 'sku' && !/^[A-Za-z0-9._~-]+$/.test(clean)) return invalid;
+    const current = key === 'sku' ? clean : comparableVariantKey(clean);
+    if (!current || (variantId && current !== variantId)) return invalid;
+    variantId = current;
   }
-  if (!sawVariantParam) return { variantId: null, invalid: false };
-  const normalized = [...new Set(found.map((v) => comparableVariantKey(v)).filter(Boolean))];
-  if (normalized.length !== 1) return { variantId: null, invalid: true };
-  return { variantId: normalized[0], invalid: false };
+  return { variantId, invalid: false };
 }
 
 function comparableVariantKey(raw) {
@@ -97,7 +92,7 @@ function comparableVariantKey(raw) {
   if (!clean) return null;
   const gid = SHOPIFY_VARIANT_GID_RE.exec(clean);
   if (gid) return gid[1];
-  if (clean.includes('variant=')) {
+  if (/[?&](?:sku|variant)=/i.test(clean)) {
     const parsed = inspectUrlVariant(clean);
     return parsed.invalid ? null : parsed.variantId;
   }
