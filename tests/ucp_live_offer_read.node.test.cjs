@@ -742,3 +742,119 @@ test('the empty-answer reason names the LAST filter that emptied it (live verifi
   assert.equal(res.metadata.withheld_unverified_count, 1);
   assert.equal(res.metadata.reason, 'offer_needs_live_verification');
 });
+
+function freshReferral() {
+  const page = 'https://' + RB + '/products/' + rareBeauty.handle;
+  return offer({
+    price: 19, purchase_route: 'affiliate_outbound', cart_prefilled: false,
+    source: { type: 'external_seed', seed_id: 'eps_rb', variant_id: BLISS, variant_match: 'exact',
+      live_lookup_variant_id: BLISS, canonical_url: page, destination_url: page },
+    execution_spec: { merchant_domain: RB, pdp_url: page + '?utm_source=pivota', variant_id: null, cart_url: null },
+  });
+}
+
+test('get_offers reads a fresh referral without minting a cart, quote, or public lookup field', async () => {
+  const { r, calls } = reader(rareBeauty);
+  const get = makeGetOffers({
+    variantIdEnabled: true, liveVerificationOptIn: () => true,
+    fetchOffers: async args => {
+      assert.equal(args.include_live_verification, true);
+      return { offers: [freshReferral()] };
+    },
+    readOffersLive: r.readOffers,
+  });
+  const result = await get({ product_id: 'sig_rb', variant_id: BLISS, market: 'US' });
+  const { value } = result.signals[0];
+  assert.equal(value.live_read.status, 'verified');
+  assert.equal(value.price, 25);
+  assert.equal(value.stock_verified, true);
+  assert.equal(value.merchant_price_verified, true);
+  assert.equal(value.execution_spec.cart_url, null);
+  assert.equal(value.execution_spec.variant_id, null);
+  assert.ok(!value.execution_spec.expected_total_expires_at);
+  assert.ok(!JSON.stringify(result).includes('live_lookup_variant_id'));
+  assert.deepEqual(calls[1][2], ['gid://shopify/ProductVariant/' + BLISS]);
+  const other = await get({ product_id: 'sig_rb', variant_id: HOPE, market: 'US' });
+  assert.deepEqual(other.signals, []);
+});
+
+test('read-only seed binding rejects wrong seller, selection, page, subscription and ambiguous options', async () => {
+  const { r, calls } = reader(rareBeauty);
+  for (const change of [
+    o => delete o.source.live_lookup_variant_id,
+    o => { o.source.variant_id = HOPE; },
+    o => { o.source.variant_match = 'fallback'; },
+    o => { o.source.external_product_id = BLISS; },
+    o => { o.source.destination_url += '?selling_plan=123'; },
+    o => { o.source.canonical_url = '/products/' + rareBeauty.handle; },
+    o => {
+      const unsupported = 'https://' + RB + '/products/item™';
+      o.source.canonical_url = o.source.destination_url = o.execution_spec.pdp_url = unsupported;
+    },
+    o => { o.source.canonical_url += '?variant=' + HOPE; },
+    o => { o.source.variant_id = '/products/another?variant=' + BLISS; },
+    o => { o.execution_spec.pdp_url = 'https://other.example/products/' + rareBeauty.handle; },
+    o => { o.merchant_id = 'other.example'; },
+    o => { o.execution_spec.merchant_domain = null; },
+    o => { delete o.source.variant_match; o.variant_count = 2; },
+  ]) {
+    const input = freshReferral();
+    change(input);
+    const { offers: [answer] } = await r.readOffers([input], { market: 'US', currency: 'USD' });
+    assert.equal(answer.live_read.status, 'skipped');
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('single option referrals support JSON-LD ids and still require a matching merchant handle and currency', async () => {
+  const input = freshReferral();
+  delete input.source.variant_match;
+  input.source.variant_id = '/products/' + rareBeauty.handle + '?variant=' + BLISS + '#offer';
+  for (const [handle, market, currency, status] of [
+    [rareBeauty.handle, 'US', 'USD', 'verified'], [null, 'US', 'USD', 'error'],
+    ['wrong', 'US', 'USD', 'error'], [rareBeauty.handle, 'GB', 'GBP', 'currency_mismatch'],
+  ]) {
+    const { r } = reader({ ...rareBeauty, handle });
+    const { offers: [answer] } = await r.readOffers([input], { market, currency });
+    assert.equal(answer.live_read.status, status);
+    const { offerLiveVerificationClaims } = require('../src/services/offerLiveVerification');
+    assert.equal(offerLiveVerificationClaims(answer, { market, currency }), null);
+  }
+});
+
+
+test('every referral page must agree with the declared market before discovery', async () => {
+  for (const key of ['canonical_url', 'destination_url', 'pdp_url']) {
+    for (const query of ['country=CA', 'currency=EUR', 'country=US&Country=CA', 'market=GB', 'currency=']) {
+      const { r, calls } = reader(rareBeauty);
+      const o = freshReferral();
+      const page = key === 'pdp_url' ? o.execution_spec : o.source;
+      page[key] += (page[key].includes('?') ? '&' : '?') + query;
+      const { offers: [result] } = await r.readOffers([o], { market: 'US', currency: 'USD' });
+      assert.equal(result.live_read.status, 'skipped');
+      assert.equal(calls.length, 0);
+    }
+  }
+  const { r } = reader(rareBeauty);
+  const o = freshReferral();
+  o.source.canonical_url += '?country=us&currency=USD';
+  const { offers: [result] } = await r.readOffers([o], { market: 'US', currency: 'USD' });
+  assert.equal(result.live_read.status, 'verified');
+});
+
+test('contradictory merchant evidence is rejected independent of row order', () => {
+  const { parseLookup } = require('../src/services/ucpLiveOfferRead');
+  const item = variant(BLISS, 2500, 'USD', true);
+  const row = (v, handle = 'blush') => ({ handle, variants: [v] });
+  const a = row(item);
+  assert.equal(parseLookup({ products: [a, row({ ...item })] }).error, false);
+  for (const b of [row(variant(BLISS, 7500, 'USD', true)), row(variant(BLISS, 2500, 'USD', false)),
+    row(variant(BLISS, 2500, 'EUR', true)), row(item, 'different')]) {
+    for (const products of [[a, b], [b, a], [a, b, a]]) {
+      const result = parseLookup({ products });
+      assert.equal(result.error, true);
+      assert.equal(result.variants.has(BLISS), false);
+    }
+  }
+  assert.equal(parseLookup({ products: [a], messages: [{ code: 'not_found', content: item.id }] }).error, true);
+});
