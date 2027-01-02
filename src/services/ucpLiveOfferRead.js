@@ -226,6 +226,21 @@ function flaggedOfferHandle(offer) {
   return null;
 }
 
+const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
+const LOCALE_COUNTRY_PREFIX_RE = /^\/[a-z]{2}-([a-z]{2})(?:\/|$)/i;
+
+function bareHost(raw) {
+  const h = str(raw).toLowerCase();
+  if (!HOST_LABEL_RE.test(h)) return null;
+  const stripped = h.replace(/^www\./, '');
+  return HOST_LABEL_RE.test(stripped) ? stripped : null;
+}
+
+function localeCountryFromPath(pathname) {
+  const m = LOCALE_COUNTRY_PREFIX_RE.exec(str(pathname));
+  return m ? m[1].toUpperCase() : null;
+}
+
 // A fresh external referral can have an exact storefront option but no cart.
 // The resolver must explicitly attest the option. Neither a caller's selector
 // nor an arbitrary source.variant_id (possibly a barcode) authorizes this read.
@@ -241,16 +256,19 @@ function referralLookupId(offer, country, currency) {
       || numericVariantId(source.variant_id) !== id || isRestatedProductId(id, source.external_product_id)) return null;
 
   const host = hostOf(offer);
+  const bare = bareHost(host);
   const handle = productHandleFromUrl(spec.pdp_url);
-  if (!host || !handle || host !== str(spec.merchant_domain).toLowerCase()
-      || host !== str(offer.merchant_id).toLowerCase()) return null;
+  if (!host || !bare || !handle || bare !== bareHost(spec.merchant_domain)
+      || bare !== bareHost(offer.merchant_id)) return null;
   try {
     const pages = [spec.pdp_url, source.canonical_url, source.destination_url].map(raw => new URL(raw));
     // A JSON-LD offer id can be relative. The listing pages must be absolute.
     if (urlNamedVariantId(source.variant_id)) pages.push(new URL(source.variant_id, spec.pdp_url));
     for (const page of pages) {
+      const pathCountry = localeCountryFromPath(page.pathname);
       if (page.protocol !== 'https:' || page.username || page.password || page.port
-          || page.hostname !== host || productHandleFromUrl(page.href) !== handle) return null;
+          || bareHost(page.hostname) !== bare || productHandleFromUrl(page.href) !== handle
+          || (pathCountry && pathCountry !== country)) return null;
       for (const [key, value] of page.searchParams) {
         const name = key.trim().toLowerCase();
         if (name === 'selling_plan' || (name === 'variant' && value !== id)
@@ -730,7 +748,7 @@ function createUcpLiveOfferReader(deps = {}) {
       if (offer?.source?.live_lookup_variant_id != null || offer?.requires_live_verification) {
         // Both read-only referrals and freshness-gated offers require a matching merchant page.
         const want = offer.requires_live_verification
-          ? flaggedOfferHandle(offer) : productHandleFromUrl(offer.execution_spec.pdp_url);
+          ? flaggedOfferHandle(offer) : productHandleFromUrl(offer.execution_spec?.pdp_url);
         if (!want || !own.handle) return { status: STATUS.ERROR, host, reason: 'handle_unknown' };
         if (own.handle !== want) return { status: STATUS.ERROR, host, reason: 'other_product' };
       }

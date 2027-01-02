@@ -858,3 +858,114 @@ test('contradictory merchant evidence is rejected independent of row order', () 
   }
   assert.equal(parseLookup({ products: [a], messages: [{ code: 'not_found', content: item.id }] }).error, true);
 });
+
+test('read-only referral binding aligns www. storefront hosts and /collections/ paths while rejecting subdomains and foreign locale prefixes', async () => {
+  const bareRb = RB.replace(/^www\./, '');
+  const wwwPage = 'https://' + RB + '/products/' + rareBeauty.handle;
+  const bareCollection = 'https://' + bareRb + '/collections/all/products/' + rareBeauty.handle;
+  const mixed = freshReferral();
+  delete mixed.source.variant_match;
+  mixed.merchant_id = bareRb;
+  mixed.execution_spec.merchant_domain = RB;
+  mixed.execution_spec.pdp_url = wwwPage + '?utm_source=pivota';
+  mixed.source.canonical_url = wwwPage;
+  mixed.source.destination_url = bareCollection;
+  {
+    const { r, calls } = reader(rareBeauty);
+    const get = makeGetOffers({
+      variantIdEnabled: true, liveVerificationOptIn: () => true,
+      fetchOffers: async () => ({ offers: [mixed] }),
+      readOffersLive: r.readOffers,
+    });
+    const res = await get({ product_id: 'sig_rb', market: 'US' });
+    const { value } = res.signals[0];
+    assert.equal(value.live_read.status, 'verified');
+    assert.equal(value.price, 25);
+    assert.equal(value.stock_verified, true);
+    assert.equal(value.merchant_price_verified, true);
+    assert.equal(value.cart_prefilled, false);
+    assert.equal(value.execution_spec.cart_url, null);
+    assert.equal(value.execution_spec.variant_id, null);
+    assert.equal(value.execution_spec.expected_item_total, null);
+    assert.ok(!JSON.stringify(res).includes('live_lookup_variant_id'));
+    assert.equal(calls.length, 2);
+  }
+  // Matching US locale prefix is accepted; foreign locale country prefix, other subdomains, and www.tld are rejected.
+  const usLocale = freshReferral();
+  usLocale.source.destination_url = 'https://' + RB + '/en-us/products/' + rareBeauty.handle;
+  {
+    const { r } = reader(rareBeauty);
+    const { offers: [ok] } = await r.readOffers([usLocale], { market: 'US', currency: 'USD' });
+    assert.equal(ok.live_read.status, 'verified');
+  }
+  for (const mutate of [
+    o => { o.source.destination_url = 'https://shop.' + bareRb + '/products/' + rareBeauty.handle; },
+    o => { o.source.destination_url = 'https://www.' + RB + '/products/' + rareBeauty.handle; },
+    o => { o.merchant_id = 'www.com'; o.execution_spec.merchant_domain = 'www.com'; },
+    o => { o.source.destination_url = 'https://' + bareRb + '/en-ca/products/' + rareBeauty.handle; },
+    o => { o.execution_spec.pdp_url = 'https://' + RB + '/en-gb/products/' + rareBeauty.handle; },
+    o => { o.source.destination_url = 'https://' + bareRb + ':8443/products/' + rareBeauty.handle; },
+    o => { o.source.destination_url = 'https://user:pass@' + bareRb + '/products/' + rareBeauty.handle; },
+  ]) {
+    const { r, calls } = reader(rareBeauty);
+    const bad = freshReferral();
+    mutate(bad);
+    const { offers: [out] } = await r.readOffers([bad], { market: 'US', currency: 'USD' });
+    assert.equal(out.live_read.status, 'skipped');
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('real createUcpLiveOfferReader composes referralLookupId with catalogGuard on read-only referrals', async () => {
+  const input = freshReferral();
+  delete input.source.variant_match;
+  let allowedCalls = 0;
+  let acceptsCalls = 0;
+  const { r, calls } = reader(rareBeauty);
+  const { offers: [verified] } = await r.readOffers([input], {
+    market: 'US',
+    currency: 'USD',
+    freshMerchantRead: true,
+    catalogGuard: {
+      allowed(o, host, variantId) {
+        allowedCalls += 1;
+        return o === input && host === RB && variantId === BLISS;
+      },
+      accepts(o, payload) {
+        acceptsCalls += 1;
+        return o === input && Array.isArray(payload?.products);
+      },
+    },
+  });
+  assert.equal(verified.live_read.status, 'verified');
+  assert.equal(verified.price, 25);
+  assert.equal(verified.merchant_price_verified, true);
+  assert.equal(verified.stock_verified, true);
+  assert.ok(allowedCalls >= 2);
+  assert.equal(acceptsCalls, 1);
+  assert.equal(calls.length, 2);
+
+  // Guard refusal or handle mismatch still fails closed on the real reader.
+  const { r: wrongHandleReader } = reader({ ...rareBeauty, handle: 'other-product' });
+  const { offers: [mismatch] } = await wrongHandleReader.readOffers([freshReferral()], {
+    market: 'US',
+    currency: 'USD',
+    freshMerchantRead: true,
+    catalogGuard: { allowed: () => true, accepts: () => true },
+  });
+  assert.equal(mismatch.live_read.status, 'error');
+
+  // variant_gone on a read-only referral records the exact referral lookup id in priceCache.
+  const goneCalls = [];
+  const goneReader = createUcpLiveOfferReader({
+    ucpClient: fakeClient({ US: [], handle: rareBeauty.handle }),
+    mode: 'enforce',
+    priceCache: { recordVerifiedPrice() {}, recordVariantGone(ev) { goneCalls.push(ev); } },
+  });
+  const goneOffer = freshReferral();
+  goneOffer.source.canonical_url += '?country=US&currency=USD';
+  const { offers: [gone] } = await goneReader.readOffers([goneOffer], { market: 'US', currency: 'USD' });
+  assert.equal(gone.live_read.status, 'variant_gone');
+  assert.equal(goneCalls.length, 1);
+  assert.equal(goneCalls[0].variant_id, BLISS);
+});
