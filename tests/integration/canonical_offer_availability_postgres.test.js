@@ -438,6 +438,89 @@ suite('the served listing is the product\'s best offer across its listings', () 
     }
   };
 
+  test('the quote gate checks sku, encoded selectors and bare selectors before choosing a sibling', async () => {
+    const queries = [
+      'sku=555555', 'variant=666666&sku=555555', '%76ariant=555555', 'variant=666666&varian%74=555555',
+      '%20variant=555555', 'variant', 'selling_plan', '%73elling_plan=999', 'sku=666666', 'utm_source=web',
+    ];
+    await seed(queries.map((query, i) => ({
+      key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream',
+      url: 'https://store.example/products/item?' + query, offers: [{ price: 4, availability: 'in_stock' }],
+    })));
+    await db.query(`
+      UPDATE catalog_skus SET source_variant_id = '555555';
+      UPDATE catalog_offers SET offer_payload = '{"price_valid_until":"2000-01-01"}';
+      INSERT INTO catalog_skus (sku_key, product_key, source_variant_id)
+        SELECT 'second_' || product_key, product_key, '666666' FROM catalog_products;
+      INSERT INTO catalog_offers (offer_id, sku_key, product_key, merchant_effective_price, currency, availability, market)
+        SELECT 'open_' || product_key, 'second_' || product_key, product_key, 199, 'USD', 'in_stock', 'US'
+        FROM catalog_products;
+    `);
+    const observed = [(await feed()).map(row => row.content_key)];
+    for (const sku of [true, false]) {
+      const rows = await search(sku, { offerScope: { markets: ['US'], currency: 'USD', buyerMarket: 'US' } });
+      observed.push(rows.map(row => row.product_key).sort());
+    }
+    expect(observed).toEqual([['ck_8', 'ck_9'], ['8', '9'], ['8', '9']]);
+  });
+
+  test('a payload permalink cannot replace or contradict the selected SKU', async () => {
+    const root = 'https://store.example/products/cream?';
+    const payloads = [
+      { destination_url: root + 'variant=654321' },
+      { canonical_url: root + 'sku=654321' },
+      { snapshot: { destination_url: root + 'sku_id=654321' } },
+      { snapshot: { canonical_url: root + 'variantId=654321' } },
+      { snapshot: { destination_url: root + 'variant=123456&utm_campaign=New%20Year' } },
+      { destination_url: root + 'sku=123456' },
+    ];
+    await seed(payloads.map((payload, i) => ({
+      key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream', payload, offers: [{ price: 11 }],
+    })));
+    await db.query("UPDATE catalog_skus SET source_variant_id = '123456'");
+    expect((await feed()).map(row => row.content_key)).toEqual(['ck_4', 'ck_5']);
+    for (const sku of [true, false]) {
+      const rows = await search(sku, { offerScope: { markets: ['US'], currency: 'USD', buyerMarket: 'US' } });
+      expect(rows.map(row => row.product_key).sort()).toEqual(['4', '5']);
+    }
+  });
+
+  test('product and seed lot dates veto a live quote, unrelated nested metadata does not', async () => {
+    const cases = [
+      { expiry_date: '2000-01-01' },
+      { snapshot: { expiration_date: '2000-01-01' } },
+      { seed_data: { description: 'EXP 2000-01-01' } },
+      { seed_data: { snapshot: { expiry_date: '2000-01-01' } } },
+      { seed_data: { snapshot: { title: 'Oat Gel Cream EXP 2000-01-01' } } },
+      { expiry_date: '2099-01-01', promo: { expires_at: '2000-01-01' } },
+    ];
+    await seed(cases.map((payload, i) => ({
+      key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream', payload, offers: [{ price: 11 }],
+    })));
+    expect((await feed()).map(row => row.content_key)).toEqual(['ck_5']);
+    const info = await getProductEntityIndexFeed({ market: 'US', priced_only: false },
+      { query: (sql, args) => db.query(sql, args) });
+    expect(info.products.map(row => row.content_key)).toEqual(['ck_5']);
+    const scoped = await search(true, { offerScope: { markets: ['US'], currency: 'USD', buyerMarket: 'US' } });
+    expect(scoped.map(row => row.product_key)).toEqual(['5']);
+  });
+
+  test('the feed cannot display an expired snapshot title or hide dated copy behind a plain description', async () => {
+    const variants = [
+      { snapshot: { title: 'Oat Gel Cream EXP 2000-01-01' } },
+      { description: 'EXP 2000-01-01' },
+      { description: 'Oat Gel Cream', snapshot: { description: 'EXP 2000-01-01' } },
+      { snapshot: { title: 'Oat Gel Cream EXP 2099-01-01' } },
+    ];
+    await seed(variants.map((payload, i) => ({
+      key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream', payload, offers: [{ price: 11 }],
+    })));
+    await db.query("UPDATE catalog_products SET description = 'Oat Gel Cream'");
+    const page = await getProductEntityIndexFeed({ market: 'US', limit: 10 },
+      { query: (sql, args) => db.query(sql, args) });
+    expect(page.products.map(row => row.content_key)).toEqual(['ck_3']);
+  });
+
   test('US price and availability cannot fall back to a sibling after the pinned quote or lot expires', async () => {
     const listing = key => ({
       key, contentKey: 'ck_' + key, title: 'Oat Gel Cream',

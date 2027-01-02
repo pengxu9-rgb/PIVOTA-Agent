@@ -1,5 +1,6 @@
 'use strict';
 const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
+const { currentListingLotSql, listingCopySql } = require('./catalogListingScopeSql');
 const { buildBrandIdentityPredicate } = require('./canonicalSearchQualitySql');
 
 const fields = ["seed_data->>'brand_name'", "seed_data#>>'{snapshot,brand_name}'", "seed_data#>>'{snapshot,brand}'",
@@ -188,7 +189,8 @@ function buildSeedSearchOfferScope({ buyerMarket = null, currency = null, priceR
   const clauses = [
     `${nativePrice} > 0`,
     currentOfferSql('seed_data'),
-    currentListingSql('title', "concat_ws(' ', seed_data->>'description', seed_data#>>'{snapshot,description}')"),
+    currentListingLotSql('seed_data'),
+    currentListingSql('title', listingCopySql('seed_data')),
   ];
   if (buyerMarket === 'US') clauses.push("upper(trim(market)) = 'US'");
   if (inStockOnly) {

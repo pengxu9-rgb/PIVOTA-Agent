@@ -33,7 +33,7 @@ const { scrubQuery, hasProductWords, hasSensitiveCatalogText, localCatalogQuery,
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED, identitySql } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
-const { currentCatalogListingSql } = require('./catalogListingScopeSql');
+const { currentCatalogListingSql, currentListingLotSql, listingCopySql, matchesListingSkuSql } = require('./catalogListingScopeSql');
 const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
@@ -1015,7 +1015,8 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       LEFT JOIN catalog_skus s
         ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
-        AND (o.sku_key IS NULL OR (s.product_key = p.product_key AND s.suppressed_at IS NULL AND s.suppression_reason IS NULL))
+        AND ${matchesListingSkuSql('p', 's')}
+        AND s.suppression_reason IS NULL
         AND (p.platform IS DISTINCT FROM 'shopify' OR (
           p.sync_status = 'live' AND o.merchant_id = p.merchant_id
           AND s.sku_key IS NOT NULL AND s.product_key = p.product_key
@@ -1154,7 +1155,8 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
     ) eps
     WHERE ${seedCurrencySql('eps')} = ${currencyBind}
       AND ${currentOfferSql('eps.seed_data')}
-      AND ${currentListingSql('eps.title', "concat_ws(' ', eps.seed_data->>'description', eps.seed_data#>>'{snapshot,description}')")}
+      AND ${currentListingLotSql('eps.seed_data')}
+      AND ${currentListingSql('eps.title', listingCopySql('eps.seed_data'))}
       AND ${extraClauses.join('\n      AND ')}
       AND coalesce(lower(eps.seed_data#>>'{suppression_flags,exclude_from_recall}'), 'false') <> 'true'
       AND coalesce(lower(eps.seed_data#>>'{derived,recall,suppression_flags,exclude_from_recall}'), 'false') <> 'true'
