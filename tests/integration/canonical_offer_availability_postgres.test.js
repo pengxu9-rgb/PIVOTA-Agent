@@ -487,6 +487,12 @@ suite('the served listing is the product\'s best offer across its listings', () 
     const queries = [
       'sku=555555', 'variant=666666&sku=555555', '%76ariant=555555', 'variant=666666&varian%74=555555',
       '%20variant=555555', 'variant', 'selling_plan', '%73elling_plan=999', 'sku=666666', 'utm_source=web',
+      'option_values=111,222', 'variant=666666&option_values=111,222',
+      'selectedVariantId=555555', 'selected_sku_id=555555', 'optionValues=999',
+      'option_values=111%2C222&sku=666666', 'utm_source=web&Option_Values=111,222',
+      'option_values', 'option_values=', 'option_values=111&option_values=222',
+      'option%5Fvalues=111,222', 'variant=666666&%6Fption_values=111,222',
+      'utm_campaign=New%20Year&option_values=111,222&utm_medium=email',
     ];
     await seed(queries.map((query, i) => ({
       key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream',
@@ -518,15 +524,18 @@ suite('the served listing is the product\'s best offer across its listings', () 
       { snapshot: { canonical_url: root + 'variantId=654321' } },
       { snapshot: { destination_url: root + 'variant=123456&utm_campaign=New%20Year' } },
       { destination_url: root + 'sku=123456' },
+      { seed_data: { snapshot: { canonical_url: root + 'variant=123456&option_values=111,222' } } },
+      { snapshot: { destination_url: root + 'option_values=111,222' } },
+      { destination_url: root + 'variant=123456&utm_content=option_values%3D111%2C222' },
     ];
     await seed(payloads.map((payload, i) => ({
       key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream', payload, offers: [{ price: 11 }],
     })));
     await db.query("UPDATE catalog_skus SET source_variant_id = '123456'");
-    expect((await feed()).map(row => row.content_key)).toEqual(['ck_4', 'ck_5']);
+    expect((await feed()).map(row => row.content_key)).toEqual(['ck_4', 'ck_5', 'ck_8']);
     for (const sku of [true, false]) {
       const rows = await search(sku, { offerScope: { markets: ['US'], currency: 'USD', buyerMarket: 'US' } });
-      expect(rows.map(row => row.product_key).sort()).toEqual(['4', '5']);
+      expect(rows.map(row => row.product_key).sort()).toEqual(['4', '5', '8']);
     }
   });
 

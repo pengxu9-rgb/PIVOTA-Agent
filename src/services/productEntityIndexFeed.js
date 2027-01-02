@@ -6,7 +6,7 @@ const {
   EXTERNAL_SEED_MERCHANT_ID,
 } = require('./externalSeedProducts');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
-const { currentCatalogListingSql, matchesListingSkuSql } = require('./catalogListingScopeSql');
+const { currentCatalogListingSql, listingPinSql, matchesProjectedSkuSql } = require('./catalogListingScopeSql');
 const { currentOfferSql, currentPhysicalLotSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 
@@ -580,7 +580,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   const currencyBind = us ? `$${params.push(resolveServingCurrency('US'))}` : null;
   const usScope = us ? `
             AND upper(trim(o.market)) = $${bestOfferMarketParam}
-            AND upper(trim(o.currency)) = ${currencyBind}${seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind })}` : '';
+            AND upper(trim(o.currency)) = ${currencyBind}${seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind, readSeedOnce: true })}` : '';
   let identityPaginationWhere = '';
   let paginationWhere = '';
   if (useSourceRefCursor) {
@@ -632,7 +632,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           cp.canonical_url,
           cp.pivota_canonical_url,
           cp.image_url,
-          cp.product_payload,
+          ${currentCatalogListingSql('cp', 'checked.doc')} AS listing_current,
+          ${listingPinSql('cp', 'checked.doc')} AS listing_pin,
           cp.pivota_signature_id,
           cp.pivota_signature_minted_at,
           cp.pdp_lifecycle_stage,
@@ -651,6 +652,11 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
          AND pgm.platform = cp.platform
          AND pgm.platform_product_id = cp.source_product_id
         ${election.join}
+        -- Share one document with source eligibility, text, dates and URL selection.
+        -- Keep only the boolean verdict and the agreed selector during ranking.
+        CROSS JOIN LATERAL (
+          SELECT cp.product_payload #> '{}' AS doc OFFSET 0
+        ) checked
         WHERE cp.content_key IS NOT NULL
           AND cp.pivota_signature_id LIKE 'sig\\_%' ESCAPE '\\'
           AND cp.pivota_signature_id ~* '^sig_[a-z0-9]+$'
@@ -665,7 +671,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             SELECT TRUE ${externalSeedUnavailableWhere}
             FROM (
               SELECT cp.platform, cp.source_product_id, cp.product_key,
-                     cp.product_payload #> '{}' AS product_payload
+                     checked.doc AS product_payload
               OFFSET 0
             ) p
           ) ELSE TRUE END
@@ -673,6 +679,10 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       ranked AS (
         SELECT
           cr.*,
+          -- Alias election and the legacy keyset cursor need these for the
+          -- entire group. The seller count and ordered member JSON can wait.
+          COUNT(*) OVER (PARTITION BY cr.content_key)::int AS member_count,
+          MAX(updated_at) OVER (PARTITION BY cr.content_key) AS sort_updated_at,
           ROW_NUMBER() OVER (
             PARTITION BY cr.content_key
             ORDER BY
@@ -690,29 +700,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
               cr.product_key ASC
           ) AS row_rank
         FROM canonical_rows cr
-      ),
-      stats AS MATERIALIZED (
-        SELECT
-          content_key,
-          COUNT(*)::int AS member_count,
-          COUNT(DISTINCT merchant_id)::int AS seller_count,
-          MAX(updated_at) AS sort_updated_at,
-          jsonb_agg(
-            jsonb_build_object(
-              'merchant_id', merchant_id,
-              'merchant_name', merchant_name,
-              'product_id', source_product_id,
-              'platform', platform,
-              'product_key', product_key,
-              'pivota_signature_id', pivota_signature_id,
-              'is_primary', is_primary
-            )
-            ORDER BY
-              CASE WHEN is_primary = true THEN 0 ELSE 1 END,
-              product_key ASC
-          ) AS member_refs
-        FROM canonical_rows
-        GROUP BY content_key
       ),
       -- THE ENTRY'S SELLER IS THE PRODUCT'S BEST OFFER, NOT ITS REPRESENTATIVE'S.
       -- The representative (row_rank = 1) is an IDENTITY choice — election,
@@ -753,11 +740,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           listing_offer.availability_tier,
           listing_offer.offer_id
         FROM ranked
-        -- Extract one document per listing, never once per JSON path
-        -- per SKU. OFFSET 0 keeps Postgres from inlining the extraction.
-        CROSS JOIN LATERAL (
-          SELECT ranked.product_payload #> '{}' AS doc OFFSET 0
-        ) listing_copy
         ${us && !explicitUnpriced ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
             COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
@@ -774,8 +756,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
             AND o.currency IS NOT NULL${usScope}
             AND ${currentOfferSql('o.offer_payload')}
-            ${us && explicitUnpriced ? '' : `AND ${currentCatalogListingSql('ranked', 'listing_copy.doc')}`}
-            AND ${matchesListingSkuSql('ranked', 'quote_sku', 'listing_copy.doc')}
+            ${us && explicitUnpriced ? '' : `AND ranked.listing_current`}
+            AND ${matchesProjectedSkuSql('ranked', 'quote_sku')}
           ORDER BY
             CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
             ${OFFER_AVAILABILITY_TIER_SQL},
@@ -788,7 +770,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           : us && explicitUnpriced
             // This check also applies to a LEFT JOIN with no quote, so
             // run it here once instead of repeating it per candidate.
-            ? `WHERE ${currentCatalogListingSql('ranked', 'listing_copy.doc')}
+            ? `WHERE ranked.listing_current
               AND NOT EXISTS (
                 SELECT 1 FROM catalog_offers lot_o
                 WHERE lot_o.product_key = ranked.product_key
@@ -822,7 +804,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.source_product_id AS external_product_id,
           best_offer.canonical_url AS destination_url,
           COALESCE(ranked.pivota_canonical_url, best_offer.canonical_url) AS canonical_url,
-          regexp_replace(lower(coalesce(best_offer.canonical_url, ranked.pivota_canonical_url, '')), '^https?://(?:www\\.)?([^/]+).*$','\\1') AS domain,
           COALESCE(nullif(trim(best_offer.product_name), ''), ranked.product_name) AS product_name,
           COALESCE(nullif(trim(best_offer.image_url), ''), ranked.image_url) AS image_url,
           best_offer.price_amount AS price_amount,
@@ -832,7 +813,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           COALESCE(ranked.category, ranked.product_type, '') AS category,
           best_offer.product_key AS listing_product_key,
           ranked.updated_at AS source_updated_at,
-          COALESCE(stats.sort_updated_at, ranked.updated_at, '1970-01-01T00:00:00Z'::timestamptz) AS sort_updated_at,
+          COALESCE(ranked.sort_updated_at, ranked.updated_at, '1970-01-01T00:00:00Z'::timestamptz) AS sort_updated_at,
           ranked.updated_at AS identity_updated_at,
           0.96::numeric AS identity_confidence,
           best_offer.merchant_id,
@@ -854,12 +835,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.product_description,
           ranked.elected_canonical_sig_id,
           ranked.internal_product_group_id,
-          stats.seller_count,
-          stats.member_count,
-          stats.member_refs,
+          ranked.member_count,
           'canonical_catalog'::text AS source
         FROM ranked
-        JOIN stats ON stats.content_key = ranked.content_key
         -- Shopping ingesters reject price-null items, so every feed item
         -- carries ONE representative offer's price: amount, currency, and
         -- availability from the SAME offer row (never mixed across rows),
@@ -913,12 +891,37 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         LIMIT $${limitParam}
         ${offsetClause}
       ),
+      -- Reuse the full eligible membership of the returned keys, including
+      -- the lookahead. Keep this as an uncorrelated membership test so
+      -- PostgreSQL can hash the small page even with a low key estimate.
+      stats AS MATERIALIZED (
+        SELECT
+          content_key,
+          COUNT(DISTINCT merchant_id)::int AS seller_count,
+          jsonb_agg(
+            jsonb_build_object(
+              'merchant_id', merchant_id,
+              'merchant_name', merchant_name,
+              'product_id', source_product_id,
+              'platform', platform,
+              'product_key', product_key,
+              'pivota_signature_id', pivota_signature_id,
+              'is_primary', is_primary
+            )
+            ORDER BY
+              CASE WHEN is_primary = true THEN 0 ELSE 1 END,
+              product_key ASC
+          ) AS member_refs
+        FROM canonical_rows
+        WHERE (content_key IN (SELECT content_key FROM page_rows)) IS TRUE
+        GROUP BY content_key
+      ),
       -- Offer count is display-only. Preserve the exact per-member sum,
       -- including every distinct offer on every non-suppressed SKU.
       offer_stats AS MATERIALIZED (
-        SELECT page_rows.*, (
+        SELECT page_rows.*, stats.seller_count, stats.member_refs, (
           SELECT coalesce(sum(counts.offer_count), 0)::int
-          FROM jsonb_array_elements(page_rows.member_refs) AS mr(member)
+          FROM jsonb_array_elements(stats.member_refs) AS mr(member)
           CROSS JOIN LATERAL (
             SELECT count(DISTINCT o.offer_id) AS offer_count
             FROM catalog_skus s
@@ -927,10 +930,12 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ) counts
         ) AS offer_count
         FROM page_rows
+        JOIN stats ON stats.content_key = page_rows.content_key
       )
       -- Redact only the page's JSON, after deduplication, counting and
       -- pagination. Use the exact seller's primary key in this snapshot.
       SELECT page_rows.*,
+        regexp_replace(lower(coalesce(page_rows.destination_url, page_rows.canonical_url, '')), '^https?://(?:www\\.)?([^/]+).*$','\\1') AS domain,
         CASE WHEN page_rows.price_amount IS NULL THEN
           COALESCE(delivered.product_payload, '{}'::jsonb)
             - ARRAY['price','price_amount','price_currency','currency','offers']

@@ -149,6 +149,73 @@ suite('name search before the catalog candidate cap', () => {
     expect(result.products[0]).toMatchObject({ source_table: 'external_product_seeds', title: 'Spring Mist' });
   });
 
+  test('a catalog offer retains its own matching URL aliases and refuses conflicting ones', async () => {
+    const root = 'https://shop.example/products/zz-south';
+    const prices = [];
+    try {
+      for (const key of ['variant_id', 'variantId', 'sku_id', 'skuId']) {
+        for (const id of ['102', '999']) {
+          await db.query("UPDATE catalog_products SET canonical_url=$1 WHERE product_key='zz-south'",
+            [root + '?' + key + '=' + id]);
+          const result = await searchCatalogByName({
+            query: 'Rose Glow Mist', market: 'US', merchant_id: 'south', price_max: 30, page_size: 10,
+          }, { env: {}, queryWithBudget: (sql, params) => db.query(sql, params) });
+          prices.push(result.products.find(row => row.product_key === 'zz-south')?.price);
+        }
+      }
+    } finally {
+      await db.query("UPDATE catalog_products SET canonical_url=$1 WHERE product_key='zz-south'", [root]);
+    }
+    expect(prices).toEqual([20, undefined, 20, undefined, 20, undefined, 20, undefined]);
+  });
+
+  test('a matching alias cannot bypass the unpinned priority reservation in a saturated pool', async () => {
+    const root = 'https://shop.example/products/zz-rose';
+    try {
+      await db.query("UPDATE catalog_products SET canonical_url=$1 WHERE product_key='zz-rose'",
+        [root + '?variant_id=102']);
+      const { keys } = await read('Rose Glow Mist', { merchant_id: 'north', price_max: 30 });
+      expect(keys).not.toContain('zz-rose');
+    } finally {
+      await db.query("UPDATE catalog_products SET canonical_url=$1 WHERE product_key='zz-rose'", [root]);
+    }
+  });
+
+  test('unlinked seed quotes also reject unresolved option values and preserve tracking', async () => {
+    const root = 'https://shop.example/products/spring?';
+    const probes = [
+      { canonical: 'option_values=111,222' },
+      { canonical: 'variant=102&option_values=111,222' },
+      { canonical: 'utm_source=web&Option%5FValues=111%2C222' },
+      { canonical: 'variant=102', destination: 'option_values=111,222' },
+      { snapshot: 'option_values=111,222' },
+      { canonical: 'selectedVariantId=105' },
+      { canonical: 'selected_sku_id=105' },
+      { canonical: 'variantId=105' },
+      { destination: 'sku_id=105' },
+      { canonical: 'variant=102&sellingPlanId=9' },
+      { canonical: 'optionValues=999' },
+      { canonical: 'variant=102&utm_content=option_values%3D111%2C222' },
+      { canonical: 'utm_campaign=New%20Year' },
+    ];
+    const prices = [];
+    try {
+      for (const { canonical, destination, snapshot } of probes) {
+        await db.query(`UPDATE external_product_seeds SET canonical_url=$1, destination_url=$2,
+                        seed_data=$3::jsonb WHERE id='seed'`, [
+          canonical ? root + canonical : null, destination ? root + destination : null,
+          snapshot ? JSON.stringify({ snapshot: { destination_url: root + snapshot } }) : null,
+        ]);
+        const { result } = await read('Spring Mist');
+        prices.push(result.products.find(row => row.source_table === 'external_product_seeds')?.price);
+      }
+    } finally {
+      await db.query(`UPDATE external_product_seeds SET canonical_url=NULL, destination_url=NULL,
+                      seed_data=NULL WHERE id='seed'`);
+    }
+    expect(prices).toEqual([...Array(11).fill(undefined), 12, 12]);
+  });
+
   test('supplemental keys share the cap with exact and ordinary multilingual candidates', async () => {
     const reads = [];
     let failure;

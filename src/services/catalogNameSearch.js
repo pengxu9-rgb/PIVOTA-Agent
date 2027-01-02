@@ -1202,7 +1202,7 @@ function canonicalCardVariantToken(raw, restateIds = []) {
   return tok;
 }
 
-function parseUrlVariantSelector(rawUrl, restateIds = []) {
+function parseUrlVariantSelector(rawUrl, restateIds = [], boundVariant = null) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return { variantId: null, conflict: false };
   const text = rawUrl.trim();
   if (/[\u0000-\u001f\u007f]/.test(text)) return { variantId: null, conflict: true };
@@ -1212,14 +1212,19 @@ function parseUrlVariantSelector(rawUrl, restateIds = []) {
   } catch {
     return { variantId: null, conflict: false };
   }
-  for (const [k] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() === 'selling_plan') return { variantId: null, conflict: true };
-  }
   const tokens = [];
   let sawParam = false;
   for (const [k, v] of u.searchParams.entries()) {
     const param = k.trim().toLowerCase();
-    if (param !== 'variant' && param !== 'sku') continue;
+    // Match the scoped SQL. Option values require an independent mapping.
+    if (/^(?:selling_?plan(?:_?id)?|option_?values(?:\[\])?|(?:product|selected)_?(?:variant|sku)(?:_?id)?)$/.test(param)) {
+      return { variantId: null, conflict: true };
+    }
+    // The catalog SKU must independently corroborate id aliases. Never use
+    // one to promote the product-level price of an unlinked seed.
+    if (/^(?:variant|sku)_?id$/.test(param)) {
+      if (!boundVariant || v !== boundVariant) return { variantId: null, conflict: true };
+    } else if (param !== 'variant' && param !== 'sku') continue;
     sawParam = true;
     const tok = canonicalCardVariantToken(v, restateIds);
     if (!tok) return { variantId: null, conflict: true };
@@ -1506,7 +1511,7 @@ function selectedOptionEvidence(row, parsed, normTitle) {
     v.onlineStoreUrl, v.online_store_url, v.checkout_url,
   ]);
   if (hasConflictingStorefrontUrls(urls) || urls.some(url => {
-    const pin = parseUrlVariantSelector(url, restate);
+    const pin = parseUrlVariantSelector(url, restate, row.sku_key ? id : null);
     return pin.conflict || (pin.variantId && pin.variantId !== id);
   })) return {};
   const product = { title: parsed.headPhrase };
@@ -1524,6 +1529,7 @@ function selectedOptionEvidence(row, parsed, normTitle) {
 
 function resolveVariantScopedPricing({
   urls = [],
+  boundVariant = null,
   explicitPins = [],
   variants = [],
   secondaryVariants = null,
@@ -1541,6 +1547,7 @@ function resolveVariantScopedPricing({
   if (Array.isArray(secondaryVariants) && secondaryVariants.length > 0 && Array.isArray(variants) && variants.length > 0) {
     const primaryRes = resolveVariantScopedPricing({
       urls,
+      boundVariant,
       explicitPins,
       variants,
       secondaryVariants: null,
@@ -1556,6 +1563,7 @@ function resolveVariantScopedPricing({
     });
     const secondaryRes = resolveVariantScopedPricing({
       urls,
+      boundVariant,
       explicitPins,
       variants: secondaryVariants,
       secondaryVariants: null,
@@ -1587,7 +1595,7 @@ function resolveVariantScopedPricing({
 
   const pins = new Set();
   for (const u of urls) {
-    const parsed = parseUrlVariantSelector(u, restateIds);
+    const parsed = parseUrlVariantSelector(u, restateIds, boundVariant);
     if (parsed.conflict) return { conflict: true };
     if (parsed.variantId) pins.add(parsed.variantId);
   }
@@ -1822,10 +1830,13 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
         : null);
   const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
   const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
-  const selection = catalogListingVariant(row, payload, payloadSeed, parseUrlVariantSelector, restateIds);
+  const boundVariant = row.sku_key ? rawSkuVariant : null;
+  const selection = catalogListingVariant(row, payload, payloadSeed,
+    (url, ids) => parseUrlVariantSelector(url, ids, boundVariant), restateIds);
   const anyPinnedUrlVariant = selection.variantId;
   const urlPinCheck = resolveVariantScopedPricing({
     urls: selection.urls,
+    boundVariant,
     requireOptionFacts: Boolean(anyPinnedUrlVariant && !rawSkuVariant),
     explicitPins: [],
     variants: hasPayloadVariants

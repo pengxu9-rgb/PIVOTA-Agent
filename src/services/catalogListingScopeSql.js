@@ -22,12 +22,12 @@ function currentListingLotSql(payload) {
 }
 
 function currentCatalogListingSql(alias, payload = alias + '.product_payload') {
-  const feed = alias === 'ranked';
+  const feed = alias === 'ranked' || alias === 'cp';
   if (feed) {
     // Keep a single copy for the substring, marker and date checks.
     // The text can be assembled from several large seller snapshots.
     return `((SELECT ${currentListingSql("''", 'body.listing_text')}
-        FROM (SELECT concat_ws(' ', ranked.product_name, ranked.product_description,
+        FROM (SELECT concat_ws(' ', ${alias === 'cp' ? 'cp.title, cp.description' : 'ranked.product_name, ranked.product_description'},
                     ${listingCopySql(payload)}) AS listing_text OFFSET 0) body)
       AND ${currentListingLotSql(payload)})`;
   }
@@ -41,7 +41,7 @@ function currentCatalogListingSql(alias, payload = alias + '.product_payload') {
 // another SKU is never a substitute under the original item's permalink.
 // Treat ambiguous keys as unprovable. Encoded values on tracking parameters
 // do not change the selected option and need no interpretation here.
-function matchesListingSkuSql(product, sku, payload = product + '.product_payload') {
+function selectorInputs(product, payload) {
   const urls = [
     product + '.canonical_url', product + '.pivota_canonical_url',
     ...['canonical_url', 'destination_url'].flatMap(key => [
@@ -50,12 +50,47 @@ function matchesListingSkuSql(product, sku, payload = product + '.product_payloa
     ]),
   ];
   const selector = '(?:variant|sku)(?:_?id)?';
-  return `((o.product_key IS NULL OR o.product_key = ${product}.product_key)
-    AND (o.sku_key IS NULL OR (${sku}.product_key = ${product}.product_key AND ${sku}.suppressed_at IS NULL))
+  // Option value IDs do not identify a variant without a verified mapping.
+  // Even a matching variant parameter cannot prove the two selectors agree.
+  const unsupported = '(?:selling_?plan(?:_?id)?|option_?values(?:\\[\\])?|(?:selected|product)_?(?:variant|sku)(?:_?id)?)';
+  const invalid = `url ~* '[?&]([^=&#?]*[%+[:space:]]|${unsupported}([=&#]|$)|${selector}([&#]|$|=([&#]|$))|${selector}=.*[?&]${selector}=)'`;
+  return { urls, selector, invalid };
+}
+
+// NULL means no pin anywhere. A malformed key or contradictory pair is
+// represented by the empty string, which no normalised SKU can equal.
+function listingPinSql(product, payload) {
+  const { urls, selector, invalid } = selectorInputs(product, payload);
+  return `(SELECT CASE WHEN min(pin) IS DISTINCT FROM max(pin) THEN '' ELSE min(pin) END
+    FROM (
+      SELECT CASE
+        WHEN ${invalid} THEN ''
+        WHEN url ~* '[?&]${selector}=' THEN substring(url FROM '(?i)[?&]${selector}=([^&#]+)')
+        ELSE NULL END AS pin
+      FROM unnest(ARRAY[${urls.join(', ')}]) AS links(url)
+      WHERE strpos(url, '?') > 0
+      OFFSET 0
+    ) parsed)`;
+}
+
+function matchesProductSkuSql(product, sku) {
+  return `(o.product_key IS NULL OR o.product_key = ${product}.product_key)
+    AND (o.sku_key IS NULL OR (${sku}.product_key = ${product}.product_key AND ${sku}.suppressed_at IS NULL))`;
+}
+
+function matchesProjectedSkuSql(product, sku) {
+  return `(${matchesProductSkuSql(product, sku)}
+    AND (${product}.listing_pin IS NULL OR ${product}.listing_pin =
+      nullif(regexp_replace(${sku}.source_variant_id, '^gid://shopify/ProductVariant/', ''), '')))`;
+}
+
+function matchesListingSkuSql(product, sku, payload = product + '.product_payload') {
+  const { urls, selector, invalid } = selectorInputs(product, payload);
+  return `(${matchesProductSkuSql(product, sku)}
     AND NOT EXISTS (
       SELECT 1 FROM unnest(ARRAY[${urls.join(', ')}]) AS links(url)
       WHERE strpos(url, '?') > 0 AND CASE
-        WHEN url ~* '[?&]([^=&#?]*[%+[:space:]]|selling_?plan(_?id)?([=&#]|$)|${selector}([&#]|$|=([&#]|$))|${selector}=.*[?&]${selector}=)' THEN TRUE
+        WHEN ${invalid} THEN TRUE
         WHEN url ~* '[?&]${selector}=' THEN
           nullif(regexp_replace(${sku}.source_variant_id, '^gid://shopify/ProductVariant/', ''), '')
             IS DISTINCT FROM substring(url FROM '(?i)[?&]${selector}=([^&#]+)')
@@ -63,4 +98,4 @@ function matchesListingSkuSql(product, sku, payload = product + '.product_payloa
     ))`;
 }
 
-module.exports = { currentCatalogListingSql, currentListingLotSql, listingCopySql, matchesListingSkuSql };
+module.exports = { listingPinSql, matchesProjectedSkuSql, currentCatalogListingSql, currentListingLotSql, listingCopySql, matchesListingSkuSql };

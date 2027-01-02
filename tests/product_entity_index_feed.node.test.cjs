@@ -195,12 +195,20 @@ test('catalog-wide work stays outside per-card loops in priced and informational
     await getProductEntityIndexFeed(input, {
       query: async (text) => { sql = text; return { rows: [] }; },
     });
+    assert.match(sql, /COUNT\(\*\) OVER \(PARTITION BY cr\.content_key\)::int AS member_count/);
+    assert.match(sql, /MAX\(updated_at\) OVER \(PARTITION BY cr\.content_key\) AS sort_updated_at/);
+    assert.match(sql, /WHERE \(content_key IN \(SELECT content_key FROM page_rows\)\) IS TRUE/);
+    assert.ok(sql.indexOf('jsonb_agg(') > sql.indexOf('page_rows AS MATERIALIZED'));
     assert.match(sql, /offer_stats AS MATERIALIZED/);
     assert.match(sql, /\bstats AS MATERIALIZED/);
     assert.match(sql, /best_listing AS MATERIALIZED/);
     assert.match(sql, /page_rows AS MATERIALIZED/);
     assert.equal(sql.match(/FROM regexp_matches\(/g)?.length, 1);
     assert.match(sql, /cp\.sync_status = 'live' OR cp\.sync_status IS NULL/);
-    assert.equal(sql.match(/ranked\.product_payload #>/g)?.length, 1);
+    assert.equal(sql.match(/cp\.product_payload #> '\{\}' AS doc OFFSET 0/g)?.length, 1);
+    assert.equal(sql.match(/AS listing_pin\b/g)?.length, 1);
+    assert.match(sql, /ranked\.listing_current/);
+    assert.match(sql, /ranked\.listing_pin IS NULL/);
+    assert.doesNotMatch(sql, /ranked\.product_payload/);
   }
 });
