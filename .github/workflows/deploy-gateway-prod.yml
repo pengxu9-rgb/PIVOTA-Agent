@@ -21,8 +21,9 @@
 # HOW. scripts/deploy_gateway_image.sh: refuse unless traffic is 100% on `latest` and the last
 # deploy finished; candidate at 0%; its configuration must equal the serving revision's (image and
 # the commit stamp excepted); 10% canary judged on /health through the load balancer; promote;
-# watch; any failure puts 100% back on the previous revision. It never sets, replaces or removes
-# environment variables, secrets, scaling, network or IAM.
+# watch; any failure puts 100% back on the previous revision. One reviewed change to
+# scripts/ops/chance-phase1.json may update six non-secret keys in the candidate or restore
+# those six keys. Neither an unrelated merge nor a dispatch can replay that change.
 #
 # After a successful image rollout, a separate reviewed change to scripts/ops/merchpaz-request.json
 # alone can request an account trial transition. The trial helper rechecks the request and
@@ -146,8 +147,14 @@ jobs:
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
         if: env.SKIP_DEPLOY != '1'
 
-      - name: Deploy (image only; canary; rollback on failure)
+      - name: Deploy gateway candidate with canary and rollback
         if: env.SKIP_DEPLOY != '1'
+        env:
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           bash scripts/deploy_gateway_image.sh "$DEPLOY_SHA"

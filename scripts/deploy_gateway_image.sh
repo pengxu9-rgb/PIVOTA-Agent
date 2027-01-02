@@ -1,23 +1,8 @@
 #!/usr/bin/env bash
-# Roll the production gateway to one merged commit's image, and change NOTHING else.
-#   scripts/deploy_gateway_image.sh <40-char sha>
-#
-# Run by .github/workflows/deploy-gateway-prod.yml (see its header for why and for the IAM it needs).
-# It can run by hand with the same identity, but the point of it is that nobody has to.
-#
-# WHAT "NOTHING ELSE" MEANS. The running service is the source of truth for the gateway's ~480
-# environment variables, its secret mounts, its scaling and its network shape. This script:
-#   - deploys `--image <repo>:<sha>` and ONE env key, PIVOTA_COMMIT_SHA (the value only: the name
-#     already exists), so a log line naming the deployed commit cannot carry the previous revision's
-#     value. /health is already honest without it (the image bakes its commit into a file that
-#     outranks every env var), so this is the one, named exception and the test pins it;
-#   - never passes --set-env-vars, --env-vars-file, --set-secrets, --update-secrets, --remove-*,
-#     --clear-*, scaling, CPU, memory, ingress, egress, service account or IAM flags;
-#   - then PROVES it: the new revision's template (every env NAME, every secret reference, volumes,
-#     mounts, resources, probes, service account, concurrency, timeout and the scaling/network
-#     annotations) must equal the serving revision's, with only the image and that one value
-#     allowed to differ. A difference stops the deploy before any traffic moves. Values are never
-#     printed: a difference is reported by key path or env name.
+# Image plus commit stamp by default. The protected Chance merge may additionally
+# update six named, non-secret entries. A reviewed restore merge may revert them.
+# All other settings, resources, and secret references must match before canary.
+# Run by .github/workflows/deploy-gateway-prod.yml.
 #
 # HOW TRAFFIC MOVES. Prod ingress is internal-and-cloud-load-balancing, so the candidate's tag URL
 # is unreachable from a GitHub runner; the only app-level health signal is through the load
@@ -76,18 +61,39 @@ say "serving revision: $OLD"
   || die "no image $IMAGE (did 'Build gateway image' run for this commit?)"
 
 "$GCLOUD" run revisions describe "$OLD" "${LOC[@]}" --format=json > "$WORK/old_rev.json"
+# A request in an earlier commit is inert. The helper accepts only the protected
+# first merge of this exact integration or the reviewed inverse. Never evaluate
+# values as shell source or print the allowlists.
+EXPECTED="$WORK/old_rev.json"
+ENV_ARGS=(--update-env-vars "PIVOTA_COMMIT_SHA=$SHA")
+if [[ "${GITHUB_EVENT_NAME:-}" == workflow_run ]]; then
+  if git diff --quiet --no-renames "$SHA^1" "$SHA" -- scripts/ops/chance-phase1.json; then
+    :
+  else
+    [[ $? == 1 ]] || die "cannot check Chance request"
+    "$PYTHON" -I scripts/chance_phase1.py "$WORK" "$SHA" "$OLD" "$PROJECT" "$REGION" "$SERVICE" "$IMAGE_REPO"
+    EXPECTED="$WORK/expected.json"
+    ENV_ARGS=()
+    while IFS= read -r arg; do ENV_ARGS+=("$arg"); done < "$WORK/env-args"
+    say "using verified Chance phase 1 plan"
+  fi
+fi
+
 if "$PYTHON" - "$WORK/old_rev.json" "$IMAGE" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))["spec"]["containers"][0]
 sys.exit(0 if c.get("image") == sys.argv[2] else 1)
 PY
-then say "already serving $IMAGE; nothing to do"; exit 0; fi
+then
+  [[ "$EXPECTED" == "$WORK/old_rev.json" ]] || die "refusing to replay the Chance request"
+  say "already serving $IMAGE; nothing to do"; exit 0
+fi
 
 # ── 2. Candidate at 0% ────────────────────────────────────────────────────────────────────────
 say "deploying candidate $TAG at 0% traffic"
 "$GCLOUD" run deploy "$SERVICE" "${LOC[@]}" --quiet \
   --image "$IMAGE" \
-  --update-env-vars "PIVOTA_COMMIT_SHA=$SHA" \
+  "${ENV_ARGS[@]}" \
   --no-traffic --tag "$TAG"
 
 "$GCLOUD" run services describe "$SERVICE" "${LOC[@]}" --format=json > "$WORK/after.json"
@@ -113,11 +119,15 @@ rollback(){
   drop_tag; exit 1
 }
 
-# ── 3. The candidate's configuration must equal the serving one's ─────────────────────────────
+# ── 3. Compare the candidate against the complete expected template. ────────────────────────────
 "$GCLOUD" run revisions describe "$NEW" "${LOC[@]}" --format=json > "$WORK/new_rev.json"
-"$PYTHON" - "$WORK/old_rev.json" "$WORK/new_rev.json" <<'PY' || { drop_tag; die "the candidate's configuration differs from the serving revision's (no traffic moved)"; }
+"$PYTHON" - "$EXPECTED" "$WORK/new_rev.json" "$NEW" <<'PY' || { drop_tag; die "the candidate's configuration differs from the expected template (no traffic moved)"; }
 import json, sys
-ALLOWED_ENV_VALUE = "PIVOTA_COMMIT_SHA"
+transition = sys.argv[1].endswith("/expected.json")
+# The plan includes the exact stamp. Even that value must match on a settings rollout.
+if transition and json.load(open(sys.argv[2]))["metadata"]["name"] != sys.argv[3]:
+    sys.exit("unexpected candidate identity")
+ALLOWED_ENV_VALUE = None if transition else "PIVOTA_COMMIT_SHA"
 # Revision annotations that describe WHO/HOW it was made, not what it runs.
 VOLATILE = {"client.knative.dev/user-image", "run.googleapis.com/client-name", "run.googleapis.com/client-version",
             "run.googleapis.com/operation-id", "serving.knative.dev/creator", "serving.knative.dev/lastModifier",
@@ -144,6 +154,9 @@ def shape(path):
     return out
 a, b = shape(sys.argv[1]), shape(sys.argv[2])
 if a == b:
+    if transition:
+        print("deploy-gateway: candidate verified against the Chance phase 1 plan")
+        sys.exit(0)
     print("deploy-gateway: candidate configuration equals the serving revision's (image and the commit stamp excepted)")
     sys.exit(0)
 diffs = []
@@ -201,6 +214,20 @@ done
 say "canary healthy ($healthy answers from $SHORT)"
 
 # ── 5. Promote, then watch ────────────────────────────────────────────────────────────────────
+# A newer revision must not win --to-latest during the settings canary.
+if [[ "$EXPECTED" == "$WORK/expected.json" ]]; then
+  "$GCLOUD" run services describe "$SERVICE" "${LOC[@]}" --format=json > "$WORK/split.json" \
+    || rollback "cannot recheck active canary"
+  "$PYTHON" -I - "$WORK/split.json" "$OLD" "$NEW" "$CANARY_PERCENT" <<'PY' || rollback "canary changed before promotion"
+import json, sys
+st = json.load(open(sys.argv[1]))["status"]
+old, new, pct = sys.argv[2], sys.argv[3], int(sys.argv[4])
+live = [(t.get("revisionName"), t.get("percent")) for t in st["traffic"] if (t.get("percent") or 0) > 0]
+if (st["latestCreatedRevisionName"] != new or st["latestReadyRevisionName"] != new
+        or sorted(live) != sorted([(new, pct), (old, 100-pct)])):
+    sys.exit(1)
+PY
+fi
 "$GCLOUD" run services update-traffic "$SERVICE" "${LOC[@]}" --quiet --to-latest || rollback "could not promote"
 for i in $(seq 1 "$WATCH_PROBES"); do
   read -r code ok commit < <(probe)
