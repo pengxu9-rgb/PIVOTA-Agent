@@ -28,6 +28,7 @@ suite('canonical MAIN route with real PostgreSQL and no rescue lanes', () => {
       for(const ref of sql.matchAll(new RegExp(`\\b${alias}\\.(\\w+)`,'g'))) tables[table].add(ref[1]);
     }
     tables.index_pipeline_state.add('serving_eligible');
+    tables.catalog_offers.add('product_key');
     for(const [table,cols] of Object.entries(tables)) {
       const definitions=[...cols].map(col=> {
         const type = /^(serving_eligible|index_eligible)$/.test(col) ? 'boolean' :

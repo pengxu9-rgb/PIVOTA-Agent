@@ -33,6 +33,7 @@ const { scrubQuery, hasProductWords, hasSensitiveCatalogText, localCatalogQuery,
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED, identitySql } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
+const { currentCatalogListingSql } = require('./catalogListingScopeSql');
 const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
@@ -979,6 +980,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.canonical_url,
       p.pivota_canonical_url,
       p.pivota_signature_id,
+      p.content_key,
       p.image_url,
       p.catalog_track,
       p.source_system,
@@ -1013,7 +1015,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       LEFT JOIN catalog_skus s
         ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
-        AND (s.sku_key IS NULL OR (s.suppressed_at IS NULL AND s.suppression_reason IS NULL))
+        AND (o.sku_key IS NULL OR (s.product_key = p.product_key AND s.suppressed_at IS NULL AND s.suppression_reason IS NULL))
         AND (p.platform IS DISTINCT FROM 'shopify' OR (
           p.sync_status = 'live' AND o.merchant_id = p.merchant_id
           AND s.sku_key IS NOT NULL AND s.product_key = p.product_key
@@ -1034,7 +1036,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     WHERE ${where}
       ${measureSql}
       AND p.suppressed_at IS NULL
-      AND ${currentListingSql('p.title', 'p.description')}
+      AND ${currentCatalogListingSql('p')}
       AND p.suppression_reason IS NULL
       ${vectorOnly ? '' : languageSql}
       AND coalesce(p.sync_status, 'live') = 'live'
@@ -1848,10 +1850,41 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
   const effectiveSourceVariantId = skuConflictsWithPinnedUrl
     ? null
     : (rawSkuVariant || anyPinnedUrlVariant || null);
+  // Size/pack qualifier guard: prevent family-grain content_key collapse from merging distinct sizes
+  // (e.g. TIRTIR 100 mL vs 15 mL) or refills/multi-packs when rows lack explicit variant IDs.
+  const titleStr = String(row.title || '').toLowerCase();
+  const sizeMatches = [...titleStr.matchAll(/\b(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|ml|l|kg|g|oz)\b/gi)]
+    .map((m) => `${Number(m[1])}${m[2].toLowerCase().replace(/[^a-z]/g, '')}`);
+  const packTokens = [];
+  if (/\brefills?\b/i.test(titleStr)) packTokens.push('refill');
+  const packM = /\b(?:(\d+)\s*[- ]?pack|pack\s+of\s+(\d+)|(\d+)\s*\+\s*(\d+))\b/i.exec(titleStr);
+  if (packM) packTokens.push(`pack:${packM[1] || packM[2] || `${packM[3]}+${packM[4]}`}`);
+  else if (/\bduo\b/i.test(titleStr)) packTokens.push('pack:2');
+  else if (/\btrio\b/i.test(titleStr)) packTokens.push('pack:3');
+  const shade = /\b(?:(\d+)\s*[- ]?shades?|shade\s*#?\s*(\d+[a-z]?))\b/i.exec(titleStr);
+  if (shade) packTokens.push(shade[1] ? `shades:${shade[1]}` : `shade:${shade[2]}`);
+  const familyQualifier = [...new Set([...sizeMatches, ...packTokens])].sort().join('|');
+  const payloadVariantIds = [
+    ...(hasPayloadVariants ? payload.variants : []),
+    ...(hasPayloadSeedVariants ? payloadSeed.variants : []),
+  ]
+    .map((v) => String((v && (v.variant_id || v.id || v.sku_id)) || '').trim())
+    .filter(Boolean);
+  const variantScopeKey = effectiveSourceVariantId
+    ? `v:${effectiveSourceVariantId}`
+    : payloadVariantIds.length > 0
+      ? `vs:${[...new Set(payloadVariantIds)].sort().join(',')}`
+      : familyQualifier;
   const normalized = {
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,
     product_key: row.product_key || null,
+    // Internal only. Do not change the public product ID or mix seller fields.
+    resolvedFamily: !effectiveSourceVariantId && !hasPayloadVariants && !hasPayloadSeedVariants
+      && !skuConflictsWithPinnedUrl && row.content_key
+      ? (familyQualifier ? `${row.content_key}::${familyQualifier}` : row.content_key)
+      : null,
+    ...(variantScopeKey ? { resolvedVariantScope: variantScopeKey } : {}),
     source_product_id: row.source_product_id || null,
     ...(effectiveSourceVariantId ? { source_variant_id: effectiveSourceVariantId } : {}),
     merchant_id: row.merchant_id || null,
@@ -2666,18 +2699,26 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return String(a.row.product_id || a.row.title || '').localeCompare(String(b.row.product_id || b.row.title || ''));
   });
 
-  // Same-page deduplication ("the same page only once").
+  // Same-page deduplication ("the same page only once"), preserving distinct
+  // pinned variants or differing multi-variant option scopes on the same page
+  // (e.g. a 1-shade listing vs a 10-shade listing on the same storefront URL).
   const seenKeys = new Set();
   const seenPages = new Set();
+  const seenFamilies = new Set();
   const uniqueEntries = [];
   let dedupedCount = 0;
   for (const entry of survivingEntries) {
     const idKey = entry.row.product_key || entry.row.source_product_id || null;
-    const pageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
-    if ((idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
+    const rawPageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
+    const pageKey = rawPageKey && entry.row.resolvedVariantScope
+      ? `${rawPageKey}#${entry.row.resolvedVariantScope}`
+      : rawPageKey;
+    const family = entry.row.resolvedFamily;
+    if ((family && seenFamilies.has(family)) || (idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
       dedupedCount += 1;
       continue;
     }
+    if (family) seenFamilies.add(family);
     if (idKey) seenKeys.add(idKey);
     if (pageKey) seenPages.add(pageKey);
     uniqueEntries.push(entry);

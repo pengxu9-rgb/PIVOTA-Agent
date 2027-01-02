@@ -35094,10 +35094,27 @@ async function getCommerceRemoteMcpAdapter() {
         intelIdentityProductId,
       } = require('./agentSignals/intelligenceReads');
       const getOffersEmptyReason = require('./agentSignals/getOffersEmptyReason');
+      const discoverCatalogSeller = require('./services/liveLane/catalogSellerDiscovery').createCatalogSellerDiscovery({
+        invoke: invokeCommerceKernelRawUpstream, context: getCatalogInvokeContext,
+        doorCall: require('./services/liveLane/partnerDoorScope').partnerDoorCall,
+      });
       // LIVE_LANE_SERVE: the get_offers live lane's shadow, over the door view's own catalog lane instance (read
       // lazily, so that instance is built exactly when the door view would build it).
       const { defaultGlobalCatalogLane } = await import('../mcp-server/src/globalCatalogShadowDoor.js');
       const getOffersLiveLane = buildGetOffersLiveLane(logger, { catalogLane: () => defaultGlobalCatalogLane(logger) });
+      const resolveGetOffersProductAnchor = async ({ productId }) => {
+        if (!isPivotaSignatureProductId(productId)) return null;
+        try {
+          const ref = await resolveCatalogProductRefFromPivotaSignature(productId, {
+            hydrateIdentityListing: false,
+            hydrateIdentityGroupMembers: false,
+          });
+          if (!ref || ref.suppression_reason || ref.sync_status === 'archived') return null;
+          return ref;
+        } catch {
+          return null;
+        }
+      };
       const { makeRecommendProducts, classifyVerifyPriceResponse, withheldPriceOfVerifyResponse } = require('./agentSignals/recommendProducts');
       const { verifyPriceAnswerOfPdpProduct } = require('./agentSignals/recommendProducts');
       const {
@@ -35194,6 +35211,7 @@ async function getCommerceRemoteMcpAdapter() {
         // `offers[]` is already in offerToSignal shape; mapOffersResolveResponse normalizes the envelope.
         // Single-offer products yield best_offer + an empty competition set (no fabricated competition).
         get_offers: makeGetOffers({
+          discoverCatalogSeller,
           // get_offers `variant_id` waits on pivota-backend #2622 (`source.variant_match`): off by default.
           variantIdEnabled: /^(1|true|yes|on|enabled)$/i.test(String(process.env.GET_OFFERS_VARIANT_ID || '').trim()),
           // The merchant's own live price/stock for the offers this answer returns (UCP lookup_catalog,
@@ -35251,6 +35269,7 @@ async function getCommerceRemoteMcpAdapter() {
               // Absent off the reason door: the mapped result is then the shape it always was.
               ...(getOffersEmptyReason.emptyReasonDoorActive() ? [{ emptyReason: true }] : []),
             ),
+          resolveProductAnchor: resolveGetOffersProductAnchor,
         }),
         // Why/fit/evidence from the product-intelligence KB (chat-only until now) → decision Signal.
         // resolveKbKeys builds the candidate `product:<identity>` keys from the request identity so the

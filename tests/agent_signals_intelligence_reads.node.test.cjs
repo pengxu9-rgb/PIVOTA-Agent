@@ -1107,7 +1107,9 @@ test('STRUCTURAL: the wired fetchOffers forwards the stated market into the offe
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const start = src.indexOf('get_offers: makeGetOffers({');
   assert.ok(start > 0, 'the get_offers wiring moved');
-  const block = src.slice(start, start + 4000);
+  const end = src.indexOf('\n        }),', start);
+  assert.ok(end > start, 'the end of the get_offers wiring moved');
+  const block = src.slice(start, end);
   assert.match(block, /fetchOffers: async \(\{ merchant_id, product_id, product_group_id, limit, market, market_assumed, variant_id, include_live_verification, live_verifications, live_verifications_dry_run, gtin, product_url, partner_product, signal \}\)/);
   // variant_id is honoured only with GET_OFFERS_VARIANT_ID on (it needs pivota-backend #2622 live).
   assert.match(block, /variantIdEnabled: \/\^\(1\|true\|yes\|on\|enabled\)\$\/i\.test\(String\(process\.env\.GET_OFFERS_VARIANT_ID \|\| ''\)\.trim\(\)\),/);

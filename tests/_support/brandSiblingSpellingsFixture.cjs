@@ -89,15 +89,14 @@ const MARKET_WORD_CASE = [
 const MARKET_WORD_ITEMS = itemsOf(MARKET_WORD_CASE, 'market');
 // The same family as market storefronts, each priced in its own currency, for the currency walk.
 const STOREFRONT_CASE = [
-  ['Solvane', ['serum', 'toner', 'lipstick'], 'USD', 'US'],
-  ['Solvane US', ['serum', 'toner', 'sunscreen'], 'USD', 'US'],
-  ['Solvane JP', ['serum', 'toner', 'lipstick'], 'JPY', 'JP'],
-  ['Solvane UK', ['serum', 'toner', 'sunscreen'], 'GBP', 'GB'],
-  ['Solvane Global', ['serum', 'toner', 'lipstick'], 'SGD', 'SG'],
+  ['Solvane', ['serum', 'toner', 'lipstick'], 'USD'],
+  ['Solvane US', ['serum', 'toner', 'sunscreen'], 'USD'],
+  ['Solvane JP', ['serum', 'toner', 'lipstick'], 'JPY'],
+  ['Solvane UK', ['serum', 'toner', 'sunscreen'], 'GBP'],
+  ['Solvane Global', ['serum', 'toner', 'lipstick'], 'SGD'],
 ];
 const STOREFRONT_ITEMS = itemsOf(STOREFRONT_CASE, 'storefront').map((item) => ({
   ...item, currency: STOREFRONT_CASE.find(([brand]) => brand === item.brand)[2],
-  market: STOREFRONT_CASE.find(([brand]) => brand === item.brand)[3],
 }));
 const ALL_ITEMS = [...ITEMS, ...OTHER_ITEMS];
 const brandOf = Object.fromEntries(ALL_ITEMS.map((item) => [item.id, item.brand]));
@@ -122,6 +121,7 @@ async function createFixture(db, { fetchCanonicalChainRows, buildSearchQualityCo
     for (const ref of sql.matchAll(new RegExp(`\\b${alias}\\.(\\w+)`, 'g'))) tables[table].add(ref[1]);
   }
   tables.index_pipeline_state.add('serving_eligible');
+  tables.catalog_offers.add('product_key');
   for (const [table, cols] of Object.entries(tables)) {
     const definitions = [...cols].map((col) => {
       const type = /^(serving_eligible|index_eligible)$/.test(col) ? 'boolean'
@@ -140,9 +140,12 @@ async function createFixture(db, { fetchCanonicalChainRows, buildSearchQualityCo
   return schema;
 }
 
+const MARKET_FOR_CURRENCY = Object.freeze({ USD: 'US', SGD: 'SG', GBP: 'GB', JPY: 'JP' });
+
 async function insertItems(db, items) {
-  for (const { id, title, brand, category, type, currency = 'USD', market = 'US' } of items) {
+  for (const { id, title, brand, category, type, currency = 'USD', market = null } of items) {
     const sig = sigOf(id);
+    const offerMarket = market || MARKET_FOR_CURRENCY[String(currency || '').toUpperCase()] || 'US';
     await db.query(`INSERT INTO catalog_products(product_key,merchant_id,platform,source_product_id,title,brand,product_type,
      category_path,content_key,pivota_signature_id,pivota_canonical_url,canonical_url,image_url,product_payload,updated_at)
      VALUES ($1,'retailer','shopify',$1,$2,$3,$4,$5,$1,$6,$7,$8,$9,'{}',now())`,
@@ -150,7 +153,7 @@ async function insertItems(db, items) {
       `https://cdn.example/${id}.jpg`]);
     await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [id]);
     await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [id, `variant_${id}`]);
-    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,$2,'in_stock',$3)", [id, currency, market]);
+    await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,$2,'in_stock',$3)", [id, currency, offerMarket]);
   }
 }
 

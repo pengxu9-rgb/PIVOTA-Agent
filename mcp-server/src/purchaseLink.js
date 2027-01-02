@@ -227,9 +227,30 @@ export function marketProblemsDetail(problems, single = false) {
   };
 }
 
+const SHOPLINE_SKU = /^[1-9][0-9]{20,31}$/;
+const SHOPLAZZA_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const CAMPAIGN_FIELD = /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|gclid|fbclid|srsltid)=[A-Za-z0-9._~-]{1,128}$/;
+
+// Only discard literal, unique advertising fields alongside one explicit option.
+// Do not decode a second selector, market hint or internal attribution token.
+function merchantSelector(query) {
+  const pairs = query.split("&");
+  const index = pairs.findIndex(pair => (pair.startsWith("sku=") && SHOPLINE_SKU.test(pair.slice(4)))
+    || (pair.startsWith("variant=") && SHOPLAZZA_UUID.test(pair.slice(8))));
+  if (index < 0) return null;
+  const [field, id] = pairs.splice(index, 1)[0].split("=");
+  const seen = new Set();
+  for (const pair of pairs) {
+    const tag = CAMPAIGN_FIELD.exec(pair);
+    if (!tag || seen.has(tag[1])) return { reason: "link_unknown_parameter" };
+    seen.add(tag[1]);
+  }
+  return { field, id };
+}
+
 // A single literal storefront selector on a preview. Keep the product address and
 // exact ID together and require the corresponding signed native proof on return.
-// No tracking, fragments, default options, aliasing, or purchase-start normalization.
+// No fragments, default options, aliasing, or purchase-start normalization.
 function merchantPreview(args) {
   const url = args.product_url;
   if (args.quantity !== 1 || args.market_country !== "US" || typeof url !== "string"
@@ -241,14 +262,21 @@ function merchantPreview(args) {
   const tenant = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopline\.com$/.test(host);
   // A US market hint must agree with the request. Only the plain page's
   // independent US/USD proof can support this preview.
-  const selector = /^(sku|variant)=([a-f0-9-]+)$/.exec(query);
   const market = tenant && /^(?:country=US&sku=([0-9]+)|sku=([0-9]+)&country=US)$/.exec(query);
-  if (!selector && !market) return null;
-  const field = selector ? selector[1] : "sku";
-  const id = selector ? selector[2] : market[1] || market[2];
-  const shopline = field === "sku";
-  if (tenant && !shopline) return null;
-  if (shopline ? !/^[1-9][0-9]{20,31}$/.test(id) : !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+  // A tenant link can carry just the market. Never discover or default a SKU
+  // from the plain page when the caller supplied no exact selection.
+  const separate = tenant && query === "country=US";
+  const selector = !market && !separate && merchantSelector(query);
+  if (!selector && !market && !separate) return null;
+  // Never fall through to the generic reader, which accepts internal attribution tags.
+  if (selector?.reason) return { args, reason: selector.reason };
+  const shopline = !selector || selector.field === "sku";
+  if (tenant && !shopline) return { args, reason: "link_unknown_parameter" };
+  const id = separate ? args.variant_id : selector ? selector.id : market[1] || market[2];
+  if (separate && (!Object.hasOwn(args, "variant_id") || typeof id !== "string" || !SHOPLINE_SKU.test(id))) {
+    return { args, reason: "link_shopline_sku_required" };
+  }
+  if (market && !SHOPLINE_SKU.test(id)) return null;
   if (Object.hasOwn(args, "variant_id") && args.variant_id !== id) return { args, reason: "link_variant_conflict" };
   return { args: { ...args, product_url: "https://" + host + path, variant_id: id }, reason: null, read: true,
     merchantEvidence: shopline ? [tenant ? "shopline" : "shopline_domain"] : ["shoplazza_ajax", "shoplazza_store_ajax"] };

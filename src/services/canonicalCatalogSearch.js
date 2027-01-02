@@ -62,7 +62,8 @@ const { buildCanonicalSearchQualitySql, storedNameNormEnabled } = require('./can
 const { COLUMN: CLOSEST_NAME_COLUMN, RANK_REF: CLOSEST_NAME_RANK_REF, applyClosestName } = require('./searchClosestName');
 const { storedFoldVerified } = require('./storedNameNormProbe');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
-const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
+const { currentCatalogListingSql, matchesListingSkuSql } = require('./catalogListingScopeSql');
+const { currentOfferSql } = require('./catalogExpirySql');
 const { OFFER_AVAILABILITY_TIER_SQL } = require('./offerAvailabilitySql');
 const { seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { queryWantsMultiProductSet } = require('./beautyRelevanceGate');
@@ -1749,13 +1750,13 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   const bindOfferValue = value => { params.push(value); return `$${params.length}`; };
   if (offerScope) {
     offerScopeClauses.push("upper(trim(coalesce(o.currency, ''))) ~ '^[A-Z]{3}$'");
-    offerScopeClauses.push(currentOfferSql('o.offer_payload'), currentListingSql('p.title', 'p.description'));
+    offerScopeClauses.push(currentOfferSql('o.offer_payload'), currentCatalogListingSql('p'));
     const allowedMarkets = [...new Set((Array.isArray(offerScope.markets) ? offerScope.markets : [])
       .map(value => String(value || '').trim().toUpperCase()).filter(Boolean))];
     // Buyer-currency mode deliberately passes marketId=null. It is a
     // partition preference, so use the buyer carried by the scoped route.
     if (String(offerScope.buyerMarket || marketId || '').trim().toUpperCase() === 'US'
-        && String(offerScope.currency || '').toUpperCase() === 'USD') {
+        && String(offerScope.currency || '').trim().toUpperCase() === 'USD') {
       offerScopeClauses.push(allowedMarkets.length && !allowedMarkets.includes('US')
         ? 'FALSE' : "upper(trim(o.market)) = 'US'");
     } else if (allowedMarkets.length) {
@@ -1804,10 +1805,11 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
   const seedCurrencyOfferWhere = seedProjectedOfferCurrencyGuardSql('o', 'p.product_key', { onlyCurrency: closestName ? offerCurrencyBind : null });
   const candidateOfferExists = offerScope ? `EXISTS (
           SELECT 1 FROM catalog_offers o
-          ${joinSkuOffers ? 'JOIN catalog_skus scoped_sku ON scoped_sku.sku_key = o.sku_key AND scoped_sku.suppressed_at IS NULL' : ''}
+          ${joinSkuOffers ? 'JOIN' : 'LEFT JOIN'} catalog_skus scoped_sku ON scoped_sku.sku_key = o.sku_key
           WHERE ${joinSkuOffers ? 'scoped_sku.product_key' : 'o.product_key'} = p.product_key
             AND o.suppressed_at IS NULL
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
+            AND ${matchesListingSkuSql('p', 'scoped_sku')}
             ${scopedOfferWhere}${seedCurrencyOfferWhere}
         )` : '';
   const candidateOfferWhere = candidateOfferExists && `
@@ -1975,6 +1977,7 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
         AND s.suppressed_at IS NULL
         AND COALESCE(o.merchant_effective_price, o.list_price) > 0
         AND o.currency IS NOT NULL
+        ${offerScope ? `AND ${matchesListingSkuSql('p', 's')}` : ''}
         ${scopedOfferWhere}${seedCurrencyOfferWhere}
       ORDER BY ${bestOfferMarketOrder}
         ${bestOfferAvailabilityOrder}
@@ -1995,11 +1998,12 @@ async function queryCanonicalChainRows(args = {}, { priceAsOf = false } = {}) {
         -- Was NULL::text in the outer SELECT, so a product served through this branch could never carry the
         -- confidence its own chosen offer row holds.
         o.price_confidence,${listingPriceCheckedAtSql}${servedOfferRankColumns}
-      FROM catalog_offers o
+      FROM catalog_offers o${offerScope ? '\n      LEFT JOIN catalog_skus s ON s.sku_key = o.sku_key' : ''}
       WHERE o.product_key = p.product_key
         AND o.suppressed_at IS NULL
         AND COALESCE(o.merchant_effective_price, o.list_price) > 0
         AND o.currency IS NOT NULL
+        ${offerScope ? `AND ${matchesListingSkuSql('p', 's')}` : ''}
         ${scopedOfferWhere}${seedCurrencyOfferWhere}
       ORDER BY ${bestOfferMarketOrder}
         ${bestOfferAvailabilityOrder}

@@ -123,6 +123,25 @@ suite('name search before the catalog candidate cap', () => {
     expect(result.products[0]).toMatchObject({ product_key: expected, in_stock: true, name_match: { exact: true } });
   });
 
+  test('expired copy on a catalog product blocks its exact name even without a description column value', async () => {
+    const cases = [
+      { description: 'EXP 2000-01-01' },
+      { snapshot: { description: 'EXP 2000-01-01' } },
+      { description: 'EXP 2099-01-01' },
+    ];
+    const actual = [];
+    try {
+      for (const payload of cases) {
+        await db.query("UPDATE catalog_products SET product_payload = $1::jsonb WHERE product_key = 'zz-rose'", [JSON.stringify(payload)]);
+        const { result } = await read('Rose Glow Mist', { merchant_id: 'north', price_max: 30 });
+        actual.push(result.products.some(row => row.product_key === 'zz-rose'));
+      }
+    } finally {
+      await db.query("UPDATE catalog_products SET product_payload = NULL WHERE product_key = 'zz-rose'");
+    }
+    expect(actual).toEqual([false, false, true]);
+  });
+
   test('keeps the entire bounded ordinary pool when no exact name exists', async () => {
     const { result, calls, keys } = await read('Spring Mist');
     expect(calls).toHaveLength(2);

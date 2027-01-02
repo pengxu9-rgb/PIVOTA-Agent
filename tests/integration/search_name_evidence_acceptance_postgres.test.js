@@ -57,6 +57,7 @@ suite('name-evidence admission over the acceptance fixture, real PostgreSQL', ()
     }
     delete process.env[FLAG];
     tables.index_pipeline_state.add('serving_eligible');
+    tables.catalog_offers.add('product_key');
     for (const [table, cols] of Object.entries(tables)) {
       const definitions = [...cols].map((col) => {
         const type = /^(serving_eligible|index_eligible)$/.test(col) ? 'boolean'
