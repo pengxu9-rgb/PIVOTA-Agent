@@ -119,8 +119,13 @@ function evidence(previous, ...rows) {
       if (gtin && gtin !== id) return null;
       gtin = id;
     }
-    for (const raw of [row.sku_id, row.sku, row.skuId, row.variant_sku, row.variantSku]) {
+    for (const [k, raw] of Object.entries(row)) {
       if (raw == null || raw === '') continue;
+      const nk = k.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (nk === 'skustate' || nk === 'skusha256' || nk === 'livelookupskusha256'
+          || nk === 'skupayload' || nk === 'skualiases' || nk === 'skucount') continue;
+      if (!(nk === 'sku' || nk === 'skuid' || nk === 'skucode' || nk === 'skunumber'
+          || nk.endsWith('sku') || nk.endsWith('skuid'))) continue;
       const id = Number.isSafeInteger(raw) ? String(raw) : text(raw);
       if (!id || (sku && sku !== id)) return null;
       sku = id;
