@@ -239,13 +239,17 @@ function merchantSelector(query) {
     || (pair.startsWith("variant=") && SHOPLAZZA_UUID.test(pair.slice(8))));
   if (index < 0) return null;
   const [field, id] = pairs.splice(index, 1)[0].split("=");
+  return campaignFields(pairs) ? { field, id } : { reason: "link_unknown_parameter" };
+}
+
+function campaignFields(pairs) {
   const seen = new Set();
   for (const pair of pairs) {
     const tag = CAMPAIGN_FIELD.exec(pair);
-    if (!tag || seen.has(tag[1])) return { reason: "link_unknown_parameter" };
+    if (!tag || seen.has(tag[1])) return false;
     seen.add(tag[1]);
   }
-  return { field, id };
+  return true;
 }
 
 // A single literal storefront selector on a preview. Keep the product address and
@@ -265,7 +269,14 @@ function merchantPreview(args) {
   const market = tenant && /^(?:country=US&sku=([0-9]+)|sku=([0-9]+)&country=US)$/.exec(query);
   // A tenant link can carry just the market. Never discover or default a SKU
   // from the plain page when the caller supplied no exact selection.
-  const separate = tenant && query === "country=US";
+  // A tagged market link also needs the exact SKU separately. Reject duplicate
+  // hints and mixed selectors here, before generic Shopify URL handling.
+  const fields = query.split("&");
+  const separate = tenant && !market && fields.includes("country=US");
+  if (separate) {
+    fields.splice(fields.indexOf("country=US"), 1);
+    if (!campaignFields(fields)) return { args, reason: "link_unknown_parameter" };
+  }
   const selector = !market && !separate && merchantSelector(query);
   if (!selector && !market && !separate) return null;
   // Never fall through to the generic reader, which accepts internal attribution tags.
