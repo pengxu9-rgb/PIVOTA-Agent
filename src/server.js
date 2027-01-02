@@ -2628,6 +2628,13 @@ function buildCreateOrderV2Body({
   clientChannel = 'shop',
   gatewayRequestId = null,
 } = {}) {
+  // Shared by strict checkout and the legacy invoke route. A caller cannot
+  // attest a buyer through order metadata, even while guest marking is off.
+  const orderMetadata = isPlainObject(order?.metadata) ? { ...order.metadata } : {};
+  delete orderMetadata.buyer_identity_provenance;
+  if (getInvokeAuthContext()?.mcp_guest_order === true) {
+    orderMetadata.buyer_identity_provenance = 'agent_asserted';
+  }
   return pruneEmptyFields({
     quote_id: firstNonEmptyString(order?.quote_id, order?.quoteId),
     buyer_context: buildInvokeBuyerContext({ source: order, payload }),
@@ -2638,7 +2645,7 @@ function buildCreateOrderV2Body({
       gatewayRequestId,
       fallbackCurrency: order?.currency,
     }),
-    metadata: isPlainObject(order?.metadata) ? order.metadata : undefined,
+    metadata: orderMetadata,
     preferred_psp: firstNonEmptyString(order?.preferred_psp, payload?.preferred_psp),
     idempotency_key: firstNonEmptyString(
       order?.idempotency_key,
@@ -36439,7 +36446,15 @@ async function serveCommerceMcpJsonRpc(req, res, { handlerEnteredAtMs, getAdapte
       // The recall test's expected sellers (services/liveLane/evalExpectScope.js): honoured only behind its staging gate,
       // held in their own store for the live lane alone. The header itself was taken off the request at the top.
       const liveLaneEval = liveLaneEvalScope.evalInputFor(liveLaneEvalHeader, { door, agentId: req?.invokeAuth?.agent_id, log: logger });
-      return liveLaneEvalScope.runWithEvalExpect(liveLaneEval.set, () => INVOKE_AUTH_CONTEXT.run(buildExternalInvokeContext(req), async () => {
+      const invokeContext = buildExternalInvokeContext(req);
+      // Only the verified OAuth subject identifies a guest. Carry just this
+      // restriction to order creation, never the subject or a contact claim.
+      if (process.env.MCP_GUEST_ORDER_PROVENANCE_ENABLED === '1' &&
+          (door === 'mcp' || door === 'ucp_mcp') && mcpOAuthOutcome.mode === 'oauth' &&
+          mcpOAuthOutcome.claims.sub.trim().startsWith('mcpguest_')) {
+        invokeContext.mcp_guest_order = true;
+      }
+      return liveLaneEvalScope.runWithEvalExpect(liveLaneEval.set, () => INVOKE_AUTH_CONTEXT.run(invokeContext, async () => {
         // The blocked-operation short-circuits run BEFORE the heartbeat exists. They decide purely from the
         // parsed body and two env flags — they never needed the adapter or the session context — so hoisting
         // them keeps a refused money op on the same instant, fully buffered path as the 404/401 refusals
@@ -36719,6 +36734,7 @@ function buildOAuthCommerceCtx(req, outcome) {
     acp_session_id: sessionId || base.acp_session_id,
     claims,
     identity_source: 'mcp_oauth',
+    oauth_scopes: outcome.scopes,
     identity_diagnostics: { mcp_oauth: true, verified: true },
   });
 }
@@ -58084,6 +58100,7 @@ module.exports._debug = {
   shouldBridgePublicBeautySearchToDiscovery,
   buildInvokeUpstreamAuthHeaders,
   applyStrictHostedOrderMetadata,
+  buildCreateOrderV2Body,
   isAgentCheckoutAllowTestPspEnabled,
   buildDelegatedPaymentV1Body,
   isAcpSptGatewayHandoffEnabled,

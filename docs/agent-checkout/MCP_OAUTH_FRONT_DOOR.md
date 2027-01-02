@@ -9,6 +9,40 @@ current guidance: the original status (2026-06-09: built + tested, 28 unit + 5 e
 longer owned. [`adr_mcp_oauth_authorization_server.md`](../adr_mcp_oauth_authorization_server.md)
 supersedes it: we deploy our own `pb-oauth-as` and there is no vendor selection to make.
 
+## Guest checkout and account access
+
+The [resource server](../../safety-kernel/src/identity/mcpOAuthResourceServer.js) verifies the issuer,
+audience, signature and token lifetime before extracting scopes and deriving the buyer reference from
+issuer and subject. [OAuth resolution](../../src/commerceMcpOAuth.js) freezes the scope array.
+`buildOAuthCommerceCtx` in [the gateway](../../src/server.js) carries those grants as `oauth_scopes` on
+the trusted session for `/mcp` and `/ucp/mcp`. [The host connector](../../src/hostCommerceAccess.js)
+requires `pivota.checkout` and binds the session to issuer, client and buyer. Treat absent scopes as
+no grant. Neither caller arguments nor advertised scopes establish permissions.
+
+| Operation | Hosted OAuth behavior |
+| --- | --- |
+| Vault and saved instruments | No vault operation is listed. The retired `open_binding_page` and `exchange_payment_token` are unknown tools. The [kernel contract](../../safety-kernel/src/protocol/canonicalContract.js) permanently refuses delegated vaulting. |
+| Returns, refunds and exchanges | A stale native `request_after_sales` receives `after_sales_handled_by_store` before any order lookup. UCP and host commerce have no such tool. There is no separate refund tool. |
+| Order status | The kernel checks ownership before a backend order read. A matching email grants no access. Signed-in purchase pilots keep their separate client, buyer and known-order checks, including owner polling after a pilot grant ends. |
+
+None of these surfaces has an executable account-only vault, after-sales or refund operation.
+`pivota.account` cannot activate a retired tool. Any future account-only operation needs an explicit
+`pivota.account` check at dispatch, a signed-in buyer and an ownership check before access.
+The [inventory regression](../../tests/integration/mcp_oauth_front_door.node.test.cjs) checks listing
+and direct calls for checkout and account grants. The [purchase tests](../../tests/integration/mcp_purchase_oauth_clients.node.test.cjs)
+cover the registered client and partner paths independently.
+
+### Guest order contact details
+
+`MCP_GUEST_ORDER_PROVENANCE_ENABLED` defaults to off. Coordinate activation with the backend's
+handling of unverified contacts. At `1`, an issuer-verified `mcpguest_` subject on native or UCP MCP
+sets `metadata.buyer_identity_provenance` to `agent_asserted` only on `POST /agent/v2/orders`.
+The marker adds no subject, account details or scopes. The shared order builder discards any
+caller-supplied value even with the flag off. Absence of the marker proves nothing about email
+verification. This path never sets `buyer_confirmed`. Host commerce hands the cart to the merchant.
+The [local order regression](../../tests/mcp_guest_order_provenance.node.test.cjs) covers both routes,
+the off state, signed-in controls and issuer-bound order reads against a simulated backend.
+
 ## Why this exists
 
 Native frontier MCP clients (Claude, ChatGPT, Gemini) connect to a remote MCP server **only via
