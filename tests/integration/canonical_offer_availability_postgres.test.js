@@ -483,6 +483,71 @@ suite('the served listing is the product\'s best offer across its listings', () 
     }
   };
 
+  test('the quote limit follows all eligibility checks even after 128 cheaper candidates', async () => {
+    const previous = process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD;
+    process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD = 'on';
+    try {
+      await seed([{
+        key: 'fallthrough', title: 'Oat Gel Cream', contentKey: 'ck_fallthrough',
+        url: 'https://store.example/products/oat?variant=666666',
+        offers: [{ price: 199, availability: 'in_stock' }],
+      }]);
+      await db.query(`
+        UPDATE catalog_products SET description = 'Chosen seller', catalog_track = 'external_referral';
+        UPDATE catalog_skus SET source_variant_id = '666666';
+        INSERT INTO catalog_skus(sku_key, product_key, source_variant_id, suppressed_at)
+          SELECT 'early_' || n, 'fallthrough', CASE WHEN n % 4 = 1 THEN '555555' ELSE '666666' END,
+            CASE WHEN n % 4 = 2 THEN now() END FROM generate_series(1, 128) n;
+        INSERT INTO catalog_offers(offer_id, sku_key, product_key, merchant_effective_price,
+                                   currency, market, availability, source_system, offer_payload)
+          SELECT 'bad_' || n, 'early_' || n, 'fallthrough', n, 'USD', 'US', 'in_stock',
+            CASE WHEN n % 4 = 3 THEN 'variant_offer_projection_v1' END,
+            CASE WHEN n % 4 = 0 THEN '{"price_valid_until":"2000-01-01"}'::jsonb END
+          FROM generate_series(1, 128) n;
+        INSERT INTO external_product_seeds(id, external_product_id, attached_product_key, price_currency, status, seed_data)
+          VALUES ('currency', 'src_fallthrough', 'fallthrough', 'USD', 'active', '{"snapshot":{"price_currency":"CAD"}}');
+      `);
+      const [selected] = await feed();
+      expect(Number(selected.price_amount)).toBe(199);
+      expect(selected.quoted_variant_id).toBe('666666');
+      expect(selected.product_description).toBe('Chosen seller');
+      expect(selected.catalog_track).toBe('external_referral');
+      await db.query(`UPDATE external_product_seeds SET seed_data = '{"snapshot":{"price_currency":"USD"}}'`);
+      expect(Number((await feed())[0].price_amount)).toBe(3);
+    } finally {
+      if (previous === undefined) delete process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD;
+      else process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD = previous;
+    }
+  });
+
+  test('unscoped readers do not require the optional offer source column', async () => {
+    const previous = process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD;
+    await seed([{
+      key: 'legacy', title: 'Oat Gel Cream', offers: [
+        { price: 19, availability: 'in_stock' },
+        { price: 17, availability: 'in_stock', market: 'SG' },
+      ],
+    }]);
+    await db.query('ALTER TABLE catalog_offers RENAME COLUMN source_system TO saved_source_system');
+    try {
+      process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD = 'off';
+      expect(Number((await feed())[0].price_amount)).toBe(19);
+      process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD = 'on';
+      let rows;
+      await getProductEntityIndexFeed({ market: 'SG', priced_only: true, limit: 10 }, {
+        query: async (sql, params) => {
+          rows = (await db.query(sql, params)).rows;
+          return { rows };
+        },
+      });
+      expect(Number(rows[0].price_amount)).toBe(17);
+    } finally {
+      if (previous === undefined) delete process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD;
+      else process.env.CANONICAL_SEED_PROJECTED_OFFER_CURRENCY_GUARD = previous;
+      await db.query('ALTER TABLE catalog_offers RENAME COLUMN saved_source_system TO source_system');
+    }
+  });
+
   test('the quote gate checks sku, encoded selectors and bare selectors before choosing a sibling', async () => {
     const queries = [
       'sku=555555', 'variant=666666&sku=555555', '%76ariant=555555', 'variant=666666&varian%74=555555',
@@ -557,6 +622,21 @@ suite('the served listing is the product\'s best offer across its listings', () 
     expect(info.products.map(row => row.content_key)).toEqual(['ck_5']);
     const scoped = await search(true, { offerScope: { markets: ['US'], currency: 'USD', buyerMarket: 'US' } });
     expect(scoped.map(row => row.product_key)).toEqual(['5']);
+  });
+
+  test('the fast text path preserves every EXP casing and still applies structured lot dates', async () => {
+    const markers = ['exp', 'exP', 'eXp', 'eXP', 'Exp', 'ExP', 'EXp', 'EXP'];
+    const rows = [
+      ...markers.map(label => ({ description: `保湿 ${label} 2000-01-01` })),
+      { title: '크림', expiry_date: '2000-01-01' },
+      { title: 'クリーム', expiration_date: '2099-01-01' },
+      { description: 'daily skincare' },
+    ];
+    await seed(rows.map((snapshot, i) => ({
+      key: String(i), contentKey: 'ck_' + i, title: 'Oat Gel Cream',
+      payload: { seed_data: { snapshot } }, offers: [{ price: 11 }],
+    })));
+    expect((await feed()).map(row => row.content_key).sort()).toEqual(['ck_10', 'ck_9']);
   });
 
   test('the feed cannot display an expired snapshot title or hide dated copy behind a plain description', async () => {

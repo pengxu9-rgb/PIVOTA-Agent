@@ -580,7 +580,10 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   const currencyBind = us ? `$${params.push(resolveServingCurrency('US'))}` : null;
   const usScope = us ? `
             AND upper(trim(o.market)) = $${bestOfferMarketParam}
-            AND upper(trim(o.currency)) = ${currencyBind}${seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind, readSeedOnce: true })}` : '';
+            AND upper(trim(o.currency)) = ${currencyBind}` : '';
+  const projectedScope = us
+    ? seedProjectedOfferCurrencyGuardSql('o', 'ranked.product_key', { onlyCurrency: currencyBind, readSeedOnce: true })
+    : '';
   let identityPaginationWhere = '';
   let paginationWhere = '';
   if (useSourceRefCursor) {
@@ -625,7 +628,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           cp.platform,
           cp.source_product_id,
           cp.title AS product_name,
-          cp.description AS product_description,
           cp.brand,
           cp.category,
           cp.product_type,
@@ -638,7 +640,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           cp.pivota_signature_minted_at,
           cp.pdp_lifecycle_stage,
           cp.updated_at,
-          cp.catalog_track,
           ${election.select}
           pgm.product_group_id AS internal_product_group_id,
           COALESCE(pgm.is_primary, false) AS is_primary
@@ -675,6 +676,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
               OFFSET 0
             ) p
           ) ELSE TRUE END
+        -- Keep the detached seller document out of the ranking sort. The
+        -- ranked rows below already contain every eligible group member.
+        OFFSET 0
       ),
       ranked AS (
         SELECT
@@ -730,8 +734,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.brand,
           ranked.image_url,
           ranked.canonical_url,
-          ranked.catalog_track,
-          ranked.product_description,
           listing_offer.quoted_variant_id,
           listing_offer.price_amount,
           listing_offer.price_currency,
@@ -742,27 +744,31 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         FROM ranked
         ${us && !explicitUnpriced ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
-            COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
-            o.currency AS price_currency,
-            o.availability AS availability,
+            o.price_amount, o.price_currency, o.availability,
             quote_sku.source_variant_id AS quoted_variant_id,
-            CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END AS market_rank,
-            ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier,
-            o.offer_id
-          FROM catalog_offers o
+            o.market_rank, o.availability_tier, o.offer_id
+          -- Sort the candidate offers before probing their SKU and seed.
+          -- Do not limit this list: a rejected offer must fall through to
+          -- the next candidate under exactly the same preference order.
+          FROM (
+            SELECT o.product_key, o.sku_key, o.offer_id, o.availability,
+                   o.currency AS price_currency,
+                   COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
+                   CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END AS market_rank,
+                   ${OFFER_AVAILABILITY_TIER_SQL} AS availability_tier${projectedScope ? ', o.source_system' : ''}
+            FROM catalog_offers o
+            WHERE o.product_key = ranked.product_key
+              AND o.suppressed_at IS NULL
+              AND COALESCE(o.merchant_effective_price, o.list_price) > 0
+              AND o.currency IS NOT NULL${usScope}
+              AND ${currentOfferSql('o.offer_payload')}
+              ${us && explicitUnpriced ? '' : `AND ranked.listing_current`}
+            ORDER BY market_rank, availability_tier, price_amount, o.offer_id
+            OFFSET 0
+          ) o
           LEFT JOIN catalog_skus quote_sku ON quote_sku.sku_key = o.sku_key
-          WHERE o.product_key = ranked.product_key
-            AND o.suppressed_at IS NULL
-            AND COALESCE(o.merchant_effective_price, o.list_price) > 0
-            AND o.currency IS NOT NULL${usScope}
-            AND ${currentOfferSql('o.offer_payload')}
-            ${us && explicitUnpriced ? '' : `AND ranked.listing_current`}
-            AND ${matchesProjectedSkuSql('ranked', 'quote_sku')}
-          ORDER BY
-            CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
-            ${OFFER_AVAILABILITY_TIER_SQL},
-            COALESCE(o.merchant_effective_price, o.list_price) ASC,
-            o.offer_id ASC
+          WHERE ${matchesProjectedSkuSql('ranked', 'quote_sku')}${projectedScope}
+          ORDER BY o.market_rank, o.availability_tier, o.price_amount, o.offer_id
           LIMIT 1
         ) listing_offer ON TRUE
         ${us && !explicitUnpriced
@@ -830,9 +836,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             WHERE s.product_key = best_offer.product_key AND s.suppressed_at IS NULL
           ) END AS native_variant_ids,
           best_offer.quoted_variant_id,
-          best_offer.catalog_track,
-          -- Copy carries seller-specific stock, delivery and lot deadlines.
-          best_offer.product_description,
           ranked.elected_canonical_sig_id,
           ranked.internal_product_group_id,
           ranked.member_count,
@@ -912,7 +915,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
               CASE WHEN is_primary = true THEN 0 ELSE 1 END,
               product_key ASC
           ) AS member_refs
-        FROM canonical_rows
+        FROM ranked
         WHERE (content_key IN (SELECT content_key FROM page_rows)) IS TRUE
         GROUP BY content_key
       ),
@@ -936,6 +939,11 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
       -- pagination. Use the exact seller's primary key in this snapshot.
       SELECT page_rows.*,
         regexp_replace(lower(coalesce(page_rows.destination_url, page_rows.canonical_url, '')), '^https?://(?:www\\.)?([^/]+).*$','\\1') AS domain,
+        -- Display the exact winning seller's copy and track. These fields
+        -- aren't needed to rank candidates and the full description has
+        -- already passed the upstream eligibility checks.
+        delivered.catalog_track,
+        delivered.description AS product_description,
         CASE WHEN page_rows.price_amount IS NULL THEN
           COALESCE(delivered.product_payload, '{}'::jsonb)
             - ARRAY['price','price_amount','price_currency','currency','offers']

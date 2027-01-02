@@ -24,9 +24,12 @@ function currentListingLotSql(payload) {
 function currentCatalogListingSql(alias, payload = alias + '.product_payload') {
   const feed = alias === 'ranked' || alias === 'cp';
   if (feed) {
-    // Keep a single copy for the substring, marker and date checks.
-    // The text can be assembled from several large seller snapshots.
-    return `((SELECT ${currentListingSql("''", 'body.listing_text')}
+    // The text guard requires "exp" under lower(... COLLATE "C"). If
+    // neither ASCII x is present, skip folding the whole seller copy.
+    // Structured lot dates still apply regardless of the text.
+    return `((SELECT CASE WHEN strpos(body.listing_text COLLATE "C", 'x') = 0
+                           AND strpos(body.listing_text COLLATE "C", 'X') = 0 THEN TRUE
+                      ELSE ${currentListingSql("''", 'body.listing_text')} END
         FROM (SELECT concat_ws(' ', ${alias === 'cp' ? 'cp.title, cp.description' : 'ranked.product_name, ranked.product_description'},
                     ${listingCopySql(payload)}) AS listing_text OFFSET 0) body)
       AND ${currentListingLotSql(payload)})`;
