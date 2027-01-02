@@ -486,6 +486,8 @@ const LIVE_READ_FLAGS = Object.freeze([
   // The get_offers live lane (src/services/liveLane/getOffersLiveLane.js): off | shadow | on, plus per-agent allowlist.
   { name: 'LIVE_LANE_SERVE' },
   { name: 'LIVE_LANE_SERVE_AGENT_IDS' },
+  // Opt-in automatic catalog seller discovery on get_offers (src/services/liveLane/catalogSellerDiscovery.js).
+  { name: 'GET_OFFERS_CATALOG_SELLER_AGENT_IDS' },
   // Its five-stage form (src/services/liveLane/getOffersLiveShadow.js): also visits stores through the relay. It does
   // nothing without LIVE_LANE_SERVE=shadow; refused by its own name as well.
   { name: 'LIVE_LANE_SHADOW_STAGES' },

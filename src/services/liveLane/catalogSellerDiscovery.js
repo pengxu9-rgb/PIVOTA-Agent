@@ -5,7 +5,8 @@
 const { buildAnchorQuery, servedAgentIdOf, stopDialOn } = require('./getOffersLiveLane');
 const { isSandbox } = require('../../config/platform');
 const { hasSensitiveCatalogText } = require('../catalogSearchQuery');
-const { productHandleFromUrl, numericVariantId } = require('../ucpLiveOfferRead');
+const { createHash } = require('node:crypto');
+const { productHandleFromUrl, numericVariantId, lookupIdsFor } = require('../ucpLiveOfferRead');
 const { buildOfferBinding, urlPinnedVariant } = require('../catalogOfferBinding');
 
 const SIGNATURE = /^sig_(?:[0-9a-f]{24}|[0-9a-f]{32})$/;
@@ -118,8 +119,13 @@ function evidence(previous, ...rows) {
       if (gtin && gtin !== id) return null;
       gtin = id;
     }
-    for (const raw of [row.sku_id, row.sku]) {
+    for (const [k, raw] of Object.entries(row)) {
       if (raw == null || raw === '') continue;
+      const nk = k.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (nk === 'skustate' || nk === 'skusha256' || nk === 'livelookupskusha256'
+          || nk === 'skupayload' || nk === 'skualiases' || nk === 'skucount') continue;
+      if (!(nk === 'sku' || nk === 'skuid' || nk === 'skucode' || nk === 'skunumber'
+          || nk.endsWith('sku') || nk.endsWith('skuid'))) continue;
       const id = Number.isSafeInteger(raw) ? String(raw) : text(raw);
       if (!id || (sku && sku !== id)) return null;
       sku = id;
@@ -131,6 +137,8 @@ function evidence(previous, ...rows) {
 function listingEvidence(product, option, variant, previous = {}) {
   const explicit = product.selected_variant_id;
   if (explicit != null && numericVariantId(explicit) !== variant) return null;
+  if (product.selectedVariantId != null && numericVariantId(product.selectedVariantId) !== variant) return null;
+  if (option.selectedVariantId != null && numericVariantId(option.selectedVariantId) !== variant) return null;
   // An unselected multi-option parent can carry a sibling's default identifiers.
   const scoped = explicit != null || product.variants.length === 1;
   return evidence(previous, option, option.variant_attributes, scoped && product);
@@ -266,11 +274,16 @@ function boundOffer(offer, candidate, offerIsVariant) {
       || offer.source?.type !== 'external_seed' || offer.source.variant_match !== 'exact'
       || !offerIsVariant(offer, id) || bare(spec.merchant_domain) !== candidate.host
       || bare(offer.merchant_id) !== candidate.host) return false;
-  if (!offerEvidence(offer, candidate)) return false;
-  // No new selector or checkout capability for an implicit single item.
-  if (candidate.sku && (offer.source.live_lookup_variant_id !== id || spec.cart_url
+  const evidence = offerEvidence(offer, candidate);
+  if (!evidence || lookupIdsFor(offer, 'US', 'USD')[0] !== id) return false;
+  // The same v2 contract applies to the bound seller, including after a
+  // merchant read. An implicit SKU never becomes a checkout selector.
+  const binding = offer.source.referral_lookup_v2;
+  if (candidate.sku && (binding?.variant_id !== id || spec.cart_url
       || spec.variant_id || offer.cart_prefilled || offer.requires_live_verification)) return false;
-  const ids = [spec.variant_id, offer.source.live_lookup_variant_id,
+  if (binding && evidence.sku
+      && binding.sku_sha256 !== createHash('sha256').update(evidence.sku).digest('hex')) return false;
+  const ids = [spec.variant_id, binding?.variant_id,
     offer.requires_live_verification?.lookup_variant_id].filter(v => v != null);
   if (!ids.length || ![...ids, offer.source.variant_id].every(v =>
     sameOption(v, id, candidate, spec.pdp_url))) return false;

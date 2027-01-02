@@ -203,7 +203,8 @@ function implicitPair(s) {
   }
   delete s.offer.execution_spec.cart_url;
   delete s.offer.execution_spec.variant_id;
-  s.offer.source.live_lookup_variant_id = other;
+  s.offer.source.referral_lookup_v2 = { variant_id: other, sku_state: 'sha256',
+    sku_sha256: require('node:crypto').createHash('sha256').update('EX-401').digest('hex') };
   // Model the pending read-only referral reader. The existing reader must
   // return skipped until the resolver and the reader are both available.
   s.readOffersLive = async offers => ({ offers: offers.map(o => {
@@ -224,6 +225,7 @@ test('implicit single items use matching independent SKUs only for a verified re
   assert(!answer.best_offer.value.execution_spec.variant_id);
   assert(!JSON.stringify(answer).includes('EX-401'));
   assert(!JSON.stringify(answer).includes('live_lookup_variant_id'));
+  assert(!JSON.stringify(answer).includes('referral_lookup_v2'));
 });
 
 test('implicit comparisons reject conflicting identifiers, choices, labels and checkout authority', async () => {
@@ -238,7 +240,11 @@ test('implicit comparisons reject conflicting identifiers, choices, labels and c
     s => { s.alt.variants.push({ variant_id: '44557788', title: '10 mL' }); },
     s => { s.alt.title += ' + gift'; },
     s => { s.alt.title = 'Serum 40 ml'; },
-    s => { delete s.offer.source.live_lookup_variant_id; },
+    s => { delete s.offer.source.referral_lookup_v2; },
+    s => { s.offer.source.referral_lookup_v2.variant_id = v; },
+    s => { s.offer.source.referral_lookup_v2.sku_sha256 = '0'.repeat(64); },
+    s => { s.offer.source.referral_lookup_v2 = { variant_id: other, sku_state: 'absent' }; },
+    s => { s.offer.source.live_lookup_variant_id = other; delete s.offer.source.referral_lookup_v2; },
     s => { s.offer.source.live_lookup_variant_id = v; },
     s => { s.offer.execution_spec.cart_url = 'https://' + host + '/cart/' + other + ':1?country=US'; },
   ]) {
@@ -487,4 +493,19 @@ test('explicit selections and option labels cannot contradict a 40ml title at an
     s.liveProduct = { options: range, selected_options: [{ name: 'Size', label: '40mL', value: '40 ml' }] };
   });
   assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
+});
+
+test('implicit seller verification uses the v2 merchant SKU and withholds raw evidence', async () => {
+  for (const sku of ['EX-401', 'EX-402', undefined]) {
+    const { run, state } = setup(s => {
+      implicitPair(s);
+      delete s.readOffersLive;
+      s.liveTitle = 'Default Title';
+      s.liveVariant = { sku };
+    });
+    const result = await run(implicitRequest);
+    assert.equal(state.lookups, 1);
+    assert.equal(result.best_offer?.value?.merchant_id === host, sku === 'EX-401');
+    assert.doesNotMatch(JSON.stringify(result), /EX-40[12]|referral_lookup_v2|sku_sha256|sku_state/);
+  }
 });
