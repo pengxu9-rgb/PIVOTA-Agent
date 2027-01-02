@@ -89,14 +89,14 @@ suite('primary seed offer scope with real PostgreSQL and no rescue lanes', () =>
         const params=[];
         const predicate=buildSeedSearchOfferScope({brand:{brand_key,brand:names[0]}},params);
         params.push({brand:name});
-        const rows=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb AS seed_data, 20::numeric AS price_amount) seed WHERE TRUE ${predicate}`,params);
+        const rows=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb AS seed_data, 20::numeric AS price_amount, NULL::text AS title) seed WHERE TRUE ${predicate}`,params);
         expect({brand_key,name,count:rows.rows.length}).toEqual({brand_key,name,count:1});
       }
     }
     const params=[];
     const predicate=buildSeedSearchOfferScope({brand:{brand_key:'mac_cosmetics',brand:'MAC'}},params);
     params.push({brand:'Stila',title:'MAC Cosmetics Lipstick',description:'Pair with MAC Cosmetics'});
-    const wrong=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb AS seed_data, 20::numeric AS price_amount) seed WHERE TRUE ${predicate}`,params);
+    const wrong=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb AS seed_data, 20::numeric AS price_amount, NULL::text AS title) seed WHERE TRUE ${predicate}`,params);
     expect(wrong.rows).toEqual([]);
   });
 
@@ -161,7 +161,7 @@ suite('primary seed offer scope with real PostgreSQL and no rescue lanes', () =>
     // An accelerator hit alone must not qualify the wrong identity.
     params[1]=[require('crypto').createHash('md5').update('stila').digest('hex')];
     params.push({brand:'Stila'});
-    const collision=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb seed_data,20::numeric price_amount) p WHERE TRUE ${predicate}`,params);
+    const collision=await db.query(`SELECT 1 FROM (SELECT $${params.length}::jsonb seed_data,20::numeric price_amount, NULL::text AS title) p WHERE TRUE ${predicate}`,params);
     expect(collision.rows).toEqual([]);
   });
 

@@ -266,8 +266,8 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
       await db.query(`INSERT INTO external_product_seeds(external_product_id, attached_product_key, market, status, price_currency, seed_data)
         SELECT product_key, product_key, 'US', 'active', 'USD', '{"snapshot": {"price_currency": "USD"}}' FROM catalog_products WHERE product_key LIKE 'm\\_%'`);
       await db.query("UPDATE catalog_offers SET source_system = 'external_product_seeds_mirror_v1' WHERE offer_id LIKE 'm\\_%'");
-      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system)
-        SELECT o.offer_id || '~' || n, o.sku_key, 20 + n, 'USD', 'in_stock', o.source_system FROM catalog_offers o, generate_series(1, 5) n WHERE o.offer_id LIKE 'm\\_%'`);
+      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system, market)
+        SELECT o.offer_id || '~' || n, o.sku_key, 20 + n, 'USD', 'in_stock', o.source_system, o.market FROM catalog_offers o, generate_series(1, 5) n WHERE o.offer_id LIKE 'm\\_%'`);
       await db.query('ANALYZE');
       await boot('on', extra);
       await search(EXTRA[0]);
@@ -305,7 +305,7 @@ suite('closest name: a brand search with extra words, on real PostgreSQL', () =>
       const shown = ['s_both', 's_column_only', 's_lower', 's_page_only', 's_two'];
       expect((await statementKeys()).filter((id) => id.startsWith('s_')).sort()).toEqual(shown);
       // The offer shown obeys the same rule: a dearer one of our own is taken over a cheaper one whose listing says EUR.
-      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system) VALUES ('s_own', 's_other', 90, 'USD', 'in_stock', 'store')`);
+      await db.query(`INSERT INTO catalog_offers(offer_id, sku_key, merchant_effective_price, currency, availability, source_system, market) VALUES ('s_own', 's_other', 90, 'USD', 'in_stock', 'store', 'US')`);
       const rows = (await db.query(statement().sql, statement().params)).rows.filter((row) => row.product_key === 's_other');
       expect(rows.map((row) => row.offer_id)).toEqual(['s_own']);
     } finally {

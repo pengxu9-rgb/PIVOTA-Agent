@@ -1,4 +1,6 @@
 'use strict';
+const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
+const { currentListingLotSql, listingCopySql } = require('./catalogListingScopeSql');
 const { buildBrandIdentityPredicate } = require('./canonicalSearchQualitySql');
 
 const fields = ["seed_data->>'brand_name'", "seed_data#>>'{snapshot,brand_name}'", "seed_data#>>'{snapshot,brand}'",
@@ -99,19 +101,27 @@ function seedCurrencySql(alias) {
             END)`;
 }
 
-function seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency = null } = {}) {
+function seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency = null, readSeedOnce = false } = {}) {
   const systems = SEED_PROJECTED_OFFER_SOURCE_SYSTEMS.map((value) => `'${value}'`).join(', ');
   // ONE index probe per offer (PR controller, spccy6-1019: two correlated EXISTS cost +30-35% on scoped
   // queries). bool_and over the active attached seeds is NULL when there are none -- IS TRUE fails that
   // orphan closed -- and false as soon as one seed states another currency or none.
   // `onlyCurrency` (SQL): the site already requires `upper(trim(offer.currency)) = onlyCurrency`. Comparing with that says
   // the same and no longer names the offer, so Postgres asks once per product instead of once per offer.
+  // In a catalogue scan, a missing snapshot currency can otherwise cause
+  // multiple reads of a wide seed document for the type checks. Keep
+  // attachment and status filtering inside the keyed lookup.
+  const activeSeeds = `FROM external_product_seeds eps_own
+            WHERE eps_own.attached_product_key = ${productKeyExpr}
+              AND lower(trim(coalesce(eps_own.status, ''))) = 'active'`;
+  const rows = readSeedOnce
+    ? `FROM (SELECT eps_own.price_currency, eps_own.seed_data #> '{}' AS seed_data
+             ${activeSeeds} OFFSET 0) eps_own`
+    : activeSeeds;
   return `(coalesce(${offerAlias}.source_system, '') NOT IN (${systems})
           OR (
             SELECT bool_and(${seedCurrencySql('eps_own')} IS NOT DISTINCT FROM ${onlyCurrency || `upper(trim(coalesce(${offerAlias}.currency, '')))`})
-            FROM external_product_seeds eps_own
-            WHERE eps_own.attached_product_key = ${productKeyExpr}
-              AND lower(trim(coalesce(eps_own.status, ''))) = 'active'
+            ${rows}
           ) IS TRUE)`;
 }
 
@@ -127,9 +137,9 @@ function isSeedProjectedOfferCurrencyGuardEnabled(env = process.env) {
 // The guard as a WHERE conjunct for a site: `${prefix}AND (...)`, or '' with the kill switch off.
 // `prefix` is what precedes the AND (a newline and the site's indent), so a site interpolates it at
 // the END of its previous line and "off" adds not even a blank line.
-function seedProjectedOfferCurrencyGuardSql(offerAlias, productKeyExpr, { prefix = '\n        ', env = process.env, onlyCurrency = null } = {}) {
+function seedProjectedOfferCurrencyGuardSql(offerAlias, productKeyExpr, { prefix = '\n        ', env = process.env, onlyCurrency = null, readSeedOnce = false } = {}) {
   if (!isSeedProjectedOfferCurrencyGuardEnabled(env)) return '';
-  return `${prefix}AND ${seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency })}`;
+  return `${prefix}AND ${seedProjectedOfferInSeedCurrencySql(offerAlias, productKeyExpr, { onlyCurrency, readSeedOnce })}`;
 }
 
 // A catalog product may be recommended to a buyer priced in `currencyParam` (a bound placeholder)
@@ -179,12 +189,18 @@ function catalogProductPricedOnlyInCurrencySql(cpAlias, currencyParam, { allowOt
 
 // Use the same native-currency budget ranges as canonical SQL and the final
 // price gate. Values are bound, and malformed price text cannot abort recall.
-function buildSeedSearchOfferScope({ currency = null, priceRanges = null, brand = null, inStockOnly = false } = {}, params) {
+function buildSeedSearchOfferScope({ buyerMarket = null, currency = null, priceRanges = null, brand = null, inStockOnly = false } = {}, params) {
   const bind = value => { params.push(value); return `$${params.length}`; };
   const nativeCurrency = seedNativeCurrencySql();
   const rawPrice = "coalesce(nullif(trim(price_amount::text), ''), nullif(trim(seed_data->>'price_amount'), ''), nullif(trim(seed_data#>>'{snapshot,price_amount}'), ''), '')";
   const nativePrice = `(CASE WHEN ${rawPrice} ~ '^[ ]*[0-9]+([.][0-9]+)?[ ]*$' THEN (${rawPrice})::numeric END)`;
-  const clauses = [`${nativePrice} > 0`];
+  const clauses = [
+    `${nativePrice} > 0`,
+    currentOfferSql('seed_data'),
+    currentListingLotSql('seed_data'),
+    currentListingSql('title', listingCopySql('seed_data')),
+  ];
+  if (buyerMarket === 'US') clauses.push("upper(trim(market)) = 'US'");
   if (inStockOnly) {
     const availability = "coalesce(nullif(trim(availability), ''), nullif(trim(seed_data->>'availability'), ''), nullif(trim(seed_data#>>'{snapshot,availability}'), ''), '')";
     clauses.push(`regexp_replace(lower(${availability}), '[^a-z0-9]', '', 'g') IN ('instock', 'available', 'true')`);

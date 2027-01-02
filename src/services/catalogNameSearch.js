@@ -33,6 +33,8 @@ const { scrubQuery, hasProductWords, hasSensitiveCatalogText, localCatalogQuery,
 const { IDENTITY_ACCENTED, IDENTITY_FOLDED, identitySql } = require('./canonicalSearchQualitySql');
 const { activeCatalogProductSourceWhere, externalSeedUnavailableWhere } = require('./activeCatalogSourceSql');
 const { OFFER_AVAILABILITY_TIER_SQL, isUnavailableAvailabilityText } = require('./offerAvailabilitySql');
+const { currentCatalogListingSql, currentListingLotSql, listingCopySql, matchesListingSkuSql } = require('./catalogListingScopeSql');
+const { currentOfferSql, currentListingSql } = require('./catalogExpirySql');
 const { seedCurrencySql, seedProjectedOfferCurrencyGuardSql } = require('./seedSearchOfferScope');
 const { resolveServingCurrency } = require('./buyerMarket');
 const { observeNameReads } = require('./nameSearchReadProof');
@@ -898,10 +900,13 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
 
   const offerFilters = [
     'o.suppressed_at IS NULL',
+    currentOfferSql('o.offer_payload'),
     'o.suppression_reason IS NULL',
     'COALESCE(o.merchant_effective_price, o.list_price) > 0',
     `upper(trim(coalesce(o.currency, ''))) = ${currencyBind}`,
-    `(nullif(upper(trim(coalesce(o.market, ''))), '') IS NULL OR upper(trim(o.market)) = ANY(${marketsBind}::text[]))`,
+    markets.length === 1 && markets[0] === 'US'
+      ? `upper(trim(o.market)) = ANY(${marketsBind}::text[])`
+      : `(nullif(upper(trim(coalesce(o.market, ''))), '') IS NULL OR upper(trim(o.market)) = ANY(${marketsBind}::text[]))`,
   ];
   if (priceMin != null) offerFilters.push(`COALESCE(o.merchant_effective_price, o.list_price) >= ${bind(priceMin)}`);
   if (priceMax != null) offerFilters.push(`COALESCE(o.merchant_effective_price, o.list_price) <= ${bind(priceMax)}`);
@@ -975,6 +980,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       p.canonical_url,
       p.pivota_canonical_url,
       p.pivota_signature_id,
+      p.content_key,
       p.image_url,
       p.catalog_track,
       p.source_system,
@@ -1009,7 +1015,8 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
       LEFT JOIN catalog_skus s
         ON s.sku_key = o.sku_key
       WHERE o.product_key = p.product_key
-        AND (s.sku_key IS NULL OR (s.suppressed_at IS NULL AND s.suppression_reason IS NULL))
+        AND ${matchesListingSkuSql('p', 's')}
+        AND s.suppression_reason IS NULL
         AND (p.platform IS DISTINCT FROM 'shopify' OR (
           p.sync_status = 'live' AND o.merchant_id = p.merchant_id
           AND s.sku_key IS NOT NULL AND s.product_key = p.product_key
@@ -1030,6 +1037,7 @@ function buildCatalogProductsQuery(parsed, { markets, currency, merchantId, pric
     WHERE ${where}
       ${measureSql}
       AND p.suppressed_at IS NULL
+      AND ${currentCatalogListingSql('p')}
       AND p.suppression_reason IS NULL
       ${vectorOnly ? '' : languageSql}
       AND coalesce(p.sync_status, 'live') = 'live'
@@ -1146,6 +1154,9 @@ function buildExternalSeedsQuery(parsed, { markets, currency, priceMin, priceMax
       OFFSET 0
     ) eps
     WHERE ${seedCurrencySql('eps')} = ${currencyBind}
+      AND ${currentOfferSql('eps.seed_data')}
+      AND ${currentListingLotSql('eps.seed_data')}
+      AND ${currentListingSql('eps.title', listingCopySql('eps.seed_data'))}
       AND ${extraClauses.join('\n      AND ')}
       AND coalesce(lower(eps.seed_data#>>'{suppression_flags,exclude_from_recall}'), 'false') <> 'true'
       AND coalesce(lower(eps.seed_data#>>'{derived,recall,suppression_flags,exclude_from_recall}'), 'false') <> 'true'
@@ -1191,7 +1202,7 @@ function canonicalCardVariantToken(raw, restateIds = []) {
   return tok;
 }
 
-function parseUrlVariantSelector(rawUrl, restateIds = []) {
+function parseUrlVariantSelector(rawUrl, restateIds = [], boundVariant = null) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return { variantId: null, conflict: false };
   const text = rawUrl.trim();
   if (/[\u0000-\u001f\u007f]/.test(text)) return { variantId: null, conflict: true };
@@ -1201,14 +1212,19 @@ function parseUrlVariantSelector(rawUrl, restateIds = []) {
   } catch {
     return { variantId: null, conflict: false };
   }
-  for (const [k] of u.searchParams.entries()) {
-    if (k.trim().toLowerCase() === 'selling_plan') return { variantId: null, conflict: true };
-  }
   const tokens = [];
   let sawParam = false;
   for (const [k, v] of u.searchParams.entries()) {
     const param = k.trim().toLowerCase();
-    if (param !== 'variant' && param !== 'sku') continue;
+    // Match the scoped SQL. Option values require an independent mapping.
+    if (/^(?:selling_?plan(?:_?id)?|option_?values(?:\[\])?|(?:product|selected)_?(?:variant|sku)(?:_?id)?)$/.test(param)) {
+      return { variantId: null, conflict: true };
+    }
+    // The catalog SKU must independently corroborate id aliases. Never use
+    // one to promote the product-level price of an unlinked seed.
+    if (/^(?:variant|sku)_?id$/.test(param)) {
+      if (!boundVariant || v !== boundVariant) return { variantId: null, conflict: true };
+    } else if (param !== 'variant' && param !== 'sku') continue;
     sawParam = true;
     const tok = canonicalCardVariantToken(v, restateIds);
     if (!tok) return { variantId: null, conflict: true };
@@ -1495,7 +1511,7 @@ function selectedOptionEvidence(row, parsed, normTitle) {
     v.onlineStoreUrl, v.online_store_url, v.checkout_url,
   ]);
   if (hasConflictingStorefrontUrls(urls) || urls.some(url => {
-    const pin = parseUrlVariantSelector(url, restate);
+    const pin = parseUrlVariantSelector(url, restate, row.sku_key ? id : null);
     return pin.conflict || (pin.variantId && pin.variantId !== id);
   })) return {};
   const product = { title: parsed.headPhrase };
@@ -1513,6 +1529,7 @@ function selectedOptionEvidence(row, parsed, normTitle) {
 
 function resolveVariantScopedPricing({
   urls = [],
+  boundVariant = null,
   explicitPins = [],
   variants = [],
   secondaryVariants = null,
@@ -1530,6 +1547,7 @@ function resolveVariantScopedPricing({
   if (Array.isArray(secondaryVariants) && secondaryVariants.length > 0 && Array.isArray(variants) && variants.length > 0) {
     const primaryRes = resolveVariantScopedPricing({
       urls,
+      boundVariant,
       explicitPins,
       variants,
       secondaryVariants: null,
@@ -1545,6 +1563,7 @@ function resolveVariantScopedPricing({
     });
     const secondaryRes = resolveVariantScopedPricing({
       urls,
+      boundVariant,
       explicitPins,
       variants: secondaryVariants,
       secondaryVariants: null,
@@ -1576,7 +1595,7 @@ function resolveVariantScopedPricing({
 
   const pins = new Set();
   for (const u of urls) {
-    const parsed = parseUrlVariantSelector(u, restateIds);
+    const parsed = parseUrlVariantSelector(u, restateIds, boundVariant);
     if (parsed.conflict) return { conflict: true };
     if (parsed.variantId) pins.add(parsed.variantId);
   }
@@ -1811,10 +1830,13 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
         : null);
   const hasPayloadVariants = Array.isArray(payload.variants) && payload.variants.length > 0;
   const hasPayloadSeedVariants = Array.isArray(payloadSeed.variants) && payloadSeed.variants.length > 0;
-  const selection = catalogListingVariant(row, payload, payloadSeed, parseUrlVariantSelector, restateIds);
+  const boundVariant = row.sku_key ? rawSkuVariant : null;
+  const selection = catalogListingVariant(row, payload, payloadSeed,
+    (url, ids) => parseUrlVariantSelector(url, ids, boundVariant), restateIds);
   const anyPinnedUrlVariant = selection.variantId;
   const urlPinCheck = resolveVariantScopedPricing({
     urls: selection.urls,
+    boundVariant,
     requireOptionFacts: Boolean(anyPinnedUrlVariant && !rawSkuVariant),
     explicitPins: [],
     variants: hasPayloadVariants
@@ -1841,10 +1863,41 @@ function normalizeCandidateRow(row, sourceTable, { trackPriceReadAt = false, now
   const effectiveSourceVariantId = skuConflictsWithPinnedUrl
     ? null
     : (rawSkuVariant || anyPinnedUrlVariant || null);
+  // Size/pack qualifier guard: prevent family-grain content_key collapse from merging distinct sizes
+  // (e.g. TIRTIR 100 mL vs 15 mL) or refills/multi-packs when rows lack explicit variant IDs.
+  const titleStr = String(row.title || '').toLowerCase();
+  const sizeMatches = [...titleStr.matchAll(/\b(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|ml|l|kg|g|oz)\b/gi)]
+    .map((m) => `${Number(m[1])}${m[2].toLowerCase().replace(/[^a-z]/g, '')}`);
+  const packTokens = [];
+  if (/\brefills?\b/i.test(titleStr)) packTokens.push('refill');
+  const packM = /\b(?:(\d+)\s*[- ]?pack|pack\s+of\s+(\d+)|(\d+)\s*\+\s*(\d+))\b/i.exec(titleStr);
+  if (packM) packTokens.push(`pack:${packM[1] || packM[2] || `${packM[3]}+${packM[4]}`}`);
+  else if (/\bduo\b/i.test(titleStr)) packTokens.push('pack:2');
+  else if (/\btrio\b/i.test(titleStr)) packTokens.push('pack:3');
+  const shade = /\b(?:(\d+)\s*[- ]?shades?|shade\s*#?\s*(\d+[a-z]?))\b/i.exec(titleStr);
+  if (shade) packTokens.push(shade[1] ? `shades:${shade[1]}` : `shade:${shade[2]}`);
+  const familyQualifier = [...new Set([...sizeMatches, ...packTokens])].sort().join('|');
+  const payloadVariantIds = [
+    ...(hasPayloadVariants ? payload.variants : []),
+    ...(hasPayloadSeedVariants ? payloadSeed.variants : []),
+  ]
+    .map((v) => String((v && (v.variant_id || v.id || v.sku_id)) || '').trim())
+    .filter(Boolean);
+  const variantScopeKey = effectiveSourceVariantId
+    ? `v:${effectiveSourceVariantId}`
+    : payloadVariantIds.length > 0
+      ? `vs:${[...new Set(payloadVariantIds)].sort().join(',')}`
+      : familyQualifier;
   const normalized = {
     source_table: 'catalog_products',
     product_id: row.product_key || row.source_product_id || null,
     product_key: row.product_key || null,
+    // Internal only. Do not change the public product ID or mix seller fields.
+    resolvedFamily: !effectiveSourceVariantId && !hasPayloadVariants && !hasPayloadSeedVariants
+      && !skuConflictsWithPinnedUrl && row.content_key
+      ? (familyQualifier ? `${row.content_key}::${familyQualifier}` : row.content_key)
+      : null,
+    ...(variantScopeKey ? { resolvedVariantScope: variantScopeKey } : {}),
     source_product_id: row.source_product_id || null,
     ...(effectiveSourceVariantId ? { source_variant_id: effectiveSourceVariantId } : {}),
     merchant_id: row.merchant_id || null,
@@ -2321,7 +2374,9 @@ async function searchCatalogByName(input = {}, deps = {}) {
   }
 
   const baseServed = servedMarkets(env);
-  const markets = baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
+  // SGD inventory may live in the US partition. US buyers require both US and USD.
+  const markets = resolvedMarket === 'US' ? ['US']
+    : baseServed.includes(resolvedMarket) ? baseServed : [...baseServed, resolvedMarket];
   // Stored bounds must not prevent a live answer from bringing an offer
   // into range. Market, currency, identity and candidate limits still apply.
   const priceMin = finiteNonNegative(input.price_min ?? input.priceMin);
@@ -2657,18 +2712,26 @@ async function searchCatalogByName(input = {}, deps = {}) {
     return String(a.row.product_id || a.row.title || '').localeCompare(String(b.row.product_id || b.row.title || ''));
   });
 
-  // Same-page deduplication ("the same page only once").
+  // Same-page deduplication ("the same page only once"), preserving distinct
+  // pinned variants or differing multi-variant option scopes on the same page
+  // (e.g. a 1-shade listing vs a 10-shade listing on the same storefront URL).
   const seenKeys = new Set();
   const seenPages = new Set();
+  const seenFamilies = new Set();
   const uniqueEntries = [];
   let dedupedCount = 0;
   for (const entry of survivingEntries) {
     const idKey = entry.row.product_key || entry.row.source_product_id || null;
-    const pageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
-    if ((idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
+    const rawPageKey = pageKeyOf(entry.row.product_url) || pageKeyOf(entry.row.canonical_url);
+    const pageKey = rawPageKey && entry.row.resolvedVariantScope
+      ? `${rawPageKey}#${entry.row.resolvedVariantScope}`
+      : rawPageKey;
+    const family = entry.row.resolvedFamily;
+    if ((family && seenFamilies.has(family)) || (idKey && seenKeys.has(idKey)) || (pageKey && seenPages.has(pageKey))) {
       dedupedCount += 1;
       continue;
     }
+    if (family) seenFamilies.add(family);
     if (idKey) seenKeys.add(idKey);
     if (pageKey) seenPages.add(pageKey);
     uniqueEntries.push(entry);

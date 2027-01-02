@@ -97,7 +97,7 @@ test('ProductEntity index feed pages approved canonical sig mappings only', asyn
   );
 
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].params, ['US', 3]);
+  assert.deepEqual(calls[0].params, ['US', 'USD', 3]);
   assert.equal(result.status, 'success');
   assert.equal(result.products.length, 2);
   assert.equal(result.products[0].product_entity_id, 'sig_alpha');
@@ -158,6 +158,57 @@ test('ProductEntity index feed cursor advances with source listing ref', async (
     },
   );
   assert.deepEqual(keysetParams, [
-    ['US', 'catalog_content_key:ck_alpha', 2],
+    ['US', 'USD', 'catalog_content_key:ck_alpha', 2],
   ]);
+});
+
+test('US informational rows cannot recover rejected prices or stock from seed data', async () => {
+  for (const seed_data of [
+    { snapshot: { price_amount: 27, price_currency: 'SGD', availability: 'in_stock' } },
+    { snapshot: { price_amount: 9, price_currency: 'USD', availability: 'in_stock' } },
+    { variants: [{ id: '1234567', title: 'Single', currency: 'USD', price: 9, in_stock: true }] },
+    { availability: 'in_stock', snapshot: { variants: [{ price: 9, currency: 'USD' }] } },
+  ]) {
+    const row = {
+      product_entity_id: 'sig_abc', external_product_id: 'ext_abc', source_product_id: 'ext_abc',
+      product_name: 'Cleanser', merchant_id: 'seller', source: 'canonical_catalog',
+      price_amount: null, price_currency: null, availability: null, seed_data,
+    };
+    const read = async () => (await getProductEntityIndexFeed({ market: 'US', priced_only: false },
+      { query: async () => ({ rows: [row] }) })).products[0];
+    const item = await read();
+    assert.equal(item.product_entity_id, 'sig_abc');
+    for (const key of ['price_amount', 'price_currency', 'price', 'currency', 'availability']) {
+      assert.equal(item[key], null, key);
+    }
+    Object.assign(row, { price_amount: 11, price_currency: 'USD' });
+    const priced = await read();
+    assert.equal(priced.price, 11);
+    assert.equal(priced.currency, 'USD');
+    assert.equal(priced.availability, null);
+  }
+});
+
+test('catalog-wide work stays outside per-card loops in priced and informational feeds', async () => {
+  for (const input of [{}, { priced_only: false }, { market: 'SG' }]) {
+    let sql;
+    await getProductEntityIndexFeed(input, {
+      query: async (text) => { sql = text; return { rows: [] }; },
+    });
+    assert.match(sql, /COUNT\(\*\) OVER \(PARTITION BY cr\.content_key\)::int AS member_count/);
+    assert.match(sql, /MAX\(updated_at\) OVER \(PARTITION BY cr\.content_key\) AS sort_updated_at/);
+    assert.match(sql, /WHERE \(content_key IN \(SELECT content_key FROM page_rows\)\) IS TRUE/);
+    assert.ok(sql.indexOf('jsonb_agg(') > sql.indexOf('page_rows AS MATERIALIZED'));
+    assert.match(sql, /offer_stats AS MATERIALIZED/);
+    assert.match(sql, /\bstats AS MATERIALIZED/);
+    assert.match(sql, /best_listing AS MATERIALIZED/);
+    assert.match(sql, /page_rows AS MATERIALIZED/);
+    assert.equal(sql.match(/FROM regexp_matches\(/g)?.length, 1);
+    assert.match(sql, /cp\.sync_status = 'live' OR cp\.sync_status IS NULL/);
+    assert.equal(sql.match(/cp\.product_payload #> '\{\}' AS doc OFFSET 0/g)?.length, 1);
+    assert.equal(sql.match(/AS listing_pin\b/g)?.length, 1);
+    assert.match(sql, /ranked\.listing_current/);
+    assert.match(sql, /ranked\.listing_pin IS NULL/);
+    assert.doesNotMatch(sql, /ranked\.product_payload/);
+  }
 });

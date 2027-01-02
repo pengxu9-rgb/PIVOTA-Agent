@@ -39,6 +39,7 @@ suite('name-evidence admission with real PostgreSQL', () => {
       for (const ref of sql.matchAll(new RegExp(`\\b${alias}\\.(\\w+)`, 'g'))) tables[table].add(ref[1]);
     }
     tables.index_pipeline_state.add('serving_eligible');
+    tables.catalog_offers.add('product_key');
     for (const [table, cols] of Object.entries(tables)) {
       const definitions = [...cols].map((col) => {
         const type = /^(serving_eligible|index_eligible)$/.test(col) ? 'boolean'
@@ -119,7 +120,7 @@ suite('name-evidence admission with real PostgreSQL', () => {
         `https://cdn.example/${id}.jpg`, payload]);
       await db.query('INSERT INTO index_pipeline_state(content_key,serving_eligible) VALUES ($1,true)', [id]);
       await db.query('INSERT INTO catalog_skus(sku_key,product_key,source_variant_id) VALUES ($1,$1,$2)', [id, `variant_${id}`]);
-      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability) VALUES ($1,$1,20,'USD','in_stock')", [id]);
+      await db.query("INSERT INTO catalog_offers(offer_id,sku_key,merchant_effective_price,currency,availability,market) VALUES ($1,$1,20,'USD','in_stock','US')", [id]);
     }
   });
   afterAll(async () => { if (db) { await db.query(`DROP SCHEMA ${schema} CASCADE`); await db.end(); } });

@@ -24607,7 +24607,7 @@ async function searchBeautyExternalSeedProductsMainline({
   // above: letting it pick the offers is how a US request could still be answered in SGD (Peng
   // 2026-09-26).
   const servedOfferCurrency = servingCurrency;
-  const primaryOfferScope = { currency: servedOfferCurrency, priceRanges: resolveBudgetConstraintsForRecall(budgetConstraint) };
+  const primaryOfferScope = { buyerMarket: recordedMarket, currency: servedOfferCurrency, priceRanges: resolveBudgetConstraintsForRecall(budgetConstraint) };
   const canonicalRowsArgs = {
     query: canonicalQueryText,
     categoryPathPrefix: canonicalCategoryPathPrefix,
