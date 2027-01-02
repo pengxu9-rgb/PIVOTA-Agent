@@ -175,6 +175,33 @@ suite('representative offer availability on real PostgreSQL', () => {
     }
   });
 
+  test('informational pages redact expired quotes without changing the selected seller copy', async () => {
+    await setOffers([{ id: 'copy', price: 20, availability: 'in_stock' }]);
+    try {
+      await db.query(`UPDATE catalog_products SET product_payload =
+          '{"title":"Seller body","price":12,"price_amount":12,"currency":"USD","price_currency":"USD","offers":[{"price":12}]}'`);
+      await db.query(`UPDATE catalog_offers SET offer_payload = '{"expires_at":"2001-01-01"}'`);
+      for (const [copy, count] of [
+        ['Experience, exposure and expertise. 2001-01-01', 1],
+        ['Experience, <b>EXP</b> 2001/1/1', 0],
+        ['Expert. Expiry Date: 2001-01-01', 0],
+      ]) {
+        await db.query('UPDATE catalog_products SET description = $1', [copy]);
+        const result = await getProductEntityIndexFeed({ market: 'US', priced_only: false }, {
+          query: async (sql, args) => {
+            const page = await db.query(sql, args);
+            if (count) expect(page.rows[0].seed_data).toEqual({ title: 'Seller body' });
+            return page;
+          },
+        });
+        expect(result.products).toHaveLength(count);
+        if (count) expect(result.products[0].price_amount).toBeNull();
+      }
+    } finally {
+      await db.query("UPDATE catalog_products SET description = NULL, product_payload = '{}'::jsonb");
+    }
+  });
+
   test('explicit expiry labels include every lot, but unrelated dates do not expire the listing', async () => {
     await setOffers([{ id: 'lot', price: 10, availability: 'in_stock' }]);
     try {

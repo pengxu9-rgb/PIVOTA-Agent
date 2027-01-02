@@ -198,6 +198,8 @@ test('catalog-wide work stays outside per-card loops in priced and informational
     assert.match(sql, /offer_stats AS MATERIALIZED/);
     assert.match(sql, /\bstats AS MATERIALIZED/);
     assert.match(sql, /best_listing AS MATERIALIZED/);
+    assert.match(sql, /page_rows AS MATERIALIZED/);
+    assert.equal(sql.match(/FROM regexp_matches\(/g)?.length, 1);
     assert.match(sql, /cp\.sync_status = 'live' OR cp\.sync_status IS NULL/);
     assert.equal(sql.match(/ranked\.product_payload #>/g)?.length, 1);
   }

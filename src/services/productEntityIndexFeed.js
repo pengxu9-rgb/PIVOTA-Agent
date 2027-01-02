@@ -766,7 +766,6 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ranked.canonical_url,
           ranked.native_variant_ids,
           ranked.catalog_track,
-          ranked.product_payload,
           ranked.product_description,
           listing_offer.quoted_variant_id,
           listing_offer.price_amount,
@@ -797,7 +796,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
             AND o.currency IS NOT NULL${usScope}
             AND ${currentOfferSql('o.offer_payload')}
-            AND ${currentCatalogListingSql('ranked', 'listing_copy.doc')}
+            ${us && explicitUnpriced ? '' : `AND ${currentCatalogListingSql('ranked', 'listing_copy.doc')}`}
             AND ${matchesListingSkuSql('ranked', 'quote_sku', 'listing_copy.doc')}
           ORDER BY
             CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
@@ -809,6 +808,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         ${us && !explicitUnpriced
           ? ''
           : us && explicitUnpriced
+            // This check also applies to a LEFT JOIN with no quote, so
+            // run it here once instead of repeating it per candidate.
             ? `WHERE ${currentCatalogListingSql('ranked', 'listing_copy.doc')}
               AND NOT EXISTS (
                 SELECT 1 FROM catalog_offers lot_o
@@ -851,10 +852,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           best_offer.availability AS availability,
           COALESCE(nullif(trim(best_offer.brand), ''), ranked.brand, '') AS brand,
           COALESCE(ranked.category, ranked.product_type, '') AS category,
-          CASE
-            WHEN best_offer.price_amount IS NULL THEN COALESCE(best_offer.product_payload, '{}'::jsonb) - 'price' - 'price_amount' - 'price_currency' - 'currency' - 'offers'
-            ELSE COALESCE(best_offer.product_payload, '{}'::jsonb)
-          END AS seed_data,
+          best_offer.product_key AS listing_product_key,
           ranked.updated_at AS source_updated_at,
           COALESCE(stats.sort_updated_at, ranked.updated_at, '1970-01-01T00:00:00Z'::timestamptz) AS sort_updated_at,
           ranked.updated_at AS identity_updated_at,
@@ -913,14 +911,26 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         SELECT * FROM page_ranked
         WHERE page_rank = 1
           ${identityPaginationWhere}
+      ),
+      page_rows AS MATERIALIZED (
+        SELECT *, COUNT(*) OVER() AS total_rows
+        FROM mapped
+        ${paginationWhere}
+        ORDER BY source_listing_ref ASC
+        LIMIT $${limitParam}
+        ${offsetClause}
       )
-      SELECT *, COUNT(*) OVER() AS total_rows
-      FROM mapped
-      ${paginationWhere}
-      ORDER BY
-        source_listing_ref ASC
-      LIMIT $${limitParam}
-      ${offsetClause}
+      -- Redact only the page's JSON, after deduplication, counting and
+      -- pagination. Use the exact seller's primary key in this snapshot.
+      SELECT page_rows.*,
+        CASE WHEN page_rows.price_amount IS NULL THEN
+          COALESCE(delivered.product_payload, '{}'::jsonb)
+            - ARRAY['price','price_amount','price_currency','currency','offers']
+          ELSE COALESCE(delivered.product_payload, '{}'::jsonb)
+        END AS seed_data
+      FROM page_rows
+      JOIN catalog_products delivered ON delivered.product_key = page_rows.listing_product_key
+      ORDER BY page_rows.source_listing_ref ASC
     `;
   };
 

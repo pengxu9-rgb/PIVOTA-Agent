@@ -53,7 +53,11 @@ function currentListingSql(title, description) {
   const marker = '(?:^|[^a-z])exp(?:ir(?:y|ation)(?:[[:space:]]+date)?|[.]?[[:space:]]+date|[.:]|[]]|ires?|[[:space:]]+)';
   const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)';
   const pattern = `${marker} *[:-]? *(?:([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})|([0-9]{4}) *年 *([0-9]{1,2}) *月 *([0-9]{1,2}) *日)(?![0-9])`;
-  return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0 THEN NOT EXISTS (
+  // Keep ordinary words like "experience" off the full HTML/date scan.
+  // After EXP every accepted marker either begins with 'ir' or a nonletter
+  // (including the start of an HTML tag or encoded space).
+  return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0
+       AND ${copy} ~* '(^|[^a-z])exp([^a-z]|ir)' THEN NOT EXISTS (
     SELECT 1 FROM regexp_matches(
       regexp_replace(${copy}, '<[^>]*>|&(?:nbsp|#0*160|#x0*a0);|[[:space:]\u00a0\u202f]+', ' ', 'gi'), '${pattern}', 'gi') AS labels(parts)
     CROSS JOIN LATERAL (SELECT
