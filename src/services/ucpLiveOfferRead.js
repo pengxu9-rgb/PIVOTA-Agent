@@ -36,6 +36,7 @@
  */
 
 const { currencyExponent, majorUnitsOf, isRestatedProductId } = require('./merchantVariantSource');
+const { createHash } = require('node:crypto');
 const { unwrapToolPayload } = require('./ucpBuyerAgentClient');
 // The epoch ms a UCP lookup answer arrived (createLookupCore), carried on the payload object.
 const UCP_ANSWERED_AT = Symbol.for('pivota.ucp.answeredAtMs');
@@ -131,26 +132,19 @@ function numericVariantId(v) {
  *   - a `selling_plan` makes it a SUBSCRIPTION offer of the variant, priced at the plan: nothing.
  */
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const SELECTOR_FRAGMENT_RE = /(?:^|[&#;?])(?:variant|variant_?id|selected_variant_?id|product_variant|sku|sku_?id|selling_plan(?:_id)?)\s*=/i;
-const SELECTOR_ASSIGN_RE = /(?:variant|variant_?id|selected_variant_?id|product_variant|sku|sku_?id|selling_plan(?:_id)?)\s*=/i;
-const FORBIDDEN_SELECTOR_PARAMS = Object.freeze(new Set([
-  'selling_plan',
-  'selling_plan_id',
-  'sku',
-  'sku[]',
-  'sku_id',
-  'skuid',
-  'selected_sku',
-  'selected_sku_id',
-  'product_sku',
-  'variant_sku',
-  'variant[]',
-  'variant_id',
-  'variantid',
-  'selected_variant',
-  'selected_variant_id',
-  'product_variant',
-]));
+const SELECTOR_FRAGMENT_RE = /(?:^|[&#;?])(?:(?:selected_?)?(?:variant|sku)(?:_?id)?|product_variant|selling_?plan(?:_?id)?|option_?values(?:\[\])?)\s*=/i;
+const SELECTOR_ASSIGN_RE = /(?:(?:selected_?)?(?:variant|sku)(?:_?id)?|product_variant|selling_?plan(?:_?id)?|option_?values(?:\[\])?)\s*=/i;
+// Same keys as unsupported_url_selector in handover_variant_identity.py.
+// Option value IDs require a separate mapping even when variant= is also present.
+const FORBIDDEN_SELECTOR_PARAMS = new Set([
+  'sellingplan', 'sellingplanid', 'optionvalues', 'optionvalues[]',
+  'sku', 'sku[]', 'skuid', 'selectedsku', 'selectedskuid', 'productsku', 'variantsku',
+  'variant[]', 'variantid', 'selectedvariant', 'selectedvariantid', 'productvariant',
+]);
+
+function unsupportedSelector(key) {
+  return FORBIDDEN_SELECTOR_PARAMS.has(key.replaceAll('_', ''));
+}
 
 function urlNamedVariantId(raw) {
   const s = str(raw);
@@ -168,7 +162,7 @@ function urlNamedVariantId(raw) {
   const values = [];
   for (const [rawKey, value] of parsed.searchParams) {
     const key = rawKey.trim().toLowerCase();
-    if (FORBIDDEN_SELECTOR_PARAMS.has(key)) return null;
+    if (unsupportedSelector(key)) return null;
     if (key === 'variant') {
       if (rawKey !== 'variant' || !/^[0-9]+$/.test(value)) return null;
       values.push(value);
@@ -276,7 +270,8 @@ function cleanSkuToken(value) {
   if (typeof value !== 'string' && !Number.isSafeInteger(value)) return { valid: false, token: null };
   const token = String(value).trim();
   if (!token) return { valid: true, token: null };
-  if (CONTROL_CHAR_RE.test(token) || /[/?:]/.test(token) || SELECTOR_ASSIGN_RE.test(token)) {
+  if (token.length > 512 || Array.from(token).length > 256 || /[\ud800-\udfff]/u.test(token)
+      || CONTROL_CHAR_RE.test(token) || /[/?:]/.test(token) || SELECTOR_ASSIGN_RE.test(token)) {
     return { valid: false, token: null };
   }
   return { valid: true, token };
@@ -316,7 +311,7 @@ function validReferralUrl(raw, { bare, handle, id, country, currency, baseUrl, a
       || SELECTOR_FRAGMENT_RE.test(page.hash || '')) return false;
   for (const [rawKey, value] of page.searchParams) {
     const name = rawKey.trim().toLowerCase();
-    if (FORBIDDEN_SELECTOR_PARAMS.has(name)) return false;
+    if (unsupportedSelector(name)) return false;
     if (name === 'variant' && (rawKey !== 'variant' || value !== id)) return false;
     if ((name === 'country' || name === 'market') && (!country || value.trim().toUpperCase() !== country)) return false;
     if (name === 'currency' && (!currency || value.trim().toUpperCase() !== currency)) return false;
@@ -324,22 +319,70 @@ function validReferralUrl(raw, { bare, handle, id, country, currency, baseUrl, a
   return true;
 }
 
-function referralSkuOf(offer, id) {
+function skuDigest(sku) {
+  return createHash('sha256').update(sku).digest('hex');
+}
+
+// Older resolvers silently omitted SKU evidence. Never mix their fields
+// with a v2 observation, or fall through to a cart/flagged lookup on error.
+function hasReferralBinding(source) {
+  return source && typeof source === 'object' && (Object.hasOwn(source, 'live_lookup_variant_id')
+    || Object.hasOwn(source, 'live_lookup_sku_sha256')
+    || Object.keys(source).some(key => key.startsWith('referral_lookup_')));
+}
+
+function referralBinding(source) {
+  const binding = source?.referral_lookup_v2;
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)
+      || !Object.hasOwn(source, 'referral_lookup_v2') || !Object.hasOwn(binding, 'variant_id')
+      || !Object.hasOwn(binding, 'sku_state') || Object.hasOwn(source, 'live_lookup_variant_id')
+      || Object.hasOwn(source, 'live_lookup_sku_sha256')
+      || Object.keys(source).some(key => key.startsWith('referral_lookup_') && key !== 'referral_lookup_v2')) return null;
+  const fields = Object.keys(binding).length;
+  if (binding.sku_state === 'absent' && fields === 2) return binding;
+  if (binding.sku_state === 'sha256' && fields === 3 && Object.hasOwn(binding, 'sku_sha256')
+      && typeof binding.sku_sha256 === 'string' && /^[a-f0-9]{64}$/.test(binding.sku_sha256)) return binding;
+  return null;
+}
+
+function referralSkuAgrees(offer, id, binding) {
   const source = (offer && offer.source) || {};
   const variants = Array.isArray(offer && offer.variants) ? offer.variants : [];
   const matched = variants.filter((v) => v && typeof v === 'object'
-    && [v.variant_id, v.variantId, v.id, v.shopify_variant_id, v.source_variant_id, v.url]
+    && [v.variant_id, v.variantId, v.id, v.shopify_variant_id, v.source_variant_id, v.selected_variant_id, v.url]
       .some((x) => numericVariantId(x) === id || rawUrlMentionsVariant(x, id)));
   const candidates = [offer?.sku, offer?.sku_id, source.sku, source.sku_id];
   if (matched.length === 1) candidates.push(matched[0].sku, matched[0].sku_id);
   const skus = new Set();
   for (const value of candidates) {
     const { valid, token } = cleanSkuToken(value);
-    if (!valid) return { valid: false, sku: null };
+    if (!valid) return false;
     if (token) skus.add(token);
   }
-  if (skus.size > 1) return { valid: false, sku: null };
-  return { valid: true, sku: skus.size === 1 ? [...skus][0] : null };
+  if (skus.size > 1) return false;
+  if (binding.sku_state === 'absent') return skus.size === 0;
+  return [...skus].every(sku => skuDigest(sku) === binding.sku_sha256);
+}
+
+// Verify the raw, selected merchant option before accepting the shared
+// parser's string projection. A one-element array stringifies like a SKU.
+// Aliases can contradict the merchant SKU, but never supply a missing one.
+function merchantSkuAgrees(payload, id, digest) {
+  let observed;
+  for (const product of payload.products || []) {
+    if (!Array.isArray(product?.variants)) continue;
+    for (const variant of product.variants) {
+      if (numericVariantId(variant?.id) !== id) continue;
+      const sku = cleanSkuToken(variant.sku);
+      if (!sku.valid || (digest != null && (!sku.token || skuDigest(sku.token) !== digest))) return false;
+      for (const value of [sku.token, variant.sku_id, variant.skuId]) {
+        const { valid, token } = cleanSkuToken(value);
+        if (!valid || (token && observed && token !== observed)) return false;
+        if (token) observed = token;
+      }
+    }
+  }
+  return digest == null || Boolean(observed);
 }
 
 // A fresh external referral can have an exact storefront option but no cart.
@@ -348,7 +391,9 @@ function referralSkuOf(offer, id) {
 function referralLookupId(offer, country, currency) {
   const source = offer.source;
   const spec = offer.execution_spec || {};
-  const id = source.live_lookup_variant_id;
+  const binding = referralBinding(source);
+  if (!binding) return null;
+  const id = binding.variant_id;
   if (source.type !== 'external_seed' || offer.purchase_route !== 'affiliate_outbound'
       || offer.requires_live_verification || spec.cart_url || spec.variant_id || offer.cart_prefilled
       || (source.variant_match != null && source.variant_match !== 'exact')
@@ -403,7 +448,7 @@ function referralLookupId(offer, country, currency) {
   }
 
   // SKU fields on offer, source, and matched option must be well-formed and mutually consistent.
-  if (!referralSkuOf(offer, id).valid) return null;
+  if (!referralSkuAgrees(offer, id, binding)) return null;
 
   // All mandatory listing pages and any optional offer/source URLs must be absolute HTTPS URLs
   // for this exact storefront product with no contradictory variant, SKU, subscription, or market params.
@@ -417,7 +462,7 @@ function referralLookupId(offer, country, currency) {
 }
 
 function lookupIdsFor(offer, country, currency) {
-  if (offer?.source?.live_lookup_variant_id != null) {
+  if (hasReferralBinding(offer?.source)) {
     const id = referralLookupId(offer, country, currency);
     return id ? [id] : [];
   }
@@ -844,11 +889,12 @@ function createUcpLiveOfferReader(deps = {}) {
   /** The live read of one offer: { status, live?, liveVariants? }. Never throws. */
   async function readOne(offer, { country, currency, deadline, freshMerchantRead, catalogGuard }) {
     const host = hostOf(offer);
+    const referral = hasReferralBinding(offer?.source);
     const ids = lookupIdsFor(offer, country, currency);
     if (!host) return { status: STATUS.SKIPPED, reason: 'no_host' };
     if (!ids.length) return {
       status: STATUS.SKIPPED,
-      reason: offer?.source?.live_lookup_variant_id != null ? 'invalid_referral_identity' : 'no_variant_id',
+      reason: referral ? 'invalid_referral_identity' : 'no_variant_id',
     };
     const remaining = () => deadline - now();
     const race = (p) =>
@@ -859,16 +905,22 @@ function createUcpLiveOfferReader(deps = {}) {
       });
     try {
       if (remaining() <= 0) return { status: STATUS.TIMEOUT };
-      const canRead = catalogGuard && (() => remaining() > 0 && catalogGuard.allowed(offer, host, ids[0]));
+      // Keep the admitted option and SKU binding across asynchronous discovery,
+      // queueing and reply. A replaced or withdrawn binding cannot verify.
+      const digest = referral ? offer.source.referral_lookup_v2.sku_sha256 : undefined;
+      const stillBound = () => hostOf(offer) === host && referralLookupId(offer, country, currency) === ids[0]
+        && offer.source.referral_lookup_v2.sku_sha256 === digest;
+      const canRead = (catalogGuard || referral) && (() => remaining() > 0
+        && (!catalogGuard || catalogGuard.allowed(offer, host, ids[0])) && (!referral || stillBound()));
       if (canRead && !canRead()) return { status: STATUS.SKIPPED };
       const endpoint = await race(endpointFor(host));
       if (!endpoint) return { status: STATUS.NOT_UCP, host };
       // A guarded lookup checks only the bound option. It cannot inherit a
       // pending lookup's permission, or make another caller inherit its own.
       if (canRead && !canRead()) return { status: STATUS.SKIPPED };
-      const rawPayload = await race(lookup(host, endpoint, canRead ? [ids[0]] : ids, country,
-        canRead ? { freshMerchantRead, requestOnly: true, deadline, canRead } : { freshMerchantRead }));
-      if (canRead && (!canRead() || !catalogGuard.accepts(offer, rawPayload))) {
+      const rawPayload = await race(lookup(host, endpoint, catalogGuard ? [ids[0]] : ids, country,
+        catalogGuard ? { freshMerchantRead, requestOnly: true, deadline, canRead } : { freshMerchantRead, canRead }));
+      if (canRead && (!canRead() || (catalogGuard && !catalogGuard.accepts(offer, rawPayload)))) {
         return { status: STATUS.ERROR, host, reason: 'catalog_identity_mismatch' };
       }
       const observedAt = rawPayload && typeof rawPayload === 'object' && Number.isFinite(rawPayload[UCP_ANSWERED_AT])
@@ -885,13 +937,13 @@ function createUcpLiveOfferReader(deps = {}) {
         }
         return { status: STATUS.ERROR, host, reason: 'variant_not_answered' };
       }
-      if (offer?.source?.live_lookup_variant_id != null || offer?.requires_live_verification) {
+      if (referral || offer?.requires_live_verification) {
         // Both read-only referrals and freshness-gated offers require a matching merchant page.
         const want = offer.requires_live_verification
           ? flaggedOfferHandle(offer) : productHandleFromUrl(offer.execution_spec?.pdp_url);
         if (!want || !own.handle) return { status: STATUS.ERROR, host, reason: 'handle_unknown' };
         if (own.handle !== want) return { status: STATUS.ERROR, host, reason: 'other_product' };
-        if (offer?.source?.live_lookup_variant_id != null) {
+        if (referral) {
           const bare = bareHost(host);
           const urlCtx = { bare, handle: want, id: ids[0], country, currency, baseUrl: offer.execution_spec?.pdp_url };
           if (own.productUrl && !validReferralUrl(own.productUrl, { ...urlCtx, allowRelative: false })) {
@@ -900,8 +952,7 @@ function createUcpLiveOfferReader(deps = {}) {
           if (own.variantUrl && !validReferralUrl(own.variantUrl, { ...urlCtx, allowRelative: true })) {
             return { status: STATUS.ERROR, host, reason: 'other_product' };
           }
-          const skuCheck = referralSkuOf(offer, ids[0]);
-          if (!skuCheck.valid || (skuCheck.sku && own.sku && own.sku !== skuCheck.sku)) {
+          if (!stillBound() || !merchantSkuAgrees(rawPayload, ids[0], digest)) {
             return { status: STATUS.ERROR, host, reason: 'sku_mismatch' };
           }
         }
