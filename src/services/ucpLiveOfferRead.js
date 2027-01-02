@@ -130,21 +130,51 @@ function numericVariantId(v) {
  *     distinct value, or the URL names nothing;
  *   - a `selling_plan` makes it a SUBSCRIPTION offer of the variant, priced at the plan: nothing.
  */
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SELECTOR_FRAGMENT_RE = /(?:^|[&#;?])(?:variant|variant_?id|selected_variant_?id|product_variant|sku|sku_?id|selling_plan(?:_id)?)\s*=/i;
+const SELECTOR_ASSIGN_RE = /(?:variant|variant_?id|selected_variant_?id|product_variant|sku|sku_?id|selling_plan(?:_id)?)\s*=/i;
+const FORBIDDEN_SELECTOR_PARAMS = Object.freeze(new Set([
+  'selling_plan',
+  'selling_plan_id',
+  'sku',
+  'sku[]',
+  'sku_id',
+  'skuid',
+  'selected_sku',
+  'selected_sku_id',
+  'product_sku',
+  'variant_sku',
+  'variant[]',
+  'variant_id',
+  'variantid',
+  'selected_variant',
+  'selected_variant_id',
+  'product_variant',
+]));
+
 function urlNamedVariantId(raw) {
   const s = str(raw);
   if (!s.includes('variant=')) return null;
   // The WHATWG parser silently strips tab/newline inside a URL (`?variant=4525\n3610242298` would parse
   // here and not in Python's urlparse): a control character names nothing, on both sides.
-  if (/[\u0000-\u001f\u007f]/.test(s)) return null;
-  let params;
+  if (CONTROL_CHAR_RE.test(s)) return null;
+  let parsed;
   try {
-    params = new URL(s, 'https://variant.invalid').searchParams;
+    parsed = new URL(s, 'https://variant.invalid');
   } catch {
     return null;
   }
-  if (params.has('selling_plan')) return null;
-  const values = params.getAll('variant');
-  if (!values.length || values.some((v) => !/^[0-9]+$/.test(v))) return null;
+  if (SELECTOR_FRAGMENT_RE.test(parsed.hash || '')) return null;
+  const values = [];
+  for (const [rawKey, value] of parsed.searchParams) {
+    const key = rawKey.trim().toLowerCase();
+    if (FORBIDDEN_SELECTOR_PARAMS.has(key)) return null;
+    if (key === 'variant') {
+      if (rawKey !== 'variant' || !/^[0-9]+$/.test(value)) return null;
+      values.push(value);
+    }
+  }
+  if (!values.length) return null;
   const distinct = [...new Set(values)];
   return distinct.length === 1 && /^\d{6,20}$/.test(distinct[0]) ? distinct[0] : null;
 }
@@ -241,6 +271,77 @@ function localeCountryFromPath(pathname) {
   return m ? m[1].toUpperCase() : null;
 }
 
+function cleanSkuToken(value) {
+  if (value == null) return { valid: true, token: null };
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return { valid: false, token: null };
+  const token = String(value).trim();
+  if (!token) return { valid: true, token: null };
+  if (CONTROL_CHAR_RE.test(token) || /[/?:]/.test(token) || SELECTOR_ASSIGN_RE.test(token)) {
+    return { valid: false, token: null };
+  }
+  return { valid: true, token };
+}
+
+function looksUrlLike(raw, gid) {
+  return Boolean(raw && raw !== gid && /[/?:]/.test(raw));
+}
+
+function rawUrlMentionsVariant(raw, id) {
+  if (typeof raw !== 'string' || !/[/?]/.test(raw)) return false;
+  try {
+    const parsed = new URL(raw.trim(), 'https://variant.invalid');
+    for (const [key, value] of parsed.searchParams) {
+      if (key.trim().toLowerCase() === 'variant' && value.trim() === id) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function validReferralUrl(raw, { bare, handle, id, country, currency, baseUrl, allowRelative = false }) {
+  if (typeof raw !== 'string') return false;
+  const text = raw.trim();
+  if (!text || CONTROL_CHAR_RE.test(text)) return false;
+  let page;
+  try {
+    page = allowRelative ? new URL(text, baseUrl) : new URL(text);
+  } catch {
+    return false;
+  }
+  const pathCountry = localeCountryFromPath(page.pathname);
+  if (page.protocol !== 'https:' || page.username || page.password || page.port
+      || bareHost(page.hostname) !== bare || productHandleFromUrl(page.href) !== handle
+      || (pathCountry && (!country || pathCountry !== country))
+      || SELECTOR_FRAGMENT_RE.test(page.hash || '')) return false;
+  for (const [rawKey, value] of page.searchParams) {
+    const name = rawKey.trim().toLowerCase();
+    if (FORBIDDEN_SELECTOR_PARAMS.has(name)) return false;
+    if (name === 'variant' && (rawKey !== 'variant' || value !== id)) return false;
+    if ((name === 'country' || name === 'market') && (!country || value.trim().toUpperCase() !== country)) return false;
+    if (name === 'currency' && (!currency || value.trim().toUpperCase() !== currency)) return false;
+  }
+  return true;
+}
+
+function referralSkuOf(offer, id) {
+  const source = (offer && offer.source) || {};
+  const variants = Array.isArray(offer && offer.variants) ? offer.variants : [];
+  const matched = variants.filter((v) => v && typeof v === 'object'
+    && [v.variant_id, v.variantId, v.id, v.shopify_variant_id, v.source_variant_id, v.url]
+      .some((x) => numericVariantId(x) === id || rawUrlMentionsVariant(x, id)));
+  const candidates = [offer?.sku, offer?.sku_id, source.sku, source.sku_id];
+  if (matched.length === 1) candidates.push(matched[0].sku, matched[0].sku_id);
+  const skus = new Set();
+  for (const value of candidates) {
+    const { valid, token } = cleanSkuToken(value);
+    if (!valid) return { valid: false, sku: null };
+    if (token) skus.add(token);
+  }
+  if (skus.size > 1) return { valid: false, sku: null };
+  return { valid: true, sku: skus.size === 1 ? [...skus][0] : null };
+}
+
 // A fresh external referral can have an exact storefront option but no cart.
 // The resolver must explicitly attest the option. Neither a caller's selector
 // nor an arbitrary source.variant_id (possibly a barcode) authorizes this read.
@@ -251,6 +352,7 @@ function referralLookupId(offer, country, currency) {
   if (source.type !== 'external_seed' || offer.purchase_route !== 'affiliate_outbound'
       || offer.requires_live_verification || spec.cart_url || spec.variant_id || offer.cart_prefilled
       || (source.variant_match != null && source.variant_match !== 'exact')
+      || (offer.variants != null && !Array.isArray(offer.variants))
       || (source.variant_match == null && (offer.variant_count > 1 || offer.variants?.length > 1))
       || typeof id !== 'string' || !/^[0-9]{6,20}$/.test(id)
       || numericVariantId(source.variant_id) !== id || isRestatedProductId(id, source.external_product_id)) return null;
@@ -260,24 +362,56 @@ function referralLookupId(offer, country, currency) {
   const handle = productHandleFromUrl(spec.pdp_url);
   if (!host || !bare || !handle || bare !== bareHost(spec.merchant_domain)
       || bare !== bareHost(offer.merchant_id)) return null;
-  try {
-    const pages = [spec.pdp_url, source.canonical_url, source.destination_url].map(raw => new URL(raw));
-    // A JSON-LD offer id can be relative. The listing pages must be absolute.
-    if (urlNamedVariantId(source.variant_id)) pages.push(new URL(source.variant_id, spec.pdp_url));
-    for (const page of pages) {
-      const pathCountry = localeCountryFromPath(page.pathname);
-      if (page.protocol !== 'https:' || page.username || page.password || page.port
-          || bareHost(page.hostname) !== bare || productHandleFromUrl(page.href) !== handle
-          || (pathCountry && pathCountry !== country)) return null;
-      for (const [key, value] of page.searchParams) {
-        const name = key.trim().toLowerCase();
-        if (name === 'selling_plan' || (name === 'variant' && value !== id)
-            || ((name === 'country' || name === 'market') && value.toUpperCase() !== country)
-            || (name === 'currency' && value.toUpperCase() !== currency)) return null;
-      }
+
+  const gid = variantGid(id);
+  const urlCtx = { bare, handle, id, country, currency, baseUrl: spec.pdp_url };
+  const checkVariantClaim = (raw) => {
+    if (raw == null) return true;
+    if (typeof raw !== 'string' && !Number.isSafeInteger(raw)) return false;
+    const text = String(raw).trim();
+    if (!text) return true;
+    if (CONTROL_CHAR_RE.test(text) || numericVariantId(text) !== id) return false;
+    if (looksUrlLike(text, gid) && !validReferralUrl(text, { ...urlCtx, allowRelative: true })) return false;
+    return true;
+  };
+
+  // Every sibling variant selector carried on the offer, source, or spec must agree with `id`.
+  const siblingClaims = [
+    offer.variant_id, offer.variantId, offer.shopify_variant_id, offer.source_variant_id,
+    offer.live_lookup_variant_id, offer.lookup_variant_id, offer.selected_variant_id,
+    source.variant_id, source.variantId, source.shopify_variant_id, source.source_variant_id,
+    source.lookup_variant_id, source.selected_variant_id, source.retailer_variant_id,
+    spec.lookup_variant_id, spec.shopify_variant_id, spec.source_variant_id,
+  ];
+  if (source.variant_match == null) siblingClaims.push(offer.default_variant_id, source.default_variant_id);
+  if (siblingClaims.some((claim) => !checkVariantClaim(claim))) return null;
+
+  // When option entries are listed on the offer, they must corroborate `id` without contradicting it.
+  if (Array.isArray(offer.variants) && offer.variants.length > 0) {
+    const keys = ['variant_id', 'variantId', 'id', 'shopify_variant_id', 'source_variant_id', 'selected_variant_id'];
+    const matching = offer.variants.filter((v) => v && typeof v === 'object'
+      && [...keys.map((k) => v[k]), v.url].some((x) => numericVariantId(x) === id || rawUrlMentionsVariant(x, id)));
+    if (source.variant_match == null) {
+      if (offer.variants.length !== 1 || matching.length !== 1) return null;
+    } else if (matching.length !== 1) {
+      return null;
     }
-  } catch {
-    return null;
+    const chosen = matching[0];
+    if (!chosen || typeof chosen !== 'object') return null;
+    if (keys.some((k) => !checkVariantClaim(chosen[k]))) return null;
+    if (chosen.url != null && !validReferralUrl(chosen.url, { ...urlCtx, allowRelative: true })) return null;
+  }
+
+  // SKU fields on offer, source, and matched option must be well-formed and mutually consistent.
+  if (!referralSkuOf(offer, id).valid) return null;
+
+  // All mandatory listing pages and any optional offer/source URLs must be absolute HTTPS URLs
+  // for this exact storefront product with no contradictory variant, SKU, subscription, or market params.
+  for (const raw of [spec.pdp_url, source.canonical_url, source.destination_url]) {
+    if (!validReferralUrl(raw, { ...urlCtx, allowRelative: false })) return null;
+  }
+  for (const raw of [offer.url, offer.product_url, offer.canonical_url, offer.destination_url, source.url, source.product_url]) {
+    if (raw != null && !validReferralUrl(raw, { ...urlCtx, allowRelative: false })) return null;
   }
   return id;
 }
@@ -335,6 +469,7 @@ function liveVariantsFrom(payload, conflicts = new Set()) {
   const out = new Map();
   for (const product of Array.isArray(payload && payload.products) ? payload.products : []) {
     const handle = normalizeProductHandle(product && product.handle); // the form the page URL's handle is read in
+    const productUrl = str(product && product.url) || null;
     for (const v of Array.isArray(product && product.variants) ? product.variants : []) {
       const id = numericVariantId(v && v.id);
       if (!id) continue;
@@ -345,12 +480,17 @@ function liveVariantsFrom(payload, conflicts = new Set()) {
         currency: str(v.price && v.price.currency).toUpperCase() || null,
         available,
         handle,
+        productUrl,
+        variantUrl: str(v && v.url) || null,
+        sku: str(v && v.sku) || null,
       };
       // Conflicting copies must never turn response order into a price or stock decision.
       if (conflicts.has(id)) continue;
       const prior = out.get(id);
       if (prior && (prior.amount !== quote.amount || prior.currency !== quote.currency
-          || prior.available !== quote.available || prior.handle !== quote.handle)) {
+          || prior.available !== quote.available || prior.handle !== quote.handle
+          || prior.productUrl !== quote.productUrl || prior.variantUrl !== quote.variantUrl
+          || prior.sku !== quote.sku)) {
         conflicts.add(id);
         out.delete(id);
         continue;
@@ -751,6 +891,20 @@ function createUcpLiveOfferReader(deps = {}) {
           ? flaggedOfferHandle(offer) : productHandleFromUrl(offer.execution_spec?.pdp_url);
         if (!want || !own.handle) return { status: STATUS.ERROR, host, reason: 'handle_unknown' };
         if (own.handle !== want) return { status: STATUS.ERROR, host, reason: 'other_product' };
+        if (offer?.source?.live_lookup_variant_id != null) {
+          const bare = bareHost(host);
+          const urlCtx = { bare, handle: want, id: ids[0], country, currency, baseUrl: offer.execution_spec?.pdp_url };
+          if (own.productUrl && !validReferralUrl(own.productUrl, { ...urlCtx, allowRelative: false })) {
+            return { status: STATUS.ERROR, host, reason: 'other_product' };
+          }
+          if (own.variantUrl && !validReferralUrl(own.variantUrl, { ...urlCtx, allowRelative: true })) {
+            return { status: STATUS.ERROR, host, reason: 'other_product' };
+          }
+          const skuCheck = referralSkuOf(offer, ids[0]);
+          if (!skuCheck.valid || (skuCheck.sku && own.sku && own.sku !== skuCheck.sku)) {
+            return { status: STATUS.ERROR, host, reason: 'sku_mismatch' };
+          }
+        }
       }
       if (own.currency && own.currency !== currency) {
         return { status: STATUS.CURRENCY_MISMATCH, host, variantId: ids[0], observedAt, live: own, liveVariants };

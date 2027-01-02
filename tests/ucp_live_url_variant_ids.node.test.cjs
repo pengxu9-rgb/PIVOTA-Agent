@@ -36,6 +36,15 @@ test('a URL-shaped id names its variant only when unambiguous (pivota-backend ur
     // A subscription offer of the variant is priced at the plan: it names nothing (review of #2627).
     [`/products/x?variant=${VID}&selling_plan=111#offer`, null],
     [`/products/x?selling_plan=&variant=${VID}`, null],
+    [`/products/x?variant=${VID}&Selling_Plan=111`, null],
+    [`/products/x?variant=${VID}&sku=SHADE-2`, null],
+    [`/products/x?variant=${VID}&SKU=SHADE-2`, null],
+    [`/products/x?variant=${VID}&sku_id=SHADE-2`, null],
+    [`/products/x?variant=${VID}&variant_id=${VID_B}`, null],
+    [`/products/x?variant=${VID}&Variant=${VID_B}`, null],
+    [`/products/x?Variant=${VID}`, null],
+    [`/products/x?variant=${VID}#sku=SHADE-2`, null],
+    [`/products/x?variant=${VID}#variant=${VID_B}`, null],
     // Only the `variant` key, and only as many digits as a bare id may have.
     [`/products/x?product_variant=${VID}`, null],
     ['/products/x?variant=123', null],

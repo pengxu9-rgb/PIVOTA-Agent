@@ -969,3 +969,110 @@ test('real createUcpLiveOfferReader composes referralLookupId with catalogGuard 
   assert.equal(goneCalls.length, 1);
   assert.equal(goneCalls[0].variant_id, BLISS);
 });
+
+test('read-only referral lookup blocks contradictory variant and SKU selectors before any mock merchant lookup', async () => {
+  const page = 'https://' + RB + '/products/' + rareBeauty.handle;
+  const cases = [
+    ['pdp_sku', o => { o.execution_spec.pdp_url = page + '?sku=SHADE-2'; }],
+    ['pdp_uppercase_sku', o => { o.execution_spec.pdp_url = page + '?SKU=SHADE-2'; }],
+    ['pdp_blank_sku', o => { o.execution_spec.pdp_url = page + '?sku='; }],
+    ['pdp_encoded_sku', o => { o.execution_spec.pdp_url = page + '?%73ku=SHADE-2'; }],
+    ['pdp_variant_and_sku', o => { o.execution_spec.pdp_url = page + '?variant=' + BLISS + '&sku=SHADE-2'; }],
+    ['pdp_sku_id', o => { o.execution_spec.pdp_url = page + '?sku_id=SHADE-2'; }],
+    ['pdp_variant_id', o => { o.execution_spec.pdp_url = page + '?variant_id=' + HOPE; }],
+    ['pdp_uppercase_variant', o => { o.execution_spec.pdp_url = page + '?Variant=' + BLISS; }],
+    ['pdp_mixed_case_variant', o => { o.execution_spec.pdp_url = page + '?variant=' + BLISS + '&Variant=' + HOPE; }],
+    ['pdp_uppercase_selling_plan', o => { o.execution_spec.pdp_url = page + '?Selling_Plan=123'; }],
+    ['pdp_fragment_sku', o => { o.execution_spec.pdp_url = page + '#sku=SHADE-2'; }],
+    ['pdp_fragment_variant', o => { o.execution_spec.pdp_url = page + '#variant=' + HOPE; }],
+    ['pdp_control_char_variant', o => { o.execution_spec.pdp_url = page + '?variant=4373\n4829564039'; }],
+    ['dest_sku', o => { o.source.destination_url = page + '?sku=SHADE-2'; }],
+    ['canonical_sku', o => { o.source.canonical_url = page + '?sku=SHADE-2'; }],
+    ['offer_url_other_variant', o => { o.url = page + '?variant=' + HOPE; }],
+    ['offer_url_sku', o => { o.url = page + '?sku=SHADE-2'; }],
+    ['offer_url_other_product', o => { o.url = 'https://' + RB + '/products/other-product'; }],
+    ['offer_product_url_sku', o => { o.product_url = page + '?sku=SHADE-2'; }],
+    ['source_product_url_variant', o => { o.source.product_url = page + '?variant=' + HOPE; }],
+    ['source_variant_jsonld_with_sku', o => { o.source.variant_id = '/products/' + rareBeauty.handle + '?variant=' + BLISS + '&sku=SHADE-2#offer'; }],
+    ['source_variant_jsonld_with_upper_variant', o => { o.source.variant_id = '/products/' + rareBeauty.handle + '?variant=' + BLISS + '&Variant=' + HOPE; }],
+    ['offer_variant_id_conflict', o => { o.variant_id = HOPE; }],
+    ['offer_shopify_variant_id_conflict', o => { o.shopify_variant_id = HOPE; }],
+    ['source_shopify_variant_id_conflict', o => { o.source.shopify_variant_id = HOPE; }],
+    ['source_source_variant_id_conflict', o => { o.source.source_variant_id = HOPE; }],
+    ['source_selected_variant_id_conflict', o => { o.source.selected_variant_id = HOPE; }],
+    ['source_retailer_variant_id_conflict', o => { o.source.retailer_variant_id = HOPE; }],
+    ['spec_lookup_variant_id_conflict', o => { o.execution_spec.lookup_variant_id = HOPE; }],
+    ['unscoped_default_variant_conflict', o => { delete o.source.variant_match; o.default_variant_id = HOPE; }],
+    ['unscoped_single_variant_mismatch', o => { delete o.source.variant_match; o.variants = [{ variant_id: HOPE, title: 'Hope' }]; }],
+    ['scoped_variants_missing_target', o => { o.variants = [{ variant_id: HOPE, title: 'Hope' }]; }],
+    ['scoped_variants_duplicate_target', o => { o.variants = [{ variant_id: BLISS }, { variant_id: BLISS }]; }],
+    ['scoped_variant_entry_url_sku', o => { o.variants = [{ variant_id: BLISS, url: page + '?sku=SHADE-2' }]; }],
+    ['offer_sku_vs_sku_id', o => { o.sku = 'SKU-A'; o.sku_id = 'SKU-B'; }],
+    ['offer_sku_vs_source_sku', o => { o.sku = 'SKU-A'; o.source.sku = 'SKU-B'; }],
+    ['source_sku_vs_variant_sku', o => { o.source.sku = 'SKU-A'; o.variants = [{ variant_id: BLISS, sku: 'SKU-B' }]; }],
+    ['source_sku_url_shaped', o => { o.source.sku = page + '?variant=' + HOPE; }],
+  ];
+
+  for (const [name, mutate] of cases) {
+    const { r, calls } = reader(rareBeauty);
+    const input = freshReferral();
+    mutate(input);
+    const get = makeGetOffers({
+      variantIdEnabled: true, liveVerificationOptIn: () => true,
+      fetchOffers: async () => ({ offers: [input] }),
+      readOffersLive: r.readOffers,
+    });
+    const res = await get({ product_id: 'sig_rb', market: 'US' });
+    const { value } = res.signals[0];
+    assert.equal(value.live_read.status, 'skipped', name);
+    assert.equal(value.merchant_price_verified, null, name);
+    assert.equal(value.stock_verified, null, name);
+    assert.equal(calls.length, 0, name + ': must never call merchant lookup');
+  }
+});
+
+test('read-only referral lookup rejects contradictory merchant UCP URL or SKU answers', async () => {
+  const page = 'https://' + RB + '/products/' + rareBeauty.handle;
+  const makeCustomReader = (productOverride, variantOverride) => {
+    const ucpClient = {
+      async discoverEndpoint(base) { return { mcpEndpoint: base + '/api/ucp/mcp' }; },
+      async lookupCatalog() {
+        return toolResult({
+          ucp: { version: '2026-08-25' },
+          products: [{
+            id: 'gid://shopify/Product/1',
+            handle: rareBeauty.handle,
+            ...productOverride,
+            variants: [{ ...variant(BLISS, 2500, 'USD', true, 'Bliss'), ...variantOverride }],
+          }],
+        });
+      },
+    };
+    return createUcpLiveOfferReader({ ucpClient, mode: 'enforce' });
+  };
+
+  for (const [name, prodOver, varOver, offerEdit] of [
+    ['merchant_product_url_other_product', { url: 'https://' + RB + '/products/other' }, {}, null],
+    ['merchant_product_url_sku', { url: page + '?sku=SHADE-2' }, {}, null],
+    ['merchant_variant_url_other_variant', {}, { url: page + '?variant=' + HOPE }, null],
+    ['merchant_variant_url_sku', {}, { url: page + '?variant=' + BLISS + '&sku=SHADE-2' }, null],
+    ['merchant_variant_url_selling_plan', {}, { url: page + '?variant=' + BLISS + '&selling_plan=9' }, null],
+    ['merchant_sku_mismatch', {}, { sku: 'SKU-MERCHANT-B' }, o => { o.source.sku = 'SKU-SEED-A'; }],
+  ]) {
+    const r = makeCustomReader(prodOver, varOver);
+    const input = freshReferral();
+    if (offerEdit) offerEdit(input);
+    const { offers: [out] } = await r.readOffers([input], { market: 'US', currency: 'USD' });
+    assert.equal(out.live_read.status, 'error', name);
+    assert.notEqual(out.merchant_price_verified, true, name);
+    assert.notEqual(out.stock_verified, true, name);
+  }
+
+  // Duplicate merchant copies with conflicting SKU or URL are rejected as parseLookup errors.
+  const { parseLookup } = require('../src/services/ucpLiveOfferRead');
+  const vA = { ...variant(BLISS, 2500, 'USD', true), sku: 'SKU-A', url: page + '?variant=' + BLISS };
+  const vB = { ...vA, sku: 'SKU-B' };
+  const vC = { ...vA, url: page + '?variant=' + HOPE };
+  assert.equal(parseLookup({ products: [{ handle: rareBeauty.handle, variants: [vA, vB] }] }).error, true);
+  assert.equal(parseLookup({ products: [{ handle: rareBeauty.handle, variants: [vA, vC] }] }).error, true);
+});
