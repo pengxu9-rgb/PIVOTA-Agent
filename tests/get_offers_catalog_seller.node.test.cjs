@@ -488,3 +488,37 @@ test('explicit selections and option labels cannot contradict a 40ml title at an
   });
   assert.equal((await run()).metadata.catalog_seller_discovery.verified, 1);
 });
+
+test('the second seller uses its own proved SKU without relaxing the first seller or leaking siblings', async () => {
+  const { run } = setup(s => {
+    s.offer.variants = [{ variant_id: other, price: 17.99 }, { variant_id: v, price: 1.23 }];
+  });
+  const answer = await run({ ...request, limit: 2 });
+  assert.equal(answer.signals.length, 2);
+  assert.equal(answer.metadata.withheld_other_variant_count, 0);
+  assert.equal(answer.metadata.catalog_seller_discovery.verified, 1);
+  assert.equal(answer.signals.find(o => o.value.merchant_id === host).value.execution_spec.variant_id, other);
+  assert.equal(answer.signals.find(o => o.value.merchant_id === 'first.example').value.merchant_id, 'first.example');
+  assert.equal(JSON.stringify(answer).includes('1.23'), false);
+});
+
+test('an alias contradicting the secondary SKU before or after proof cannot displace the original', async () => {
+  for (const change of [
+    row => { row.source.lookup_variant_id = v; },
+    row => { row.live_lookup_variant_id = v; },
+    row => { row.execution_spec.lookup_variant_id = v; },
+    row => { row.source.shopify_variant_id = 'https://alien.example/products/serum?variant=' + other; },
+  ]) {
+    for (const when of ['before', 'proof']) {
+      const { run, state } = setup(s => {
+        if (when === 'before') change(s.offer);
+        else s.atProof = change;
+      });
+      const answer = await run();
+      assert.equal(answer.signals.length, 1);
+      assert.equal(answer.signals[0].value.merchant_id, 'first.example');
+      assert.equal(answer.metadata.catalog_seller_discovery, undefined);
+      assert.equal(state.lookups, when === 'before' ? 0 : 1);
+    }
+  }
+});

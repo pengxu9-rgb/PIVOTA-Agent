@@ -1189,7 +1189,11 @@ function makeGetOffers(deps = {}) {
     // The synchronous supplier lane owns its entire decision, including vetoes.
     // Never run another seller search after a refused seller, mismatched option,
     // suppressed listing or withheld candidate. Neither lane can undo the other.
-    let discovered = false;
+    let discovered = null;
+    // A separately proved seller has its own SKU and page. Its proof binds both
+    // independently of the first seller, also after the asynchronous checks.
+    const bindSellerSku = (row, id) => id && row?.execution_spec?.pdp_url
+      ? exactSkuOffer(row, id, false, row.execution_spec.pdp_url) : null;
     const catalogCap = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 10, 10));
     const available = offers.some(o => o?.merchant_price_verified === true && o.stock_verified === true && o.in_stock === true);
     if (typeof deps.discoverCatalogSeller === 'function' && variantIdEnabled && hasProductId && !partner
@@ -1204,12 +1208,17 @@ function makeGetOffers(deps = {}) {
         const extra = await deps.discoverCatalogSeller({
           productId, namedVariant, existing: [...servedOrFlagged, ...offers], fetchOffers, readOffersLive,
           stillEligible: agent => liveVerificationOptIn() && (!ctx?.catalogSellerEligible || ctx.catalogSellerEligible(agent)),
-          offerIsVariant, checkSellerOffers: ctx?.checkSellerOffers, log,
+          offerIsVariant: (row, id) => Boolean(bindSellerSku(row, id)), checkSellerOffers: ctx?.checkSellerOffers, log,
         });
         if (extra?.current()) {
-          const kept = offers.filter(o => !extra.replaces.includes(o));
-          offers = available ? [...kept, extra.offer] : [extra.offer, ...kept].slice(0, catalogCap);
-          discovered = true;
+          // current() has verified live_read.variant_id against this seller's catalog option.
+          const sku = extra.offer.live_read?.variant_id;
+          const checked = bindSellerSku(extra.offer, sku);
+          if (checked) {
+            const kept = offers.filter(o => !extra.replaces.includes(o));
+            offers = available ? [...kept, checked] : [checked, ...kept].slice(0, catalogCap);
+            discovered = { row: checked, sku };
+          }
         }
       } catch {
         log('get_offers_catalog_discovery', { error: true });
@@ -1439,7 +1448,9 @@ function makeGetOffers(deps = {}) {
     // The last asynchronous seller check or live lane may have changed a row.
     if (bindSku) {
       const before = offers.length;
-      offers = offers.map(bindSku).filter(Boolean);
+      offers = offers.map(row => discovered && row === discovered.row
+        ? bindSellerSku(row, discovered.sku)
+        : bindSku(row)).filter(Boolean);
       withheldOtherVariant += before - offers.length;
       if (links?.size) links = new Map([...links].filter(([row, link]) =>
         bindSku(row) && (!link?.url || bindSku({ ...row, url: link.url }))));
