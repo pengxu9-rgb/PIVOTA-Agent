@@ -197,7 +197,7 @@ describe('#1935 text mode: the option changes the WHERE as designed', () => {
   // the identity rank arm, source_product_id in the market-filter EXISTS), and
   // a bare .not.toContain('p.source_product_id') fails on the market filter
   // while telling you nothing about the arm under test.
-  const MERCHANT_TEXT_ARM = "LOWER(COALESCE(m.merchant_name, '')) LIKE $2";
+  const MERCHANT_TEXT_ARM = "LOWER(COALESCE(seller.merchant_name, '')) LIKE $2";
   const SOURCE_ID_TEXT_ARM = "LOWER(COALESCE(p.source_product_id, '')) LIKE $2";
 
   // The WHERE slice below is taken between two indexOf() markers. If either
@@ -218,6 +218,7 @@ describe('#1935 text mode: the option changes the WHERE as designed', () => {
     const on = await captureSql({ ...MAINLINE_SHAPE, sargableTextWhere: true });
     const whereOnly = whereSlice(on.sql);
     expect(whereOnly).not.toContain(MERCHANT_TEXT_ARM);
+    expect(whereOnly).not.toContain("LOWER(COALESCE(m.merchant_name, '')) LIKE $2");
     expect(whereOnly).not.toContain(SOURCE_ID_TEXT_ARM);
     // ...while the market filter's unrelated use of the same column survives.
     expect(whereOnly).toContain('eps.external_product_id = p.source_product_id');
