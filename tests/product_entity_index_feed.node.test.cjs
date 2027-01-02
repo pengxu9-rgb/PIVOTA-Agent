@@ -188,3 +188,17 @@ test('US informational rows cannot recover rejected prices or stock from seed da
     assert.equal(priced.availability, null);
   }
 });
+
+test('catalog-wide work stays outside per-card loops in priced and informational feeds', async () => {
+  for (const input of [{}, { priced_only: false }, { market: 'SG' }]) {
+    let sql;
+    await getProductEntityIndexFeed(input, {
+      query: async (text) => { sql = text; return { rows: [] }; },
+    });
+    assert.match(sql, /offer_stats AS MATERIALIZED/);
+    assert.match(sql, /\bstats AS MATERIALIZED/);
+    assert.match(sql, /best_listing AS MATERIALIZED/);
+    assert.match(sql, /cp\.sync_status = 'live' OR cp\.sync_status IS NULL/);
+    assert.equal(sql.match(/ranked\.product_payload #>/g)?.length, 1);
+  }
+});

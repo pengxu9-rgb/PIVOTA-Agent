@@ -52,20 +52,20 @@ function currentListingSql(title, description) {
   // Match the full marker after removing HTML. A tag or &nbsp; may separate EXP from the date.
   const marker = '(?:^|[^a-z])exp(?:ir(?:y|ation)(?:[[:space:]]+date)?|[.]?[[:space:]]+date|[.:]|[]]|ires?|[[:space:]]+)';
   const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)';
-  const pattern = `${marker} *[:-]? *(?:([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4}))(?![0-9])`;
+  const pattern = `${marker} *[:-]? *(?:([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})|(?:([0-9]{1,2})[- ./]+)?${month}[a-z]*[- ./]+([0-9]{4})|([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})|([0-9]{4}) *年 *([0-9]{1,2}) *月 *([0-9]{1,2}) *日)(?![0-9])`;
   return `(CASE WHEN strpos(lower(${copy}), 'exp') > 0 THEN NOT EXISTS (
     SELECT 1 FROM regexp_matches(
       regexp_replace(${copy}, '<[^>]*>|&(?:nbsp|#0*160|#x0*a0);|[[:space:]\u00a0\u202f]+', ' ', 'gi'), '${pattern}', 'gi') AS labels(parts)
     CROSS JOIN LATERAL (SELECT
-      coalesce(parts[1],parts[6],parts[9])::int AS yr,
+      coalesce(parts[1],parts[6],parts[9],parts[10])::int AS yr,
       CASE
         WHEN parts[7] IS NOT NULL AND parts[7]::int > 12 AND parts[8]::int BETWEEN 1 AND 12 THEN parts[8]::int
-        ELSE coalesce(parts[2]::int, parts[7]::int,
+        ELSE coalesce(parts[2]::int, parts[7]::int, parts[11]::int,
           array_position(ARRAY['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'], lower(parts[5])))
       END AS mo,
       CASE
         WHEN parts[7] IS NOT NULL AND parts[7]::int > 12 AND parts[8]::int BETWEEN 1 AND 12 THEN parts[7]::int
-        ELSE coalesce(parts[3],parts[4],parts[8],'1')::int
+        ELSE coalesce(parts[3],parts[4],parts[8],parts[12],'1')::int
       END AS dy) calendar
     WHERE CASE WHEN ${validDay('yr', 'mo', 'dy')} THEN
       CASE WHEN parts[5] IS NOT NULL AND parts[4] IS NULL THEN make_date(yr,mo,1) + interval '1 month - 1 day'

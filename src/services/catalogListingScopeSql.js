@@ -23,20 +23,19 @@ function currentListingLotSql(payload) {
   )`;
 }
 
-function currentCatalogListingSql(alias) {
+function currentCatalogListingSql(alias, payload = alias + '.product_payload') {
   const feed = alias === 'ranked';
   const copy = currentListingSql(feed ? 'ranked.product_name' : 'p.title',
     `concat_ws(' ', ${feed ? 'ranked.product_description' : 'p.description'},
-      ${listingCopySql(alias + '.product_payload')})`);
-  return `(${copy} AND ${currentListingLotSql(alias + '.product_payload')})`;
+      ${listingCopySql(payload)})`);
+  return `(${copy} AND ${currentListingLotSql(payload)})`;
 }
 
 // Internal aliases only. If a quote expires or leaves the buyer's market,
 // another SKU is never a substitute under the original item's permalink.
 // Treat ambiguous keys as unprovable. Encoded values on tracking parameters
 // do not change the selected option and need no interpretation here.
-function matchesListingSkuSql(product, sku) {
-  const payload = product + '.product_payload';
+function matchesListingSkuSql(product, sku, payload = product + '.product_payload') {
   const urls = [
     product + '.canonical_url', product + '.pivota_canonical_url',
     ...['canonical_url', 'destination_url'].flatMap(key => [

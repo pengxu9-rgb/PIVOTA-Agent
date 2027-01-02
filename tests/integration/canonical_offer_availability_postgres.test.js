@@ -114,6 +114,23 @@ suite('representative offer availability on real PostgreSQL', () => {
     return rows;
   };
 
+  test('the feed admits live and legacy-null listings and never reopens an unavailable seed', async () => {
+    await setOffers([{ id: 'listing', price: 10, availability: 'in_stock' }]);
+    try {
+      await db.query("UPDATE catalog_products SET platform = 'external_seed'");
+      for (const [state, count] of [[null, 1], ['live', 1], ['paused', 0], ['', 0], ['live', 1]]) {
+        await db.query('UPDATE catalog_products SET sync_status = $1', [state]);
+        expect(await feed()).toHaveLength(count);
+      }
+      await db.query(`INSERT INTO external_product_seeds(external_product_id, seed_data)
+                      VALUES ('fixture_lipstick', '{"snapshot":{"source_unavailable_v1":{"status":"source_unavailable"}}}')`);
+      expect(await feed()).toHaveLength(0);
+    } finally {
+      await db.query("DELETE FROM external_product_seeds WHERE external_product_id = 'fixture_lipstick'");
+      await db.query("UPDATE catalog_products SET sync_status = NULL, platform = 'shopify'");
+    }
+  });
+
   test('US scope rejects foreign, blank, mismatched and expired offers before picking the cheapest', async () => {
     await setOffers([
       { id: 'sgd', price: 1, currency: 'SGD' }, { id: 'foreign', market: 'CA', price: 2 },
@@ -168,7 +185,8 @@ suite('representative offer availability on real PostgreSQL', () => {
         ['[Expire date untill ] EXP 2025.03.14', 0], ['[Expire date untill ] EXP 2099.03.14', 1],
         ['EXP&nbsp;2001-01-01', 0], ['<b>EXP</b> 2001-01-01', 0],
         ['<b>EXP</b> 2099-01-01', 1], ['Expert 2001-01-01', 1],
-        ['EXP 2001.03.14', 0], ['EXP 2099.03.14', 1], ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
+        ['EXP 2001年1月1日', 0], ['EXP 2099年1月1日', 1], ['EXP 2099年2月29日', 0],
+        ['Released 2001年1月1日', 1], ['EXP 2001.03.14', 0], ['EXP 2099.03.14', 1], ['EXP: 22/08/2099', 1], ['EXP: 22/08/2001', 0],
       ]) {
         await db.query('UPDATE catalog_products SET description = $1', [copy]);
         expect(await feed()).toHaveLength(count);

@@ -616,7 +616,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
   const buildSql = (withElection) => {
     const election = electionFragments(withElection);
     return `
-      WITH offer_stats AS (
+      WITH offer_stats AS MATERIALIZED (
+        -- A selective storefront filter can reduce the planner estimate to
+        -- one row. Compute each group once even on a nested-loop plan.
         SELECT
           s.product_key,
           -- Same page and price can represent a single shade or a whole range.
@@ -673,9 +675,20 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           AND cp.pivota_signature_id LIKE 'sig\\_%' ESCAPE '\\'
           AND cp.pivota_signature_id ~* '^sig_[a-z0-9]+$'
           AND cp.suppressed_at IS NULL
-          AND coalesce(cp.sync_status, 'live') = 'live'
+          -- Keep column statistics visible. Wrapping sync_status in
+          -- coalesce made the planner expect a single eligible listing.
+          AND (cp.sync_status = 'live' OR cp.sync_status IS NULL)
           AND ${activeCatalogProductSourceWhere('cp', 'cm')}
-          ${externalSeedUnavailableWhere.replace(/\bp\./g, 'cp.')}
+          -- Read a wide product document once. Keep the indexed seed
+          -- predicate intact and avoid multiplying correlated estimates.
+          AND CASE WHEN cp.platform = 'external_seed' THEN (
+            SELECT TRUE ${externalSeedUnavailableWhere}
+            FROM (
+              SELECT cp.platform, cp.source_product_id, cp.product_key,
+                     cp.product_payload #> '{}' AS product_payload
+              OFFSET 0
+            ) p
+          ) ELSE TRUE END
       ),
       ranked AS (
         SELECT
@@ -698,7 +711,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           ) AS row_rank
         FROM canonical_rows cr
       ),
-      stats AS (
+      stats AS MATERIALIZED (
         SELECT
           content_key,
           COUNT(*)::int AS member_count,
@@ -763,6 +776,11 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
           listing_offer.availability_tier,
           listing_offer.offer_id
         FROM ranked
+        -- Extract one document per listing, never once per JSON path
+        -- per SKU. OFFSET 0 keeps Postgres from inlining the extraction.
+        CROSS JOIN LATERAL (
+          SELECT ranked.product_payload #> '{}' AS doc OFFSET 0
+        ) listing_copy
         ${us && !explicitUnpriced ? 'INNER' : 'LEFT'} JOIN LATERAL (
           SELECT
             COALESCE(o.merchant_effective_price, o.list_price) AS price_amount,
@@ -779,8 +797,8 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
             AND COALESCE(o.merchant_effective_price, o.list_price) > 0
             AND o.currency IS NOT NULL${usScope}
             AND ${currentOfferSql('o.offer_payload')}
-            AND ${currentCatalogListingSql('ranked')}
-            AND ${matchesListingSkuSql('ranked', 'quote_sku')}
+            AND ${currentCatalogListingSql('ranked', 'listing_copy.doc')}
+            AND ${matchesListingSkuSql('ranked', 'quote_sku', 'listing_copy.doc')}
           ORDER BY
             CASE WHEN upper(coalesce(o.market, '')) = $${bestOfferMarketParam} THEN 0 ELSE 1 END,
             ${OFFER_AVAILABILITY_TIER_SQL},
@@ -791,7 +809,7 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
         ${us && !explicitUnpriced
           ? ''
           : us && explicitUnpriced
-            ? `WHERE ${currentCatalogListingSql('ranked')}
+            ? `WHERE ${currentCatalogListingSql('ranked', 'listing_copy.doc')}
               AND NOT EXISTS (
                 SELECT 1 FROM catalog_offers lot_o
                 WHERE lot_o.product_key = ranked.product_key
@@ -802,7 +820,9 @@ async function getProductEntityIndexFeed(payload = {}, deps = {}) {
                 SELECT 1 FROM catalog_offers existing WHERE existing.product_key = ranked.product_key
               )`}
       ),
-      best_listing AS (
+      -- Never repeat the per-listing price and SKU checks for each
+      -- representative when the planner underestimates the key count.
+      best_listing AS MATERIALIZED (
         SELECT DISTINCT ON (content_key) *
         FROM listing_offers
         ORDER BY
