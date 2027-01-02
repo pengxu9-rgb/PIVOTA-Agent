@@ -2466,3 +2466,53 @@ test('option lists cannot cross seller, route, currency, or option boundaries', 
   }
   assert.ok(state.calls.every(c => c.route === 'prepare'));
 });
+
+test('tagged US tenant links use the separately supplied SHOPLINE SKU only on a verified preview', async t => {
+  const { state, call, error } = await fixture(t, GUEST_ON, policyIdentity);
+  const merchant_domain = 'demo.myshopline.com';
+  const plain = 'https://' + merchant_domain + '/products/tray';
+  const variant_id = '18074622181712579854172275';
+  const product_key = 'storefront_live:v1:shopline.' + 'a'.repeat(64) + ':' + variant_id;
+  const exact = { ...selection, merchant_domain, variant_id, product_key };
+  const proof = { ...compatibility, native_evidence: 'shopline', ucp_catalog: 'unverified', ucp_checkout: 'unverified' };
+  const answer = { selection: exact, execution_rail: 'a2a', checkout_compatibility: proof };
+  const query = 'utm_source=tagged&country=US&gclid=abc';
+  const product_url = plain + '?' + query;
+  const input = { product_url, variant_id };
+  state.prepare = [200, answer];
+
+  for (const suffix of ['&utm_source=other', '&gclid=abc', '&utm_term=', '&utm_medium=blue%26size', '&',
+    '&country=CA', '&country=US', '&currency=USD', '&pvt_rk=tag', '#pvt_rk=tag', '&quantity=2',
+    '&sku=' + variant_id, '&sku=' + variant_id + '1', '&variant=123', '&%73ku=123', '&discount=sale']) {
+    await error('prepare_purchase', { ...input, product_url: product_url + suffix });
+  }
+  for (const change of [{ product_url: product_url.replace('country=US', 'country=JP') },
+    { product_url: product_url.replace('country=US', 'country=%55S') },
+    { product_url: product_url.replace(merchant_domain, 'other.example') },
+    { quantity: 2 }, { market_country: 'JP' }, { variant_id: '123' }, { variant_id: '0' + variant_id },
+    { merchant_domain: 'other.myshopline.com' }]) await error('prepare_purchase', { ...input, ...change });
+  await error('prepare_purchase', { product_url });
+  await error('start_purchase', { ...start, merchant_domain, ...input });
+  assert.equal(state.calls.length, 0);
+
+  for (const fields of [query, 'country=US&utm_campaign=tagged', 'srsltid=tagged&country=US']) {
+    const out = await call('prepare_purchase', { ...input, product_url: plain + '?' + fields });
+    assert.equal(out.product_url, plain);
+    assert.equal(out.selection.variant_id, variant_id);
+    assert.deepEqual(out.checkout_compatibility, proof);
+    assert.doesNotMatch(JSON.stringify(out), /tagged|utm_|gclid|srsltid/);
+  }
+  for (const change of [{ checkout_compatibility: undefined },
+    { checkout_compatibility: { ...proof, native_evidence: 'shopline_domain' } },
+    { selection: { ...exact, currency: 'JPY' } }, { selection: { ...exact, variant_id: variant_id + '1' } }]) {
+    state.prepare = [200, { ...answer, ...change }];
+    await error('prepare_purchase', input);
+  }
+  assert.equal(state.calls.length, 7);
+  for (const request of state.calls) {
+    assert.equal(request.route, 'prepare');
+    assert.equal(request.headers[compatibilityHeader], 'v2');
+    assert.deepEqual(request.body, { merchant_domain, product_url: plain, variant_id,
+      item_source: 'cart_link', quantity: 1, market_country: 'US' });
+  }
+});
